@@ -1028,7 +1028,7 @@ homepageThumbnails:
 
 | Property | Type | Values | Default | Notes |
 |---|---|---|---|---|
-| `image` | file | `png` |  | set at creation only; changing it replaces the item; in doubt: Roblox's document does not say which image types or sizes an upload accepts, what makes an upload fail, or whether a thumbnail whose image moderation rejects is still made; the upload's status has no failed state, and its aggregate status is a number the document does not explain. |
+| `image` | file | `png` |  | set at creation only; changing it replaces the item; in doubt: A 1920 by 1080 PNG was uploaded, replaced and removed through rollout on the sandbox (2026-12-03), but Roblox's document does not say which other image types or sizes an upload accepts, what makes an upload fail, or whether a thumbnail whose image moderation rejects is still made; the upload's status has no failed state, and its aggregate status is a number the document does not explain. |
 | `assetId` | integer |  |  | read-only |
 | `moderation` | enum | `reviewing`, `rejected`, `approved`, `unspecified` |  | read-only |
 | `status` | enum | `active`, `spammy` |  | read-only |

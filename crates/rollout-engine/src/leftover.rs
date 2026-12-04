@@ -8,6 +8,11 @@
 //! listed a failure waits for more: the new entry must also hold what the project sets, since the failure
 //! may be what it lacks.
 //!
+//! A kind whose `create` says `replace-after-listed` has the same record for any replacement that waits (a homepage
+//! thumbnail whose new image is in review or refused): the old item is recorded as `~old=<new ID>`, and the plan
+//! removes it once the list shows the item the label is bound to, approved where the kind says what approved is
+//! (`approved-when`, [`Review`]).
+//!
 //! The address is the label's, `~old` (`~old2` when that one is taken) or, for a record kept because the create's
 //! answer listed a failure, `~refused` (`~refused2`), and `=` and the new entry's ID: the record says which entry
 //! its replacement made, so that it never depends on the label, which may be renamed (`rollout state mv`) or
@@ -55,6 +60,42 @@ pub(crate) fn reserved_label_message(section: &str, label: &str) -> String {
     format!(
         "a label cannot hold `{RESERVED}` (found `{label}`): rollout keeps the entry a replacement left half done in state under the label with `{SUFFIX}` after it, so a label of the project with one could be taken for such a record. To rename it, change the label in the file and move what state binds to it, for each environment, with rollout state mv {section}.{label} {section}.{renamed} --env <name> (renamed in the file alone, the next plan removes the item and creates another)"
     )
+}
+
+/// What the list's row of the item a replacement made says of its review (`approved-when` on the kind's
+/// `create`, "A replacement that waits for approval" in `docs/13`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Review {
+    /// The row has the approved value, or the kind names none and a listed item is enough.
+    Approved,
+    /// The row has the value that says the item was refused.
+    Refused(String),
+    /// Neither: the item is still in review, or the row gives no status. The text is the status found.
+    Pending(String),
+}
+
+/// The review of the item `row` is, by what the definition's `create` says.
+pub(crate) fn review_of(
+    definition: &rollout_resources::Definition,
+    row: &serde_json::Value,
+) -> Review {
+    let Some(approval) = definition
+        .create
+        .as_ref()
+        .and_then(|create| create.approved_when.as_ref())
+    else {
+        return Review::Approved;
+    };
+    match row.pointer(&approval.at) {
+        Some(serde_json::Value::String(status)) if *status == approval.is => Review::Approved,
+        Some(serde_json::Value::String(status))
+            if approval.refused.as_deref() == Some(status.as_str()) =>
+        {
+            Review::Refused(status.clone())
+        }
+        Some(serde_json::Value::String(status)) => Review::Pending(status.clone()),
+        _ => Review::Pending("no status".to_owned()),
+    }
 }
 
 /// What an address that records the old entry of a replacement says.

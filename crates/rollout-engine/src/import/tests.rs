@@ -594,9 +594,10 @@ async fn downloads_off_skips_with_a_reason_and_makes_no_download_call() {
 }
 
 #[tokio::test]
-async fn existing_file_is_left_alone_without_overwrite() {
+async fn existing_file_with_other_bytes_than_roblox_serves_is_left_alone_and_nothing_is_recorded() {
     let (client, transport) = client();
     script_one_pass(&transport);
+    script_download(&transport, b"THEIRS");
     let directory = dir("file-exists");
     let target = directory.join("assets/passes/vip/icon.png");
     std::fs::create_dir_all(target.parent().unwrap()).unwrap();
@@ -605,6 +606,54 @@ async fn existing_file_is_left_alone_without_overwrite() {
         .await
         .unwrap();
     assert_eq!(std::fs::read(&target).unwrap(), b"MINE");
+    let reason = &result.skipped[0].reason;
+    assert!(
+        reason.starts_with("a file already exists at assets/passes/vip/icon.png"),
+        "{reason}"
+    );
+    assert!(reason.contains("differ"), "{reason}");
+    assert!(result.files.is_empty());
+}
+
+#[tokio::test]
+async fn existing_file_with_the_bytes_roblox_serves_is_recorded_as_one_import_wrote() {
+    let (client, transport) = client();
+    script_one_pass(&transport);
+    script_download(&transport, b"SAME");
+    let directory = dir("file-exists-same");
+    let target = directory.join("assets/passes/vip/icon.png");
+    std::fs::create_dir_all(target.parent().unwrap()).unwrap();
+    std::fs::write(&target, b"SAME").unwrap();
+    let result = run(&client, &["pass"], &State::new(), OPTIONS, &directory)
+        .await
+        .unwrap();
+    assert!(result.skipped.is_empty(), "{:?}", result.skipped);
+    assert_eq!(result.files.len(), 1);
+    let file = &result.files[0];
+    assert_eq!(file.path, "assets/passes/vip/icon.png");
+    assert_eq!(file.sha256, hex_sha256(b"SAME"));
+    assert!(!file.staged);
+    assert_eq!(
+        section(&result, "passes")["vip"]["icon"],
+        json!("assets/passes/vip/icon.png")
+    );
+    assert_eq!(std::fs::read(&target).unwrap(), b"SAME");
+}
+
+#[tokio::test]
+async fn existing_file_state_already_records_is_left_alone_without_a_download() {
+    let (client, transport) = client();
+    script_one_pass(&transport);
+    let directory = dir("file-exists-recorded");
+    let target = directory.join("assets/passes/vip/icon.png");
+    std::fs::create_dir_all(target.parent().unwrap()).unwrap();
+    std::fs::write(&target, b"MINE").unwrap();
+    let mut state = State::new();
+    state.bind("passes.vip", "1");
+    state.bind_file("passes.vip", "icon", FileBinding::new("old", "1", false));
+    let result = run(&client, &["pass"], &state, OPTIONS, &directory)
+        .await
+        .unwrap();
     assert_eq!(transport.requests().len(), 2);
     assert_eq!(
         result.skipped[0].reason,

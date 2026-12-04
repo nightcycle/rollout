@@ -687,7 +687,8 @@ async fn a_changed_file_uploads_the_new_thumbnail_and_removes_the_old_one_once_t
 }
 
 #[tokio::test]
-async fn a_replacement_the_list_does_not_show_keeps_the_old_thumbnail_and_says_how_to_remove_it() {
+async fn a_replacement_the_list_does_not_show_keeps_the_old_thumbnail_and_records_it_to_be_removed_later()
+ {
     let env = Env::new("replace-unlisted");
     let state = changed_hero(&env);
     env.poll(vec![finished("op-2", "t-new", 9_002, "Reviewing")]);
@@ -711,12 +712,10 @@ async fn a_replacement_the_list_does_not_show_keeps_the_old_thumbnail_and_says_h
         "{error}"
     );
     assert!(
-        error.contains(
-            "rollout state bind homepageThumbnails.<a label the project does not have> t-old"
-        ),
+        error.contains("rollout state unbind homepageThumbnails.hero~old=t-new"),
         "{error}"
     );
-    // The new thumbnail is recorded, and the old one is not removed.
+    // The new thumbnail is recorded, and the old one is not removed, but recorded to be removed later.
     assert_eq!(
         applied
             .state
@@ -724,6 +723,13 @@ async fn a_replacement_the_list_does_not_show_keeps_the_old_thumbnail_and_says_h
             .unwrap()
             .id,
         "t-new"
+    );
+    assert_eq!(
+        applied
+            .state
+            .resource("homepageThumbnails.hero~old=t-new")
+            .map(|b| b.id.as_str()),
+        Some("t-old")
     );
     env.assert_writes(&[(Method::Post, UPLOAD)]);
 }
@@ -946,7 +952,7 @@ async fn a_removal_answered_404_is_a_thumbnail_that_is_gone() {
 }
 
 #[tokio::test]
-async fn an_answer_with_no_flag_for_the_thumbnail_is_taken_as_removed_with_a_warning() {
+async fn an_answer_with_no_flag_for_the_thumbnail_is_warned_of_and_not_taken_as_a_removal() {
     for (name, answer) in [
         ("empty", json!({})),
         ("other", json!({"t-2": true})),
@@ -964,7 +970,11 @@ async fn an_answer_with_no_flag_for_the_thumbnail_is_taken_as_removed_with_a_war
         let applied = run_apply(&env, json!({}), bound_one("t-1")).await;
         assert_eq!(
             result(&applied, "homepageThumbnails.hero").outcome,
-            Outcome::Removed,
+            Outcome::Failed,
+            "{name}"
+        );
+        assert!(
+            applied.state.resource("homepageThumbnails.hero").is_some(),
             "{name}"
         );
         assert!(
@@ -1223,3 +1233,6 @@ async fn a_poll_whose_map_is_not_a_map_is_warned_of_and_waited_through() {
     );
     assert_eq!(env.count(Method::Get, "uploads/status"), 2);
 }
+
+#[path = "round29_tests.rs"]
+mod round29;

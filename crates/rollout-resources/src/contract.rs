@@ -1334,6 +1334,55 @@ impl Checker<'_> {
                     "`replace-after-listed` is only allowed on `create` of a kind that has a `list`: the list is what shows the new item".to_owned(),
                 );
             }
+            if target.replace_after_listed
+                && loc == "create"
+                && (matches!(definition.remove, RemoveDef::None) || definition.id_is_label())
+            {
+                self.problem(
+                    "bad-write",
+                    &format!("{loc}.replace-after-listed"),
+                    "`replace-after-listed` keeps the old item until the new one is listed, and a kind with `remove: none` has no call that removes it later, and a kind with `id: label` has no new ID to wait for".to_owned(),
+                );
+            }
+            if let Some(list) = &definition.list {
+                let item = item_prefix(list);
+                if let Some(approval) = &target.approved_when {
+                    if loc != "create" || !target.replace_after_listed {
+                        self.problem(
+                            "bad-write",
+                            &format!("{loc}.approved-when"),
+                            "`approved-when` is only allowed on `create`, with `replace-after-listed`".to_owned(),
+                        );
+                    }
+                    self.check_pointer(
+                        &list.op,
+                        &item,
+                        &approval.at,
+                        &format!("{loc}.approved-when.at"),
+                        false,
+                    );
+                }
+                if let Some(warning) = &target.warn_when {
+                    self.check_pointer(
+                        &list.op,
+                        &item,
+                        &warning.at,
+                        &format!("{loc}.warn-when.at"),
+                        false,
+                    );
+                }
+            } else if target.approved_when.is_some() || target.warn_when.is_some() {
+                let key = if target.approved_when.is_some() {
+                    "approved-when"
+                } else {
+                    "warn-when"
+                };
+                self.problem(
+                    "bad-write",
+                    &format!("{loc}.{key}"),
+                    format!("`{key}` reads a row of the kind's list, and the kind has none"),
+                );
+            }
             self.check_list_mask(&loc, target);
             if let Some(wait) = &target.wait {
                 self.check_wait(&loc, &target.op, wait);

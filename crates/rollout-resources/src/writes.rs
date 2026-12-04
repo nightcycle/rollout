@@ -97,6 +97,31 @@ pub struct TargetDef {
     /// Set on `create` only ("A replacement that waits for the list" in `docs/13`): a replacement made by this create removes the old item only once the kind's list
     /// shows the new one.
     pub replace_after_listed: bool,
+    /// Set on `create` only, with `replace-after-listed` ("A replacement that waits for approval" in `docs/13`): a
+    /// replacement removes the old item only once the new item, as the list shows it, has the status the
+    /// definition calls approved.
+    pub approved_when: Option<Approval>,
+    /// Set on a `remove` call only ("A removal that warns" in `docs/13`): the plan and the apply say so when the
+    /// item the list shows has the value the definition names.
+    pub warn_when: Option<RemovalWarning>,
+}
+
+/// What `approved-when` says: where, in a row of the kind's list, the item's review status is, which value is
+/// approval, and which says it was refused.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Approval {
+    pub at: String,
+    pub is: String,
+    pub refused: Option<String>,
+}
+
+/// What `warn-when` says: where, in a row of the kind's list, a status is, the value that warrants the warning,
+/// and the sentence.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RemovalWarning {
+    pub at: String,
+    pub is: String,
+    pub text: String,
 }
 
 /// The call made straight after a write. No property writes into it.
@@ -462,6 +487,8 @@ fn parse_target(value: &Value, loc: &str, role: TargetRole) -> Parsed<TargetDef>
             "`replace-after-listed` is only allowed on `create`",
         );
     }
+    let approved_when = parse_approval(&mut o, is_create, replace_after_listed)?;
+    let warn_when = parse_warning(&mut o, role)?;
     let mask_loc = o.at("mask");
     let mask = o.string("mask")?;
     if mask.is_some() && !matches!(body, BodyKind::Json | BodyKind::Multipart) {
@@ -587,6 +614,8 @@ fn parse_target(value: &Value, loc: &str, role: TargetRole) -> Parsed<TargetDef>
         not_found_is_not_gone,
         confirmed_by,
         replace_after_listed,
+        approved_when,
+        warn_when,
     })
 }
 
@@ -725,6 +754,50 @@ fn operation_pointer(o: &mut Obj<'_>) -> Parsed<Option<String>> {
             ),
         ),
     }
+}
+
+/// `approved-when` on `create`: `{ at: <pointer>, is: <value>, refused: <value> }`, with `replace-after-listed`.
+fn parse_approval(
+    o: &mut Obj<'_>,
+    is_create: bool,
+    replace_after_listed: bool,
+) -> Parsed<Option<Approval>> {
+    let loc = o.at("approved-when");
+    let Some(value) = o.raw("approved-when") else {
+        return Ok(None);
+    };
+    if !is_create {
+        return invalid(loc, "`approved-when` is only allowed on `create`");
+    }
+    if !replace_after_listed {
+        return invalid(
+            loc,
+            "`approved-when` needs `replace-after-listed: true`: an item is approved as the list shows it",
+        );
+    }
+    let mut inner = Obj::new(value, &loc)?;
+    let at = inner.required_pointer("at")?;
+    let is = inner.required_string("is")?;
+    let refused = inner.string("refused")?;
+    inner.finish()?;
+    Ok(Some(Approval { at, is, refused }))
+}
+
+/// `warn-when` on `remove`: `{ at: <pointer>, is: <value>, text: <sentence> }`.
+fn parse_warning(o: &mut Obj<'_>, role: TargetRole) -> Parsed<Option<RemovalWarning>> {
+    let loc = o.at("warn-when");
+    let Some(value) = o.raw("warn-when") else {
+        return Ok(None);
+    };
+    if role != TargetRole::Remove {
+        return invalid(loc, "`warn-when` is only allowed on `remove`");
+    }
+    let mut inner = Obj::new(value, &loc)?;
+    let at = inner.required_pointer("at")?;
+    let is = inner.required_string("is")?;
+    let text = inner.required_string("text")?;
+    inner.finish()?;
+    Ok(Some(RemovalWarning { at, is, text }))
 }
 
 /// `confirmed-by`: a pointer with exactly one `$id` segment.

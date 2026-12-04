@@ -482,14 +482,14 @@ fn a_thumbnail_has_an_image_that_replaces_it_and_four_properties_roblox_reports(
         }]
     );
     assert_eq!(image.grade(), Grade::Identity);
-    // Nothing here has been run against Roblox, and the document leaves a good deal open.
-    assert_eq!(image.verified, Verified::Documented);
-    assert!(
-        image
-            .doubt
-            .as_deref()
-            .is_some_and(|d| d.contains("failed state"))
-    );
+    // An upload, a replacement and a removal ran on the sandbox on 2026-12-03, and the document leaves a
+    // good deal open still.
+    assert_eq!(image.verified, Verified::Verified);
+    assert!(image.doubt.as_deref().is_some_and(|d| {
+        d.contains("1920 by 1080 PNG")
+            && d.contains("which other image types or sizes")
+            && d.contains("failed state")
+    }));
     for name in ["assetId", "moderation", "status", "personalizationStatus"] {
         let property = d.property(name).unwrap();
         assert!(property.read_only, "{name}");

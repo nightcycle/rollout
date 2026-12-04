@@ -34,8 +34,14 @@ create:
     param: operationIds
     finished-in: /uploadThumbnailStatusDict
   id: /homepageThumbnailId
-  # A replaced thumbnail is removed only once the list shows the one that replaced it.
+  # The file's identity is the asset the poll names for the thumbnail, so the upload is recorded from
+  # the poll, whether or not the list shows the new thumbnail yet.
+  identity: /assetId
+  # A replaced thumbnail is removed only once the list shows the one that replaced it and Roblox's
+  # review has approved it: a thumbnail still in review, or rejected, is not one the experience can
+  # show, and the old one is then the only one it has.
   replace-after-listed: true
+  approved-when: { at: /moderationStatus, is: Approved, refused: Rejected }
 
 # The answer says, for each ID asked about, whether it was removed.
 remove:
@@ -44,6 +50,11 @@ remove:
   body: none
   confirmed-by: /$id
   caution: "Roblox's document does not say that a deleted thumbnail can be recovered, or what deleting one that the active personalization configuration shows does to that configuration."
+  # A thumbnail the configuration shows is named under its removal, in the plan and in the apply.
+  warn-when:
+    at: /personalizedConfigStatus
+    is: Active
+    text: "this thumbnail belongs to the active personalization configuration, and Roblox's document does not say whether deleting it is refused or what it does to that configuration"
 
 properties:
   # Roblox has no call that changes an image: a new image is a new thumbnail with a new ID.
@@ -57,7 +68,8 @@ properties:
       - op: GET apis/asset-delivery-api/v1/assetId/{assetId}
         params: { assetId: $value }
         location: /location
-    doubt: "Roblox's document does not say which image types or sizes an upload accepts, what makes an upload fail, or whether a thumbnail whose image moderation rejects is still made; the upload's status has no failed state, and its aggregate status is a number the document does not explain."
+    verified: verified
+    doubt: "A 1920 by 1080 PNG was uploaded, replaced and removed through rollout on the sandbox (2026-12-03), but Roblox's document does not say which other image types or sizes an upload accepts, what makes an upload fail, or whether a thumbnail whose image moderation rejects is still made; the upload's status has no failed state, and its aggregate status is a number the document does not explain."
   assetId:
     type: integer
     read: item:/assetId

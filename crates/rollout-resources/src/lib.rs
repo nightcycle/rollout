@@ -55,7 +55,8 @@ pub use plan::{
 };
 pub use required::{MissingField, missing_required};
 pub use writes::{
-    BodyKind, Done, FixedValue, OrderDef, RemoveDef, TargetDef, ThenDef, WaitDef, WriteRef,
+    Approval, BodyKind, Done, FixedValue, OrderDef, RemovalWarning, RemoveDef, TargetDef, ThenDef,
+    WaitDef, WriteRef,
 };
 
 #[cfg(test)]

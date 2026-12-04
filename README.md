@@ -53,7 +53,7 @@ Three phrases recur in the notes:
 
 These tables are generated from the definitions in `resources/`. The marks follow the legend above: ✅ works with an API key or with no credential, 🍪 needs a `.ROBLOSECURITY` cookie, and ❌ is not available. **Checked** says how far each property has been proven: `documented` means it matches Roblox's document and has not been run, `probed` means the read has been run against Roblox, and `verified` means a full round trip has been run. A level followed by `in doubt` marks a write that Roblox's document, or a read of the live API, gives a reason to think will be refused, and that no live write has settled; the list at the end of the tables says why.
 
-33 kinds, 271 properties: 172 documented, 24 probed, 75 verified, 24 in doubt.
+33 kinds, 271 properties: 171 documented, 24 probed, 76 verified, 24 in doubt.
 
 #### `experience`
 
@@ -501,7 +501,7 @@ Can be listed and created. rollout cannot update one. Removing one calls Roblox,
 
 | Property | Type | Import | Read | Write | Checked |
 |---|---|---|---|---|---|
-| `image` | file | ✅ | ✅ | ✅ (at creation) | documented, in doubt |
+| `image` | file | ✅ | ✅ | ✅ (at creation) | verified, in doubt |
 | `assetId` | integer | ❌ | ✅ | ❌ | documented |
 | `moderation` | enum | ❌ | ✅ | ❌ | documented |
 | `status` | enum | ❌ | ✅ | ❌ | documented |
@@ -573,7 +573,7 @@ Can be listed, created and updated. Roblox lists these a table at a time, so rol
 - `adCampaigns.status`: The spec does not say a campaign can be created paused, so a status set for a new campaign is an update straight after the create, and Roblox's document says any other edit to a cancelled campaign is refused.
 - `adCampaigns.targeting`: Roblox's update schema lists targeting, but its prose says targeting is fixed after creation and a request that includes it returns 400, so rollout writes it only when the campaign is created.
 - `adCampaigns.video.source`: Roblox's document says a request with video returns 400 when the campaign's billing account does not allow it.
-- `homepageThumbnails.image`: Roblox's document does not say which image types or sizes an upload accepts, what makes an upload fail, or whether a thumbnail whose image moderation rejects is still made; the upload's status has no failed state, and its aggregate status is a number the document does not explain.
+- `homepageThumbnails.image`: A 1920 by 1080 PNG was uploaded, replaced and removed through rollout on the sandbox (2026-12-03), but Roblox's document does not say which other image types or sizes an upload accepts, what makes an upload fail, or whether a thumbnail whose image moderation rejects is still made; the upload's status has no failed state, and its aggregate status is a number the document does not explain.
 - `homepagePersonalizations.thumbnails`: Roblox's document says the update replaces the thumbnails of an active configuration, that up to five are supported, and lists a 404 for it without a reason, and it gives each thumbnail of a configuration a status of its own, Active or Inactive; it does not say whether the thumbnails must be approved, whether an empty list is accepted, whether their order is kept, or whether a thumbnail the update takes out stays listed as Inactive.
 - `creatorStoreProducts.published`: Roblox's document lists a rate limit on distributing an asset on the Creator Store, and does not say whether publishing a product counts against it or what the update answers when it is used up.
 - `creatorStoreProducts.basePrice.currencyCode`: Roblox's document says only a base price in USD can be set, and that a free product must still set the currency code to USD.

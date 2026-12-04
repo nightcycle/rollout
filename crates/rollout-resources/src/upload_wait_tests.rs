@@ -210,8 +210,8 @@ fn the_new_id_is_checked_below_the_member_and_not_at_the_top_of_the_answer() {
     );
     // At the top of the answer there is no such field: it is a map's member that has it.
     let wrong = changed(
-        "  id: /homepageThumbnailId\n  # A replaced",
-        "  id: /uploadStatus\n  # A replaced",
+        "  id: /homepageThumbnailId\n  # The file's identity",
+        "  id: /uploadStatus\n  # The file's identity",
     );
     assert!(
         problems(&wrong).contains(&pair("unknown-pointer", "create.id")),
@@ -219,8 +219,8 @@ fn the_new_id_is_checked_below_the_member_and_not_at_the_top_of_the_answer() {
         problems(&wrong)
     );
     let missing = changed(
-        "  id: /homepageThumbnailId\n  # A replaced",
-        "  id: /thumbnailId\n  # A replaced",
+        "  id: /homepageThumbnailId\n  # The file's identity",
+        "  id: /thumbnailId\n  # The file's identity",
     );
     assert_eq!(problems(&missing), [pair("unknown-pointer", "create.id")]);
     // A failure reason is read below the member too.
@@ -265,8 +265,8 @@ fn only_is_allowed_in_the_operation_pointer_and_nowhere_else() {
     // In a pointer that is read, or an ID, `$only` would name a field called `$only`.
     for (from, to, location) in [
         (
-            "  id: /homepageThumbnailId\n  # A replaced",
-            "  id: /$only\n  # A replaced",
+            "  id: /homepageThumbnailId\n  # The file's identity",
+            "  id: /$only\n  # The file's identity",
             "create.id",
         ),
         (
@@ -363,7 +363,13 @@ fn a_replacement_waits_for_the_list_only_on_a_create_of_a_kind_that_has_one() {
             .unwrap()
             .replace_after_listed
     );
-    let without = changed(listed, "");
+    let without = changed(
+        &format!(
+            "{listed}  approved-when: {{ at: /moderationStatus, is: Approved, refused: Rejected }}
+"
+        ),
+        "",
+    );
     assert!(!without.create.as_ref().unwrap().replace_after_listed);
     // On a removal, or an update target, it is an error where it is written.
     let on_remove = changed_text(
@@ -404,6 +410,117 @@ fn a_file_may_fill_a_form_field_the_spec_types_as_a_list_of_binary_parts_and_not
     let definition = Definition::from_yaml_str(&text).unwrap();
     assert!(
         problems(&definition).contains(&pair("bad-write", "properties.assetId.write")),
+        "{:?}",
+        problems(&definition)
+    );
+}
+
+// ------------------------------------------------------------------- round 29
+
+const APPROVED: &str =
+    "  approved-when: { at: /moderationStatus, is: Approved, refused: Rejected }\n";
+/// The definition with the `warn-when` of its removal written as `block` says.
+fn with_warning(block: &str) -> String {
+    let start = BASE
+        .find("  # A thumbnail the configuration shows")
+        .unwrap();
+    let end = BASE
+        .find(
+            "
+properties:",
+        )
+        .unwrap();
+    format!("{}{block}{}", &BASE[..start], &BASE[end..])
+}
+
+#[test]
+fn the_built_in_definition_reads_the_upload_from_the_poll_and_says_when_a_thumbnail_is_approved() {
+    let definition = Definition::from_yaml_str(BASE).unwrap();
+    let create = definition.create.as_ref().unwrap();
+    assert_eq!(create.identity.as_deref(), Some("/assetId"));
+    let approval = create.approved_when.as_ref().unwrap();
+    assert_eq!(approval.at, "/moderationStatus");
+    assert_eq!(approval.is, "Approved");
+    assert_eq!(approval.refused.as_deref(), Some("Rejected"));
+    let RemoveDef::Call(remove) = &definition.remove else {
+        panic!("a call");
+    };
+    let warning = remove.warn_when.as_ref().unwrap();
+    assert_eq!(warning.at, "/personalizedConfigStatus");
+    assert_eq!(warning.is, "Active");
+    assert!(
+        warning
+            .text
+            .contains("active personalization configuration")
+    );
+}
+
+#[test]
+fn approved_when_needs_a_replacement_that_waits_and_is_for_create_only() {
+    // Without `replace-after-listed` there is no replacement that waits for an approval.
+    let text = changed_text("  replace-after-listed: true\n", "");
+    assert_eq!(parse_err(&text).0, "create.approved-when");
+    // On a removal it is an error where it is written.
+    let on_remove = changed_text(CONFIRMED, &format!("{CONFIRMED}{APPROVED}"));
+    assert_eq!(parse_err(&on_remove).0, "remove.approved-when");
+    // Its keys are checked.
+    let missing = changed_text(APPROVED, "  approved-when: { at: /moderationStatus }\n");
+    assert_eq!(parse_err(&missing).0, "create.approved-when.is");
+    let unknown = changed_text(
+        APPROVED,
+        "  approved-when: { at: /moderationStatus, is: Approved, soon: yes }\n",
+    );
+    assert_eq!(parse_err(&unknown).0, "create.approved-when.soon");
+}
+
+#[test]
+fn warn_when_is_for_remove_only_and_its_keys_are_checked() {
+    let on_create = changed_text(
+        APPROVED,
+        &format!("{APPROVED}  warn-when: {{ at: /x, is: A, text: t }}\n"),
+    );
+    assert_eq!(parse_err(&on_create).0, "create.warn-when");
+    let no_text = with_warning(
+        "  warn-when:
+    at: /personalizedConfigStatus
+    is: Active
+",
+    );
+    assert_eq!(parse_err(&no_text).0, "remove.warn-when.text");
+    let no_at = with_warning("  warn-when: { is: Active, text: x }\n");
+    assert_eq!(parse_err(&no_at).0, "remove.warn-when.at");
+}
+
+#[test]
+fn the_pointers_of_approved_when_and_warn_when_are_checked_in_the_lists_row() {
+    let wrong = changed(
+        "  approved-when: { at: /moderationStatus,",
+        "  approved-when: { at: /nothing,",
+    );
+    assert_eq!(
+        problems(&wrong),
+        [pair("unknown-pointer", "create.approved-when.at")]
+    );
+    let wrong = changed("    at: /personalizedConfigStatus\n", "    at: /nothing\n");
+    assert_eq!(
+        problems(&wrong),
+        [pair("unknown-pointer", "remove.warn-when.at")]
+    );
+}
+
+#[test]
+fn a_replacement_that_waits_needs_a_call_that_removes_the_old_item_later_and_an_id_roblox_gives() {
+    let mut definition = Definition::from_yaml_str(BASE).unwrap();
+    definition.remove = RemoveDef::None;
+    assert!(
+        problems(&definition).contains(&pair("bad-write", "create.replace-after-listed")),
+        "{:?}",
+        problems(&definition)
+    );
+    let mut definition = Definition::from_yaml_str(BASE).unwrap();
+    definition.id = Some("label".to_owned());
+    assert!(
+        problems(&definition).contains(&pair("bad-write", "create.replace-after-listed")),
         "{:?}",
         problems(&definition)
     );

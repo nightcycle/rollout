@@ -110,6 +110,8 @@ fn by_hand_create() -> TargetDef {
         not_found_is_not_gone: None,
         confirmed_by: None,
         replace_after_listed: false,
+        approved_when: None,
+        warn_when: None,
     }
 }
 

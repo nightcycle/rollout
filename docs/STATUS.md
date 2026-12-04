@@ -1,6 +1,6 @@
 # Status
 
-Last updated: 2026-12-03 23:26
+Last updated: 2026-12-04 00:00
 
 ## Progress
 
@@ -51,7 +51,7 @@ The live results are in `docs/09-verification.md`.
 
 | Work | Implementer | Milestone | Started |
 |---|---|---|---|
-| Round 29: the twenty-fifth reading's six findings in homepage-thumbnail uploads | Claude Sonnet | M8 | 23:26 |
+| The twenty-sixth reading, of round 29 | Claude Opus | M8 | 00:00 |
 
 ## Next
 
@@ -118,6 +118,7 @@ Newest first. One line per handoff.
 
 | Date | Agent | What changed | For the next agent |
 |---|---|---|---|
+| 2026-12-04 00:00 | Claude (director) | Round 29 committed after the gate (3,901 tests): the twenty-fifth reading's six findings fixed (`docs/09`); new definition keys `approved-when` and `warn-when`; `~old` records general; import compares a file already at its path with Roblox's bytes. `homepageThumbnail.image` verified (76 verified). The twenty-sixth reading started. | A replacement whose new thumbnail is in review reports `replaced` with a note; the old one waits as a `~old` record. Import of any kind now downloads to compare when a file is at its path and state has no record of it. |
 | 2026-12-03 23:26 | Claude (director) | The twenty-fifth reading recorded (`docs/09`): six findings in homepage-thumbnail uploads, the worst an upload recorded only when the list shows it (a second upload and a deletion follow), and a replacement that deletes the approved old thumbnail when the new one is rejected. Fit for a supervised run, not unattended. Round 29 started on all six. | The next release notes must say a 0.3.0 project's thumbnails, named by ID, are re-imported, and that removing a thumbnail label now deletes the thumbnail. |
 | 2026-12-03 23:12 | Claude (director) | Homepage-thumbnail uploads run live (`docs/09`, "Homepage-thumbnail uploads"): an upload, a replacement and a removal, each confirmed by the list. | Mark `image` verified in the round after the twenty-fifth reading. |
 | 2026-12-03 23:09 | Claude (director) | Homepage-thumbnail uploads committed after the gate (3,884 tests), by a Claude Sonnet worker: `homepageThumbnail` labels are the project's own (no longer `id: label`), with an `image` file uploaded one file a call, polled until its operation is finished (`wait.finished-in`, `$only`), replaced once the list shows the new one (`replace-after-listed`), and removed with an answer that says whether it was (`confirmed-by`). The director corrected a comment in `homepage-personalization.yml`. | **Not compatible with 0.3.0 projects that named thumbnails by ID**: they get a skip until re-imported; say so in the next notes. Not run live. |

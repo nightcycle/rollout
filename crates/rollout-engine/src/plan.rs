@@ -2966,6 +2966,97 @@ async fn plan_checked<T: Transport, C: Clock>(
                     }
                 }
             }
+            // What a replacement that waits for the list left (`replace-after-listed`) is removed once the
+            // list shows the item the label is bound to, and Roblox's review has approved it where the kind
+            // says so ("A replacement that waits for approval" in `docs/13`).
+            if definition
+                .create
+                .as_ref()
+                .is_some_and(|create| create.replace_after_listed)
+                && let Some(record) = crate::leftover::leftover_of(address)
+                && !record.refused
+            {
+                // The item the record waits for is the one its label is bound to now, which a later
+                // replacement may have changed, and otherwise the one the replacement made.
+                let entry = input
+                    .state
+                    .resource(record.base)
+                    .map(|bound| bound.id.clone())
+                    .or_else(|| record.new.map(str::to_owned));
+                let hold = match list_once(
+                    client,
+                    definition,
+                    input,
+                    &mut cache,
+                    &mut warnings,
+                    &mut listed,
+                )
+                .await
+                {
+                    Err(error) => Some(format!("the list could not be read ({error})")),
+                    Ok(items) => match &entry {
+                        None => Some(
+                            "the record does not say which item replaced it, and its label is not bound"
+                                .to_owned(),
+                        ),
+                        Some(entry) => match items.iter().find(|item| item.id == *entry) {
+                            None => Some(format!("the list does not show {entry}")),
+                            Some(item) => match crate::leftover::review_of(definition, &item.item) {
+                                crate::leftover::Review::Approved => None,
+                                crate::leftover::Review::Pending(status) => Some(format!(
+                                    "the list shows {entry} as {status}, not approved yet"
+                                )),
+                                crate::leftover::Review::Refused(status) => Some(format!(
+                                    "the list shows {entry} as {status}, so Roblox refused it: change the image to make another replacement, and this item is removed once that one is approved"
+                                )),
+                            },
+                        },
+                    },
+                };
+                if let Some(why) = hold {
+                    let old = &bound.id;
+                    let base = record.base;
+                    let reason = format!(
+                        "{address} records the item {old}, which is left from replacing {base}, and it is not removed yet: {why}. The next plan removes it once the list shows the item {base} is bound to approved. To keep {old} on Roblox, unmanaged, forget the record with rollout state unbind {address}; to have it removed now, forget the record and bind {old} to a label the project does not have (rollout state bind {section_key}.<a label the project does not have> {old}): the next plan removes it."
+                    );
+                    resources.push(skipped_resource(
+                        definition,
+                        address,
+                        Some(&bound.id),
+                        &Vec::new(),
+                        vec![Skipped {
+                            name: "(remove)".to_owned(),
+                            reason,
+                        }],
+                    ));
+                    continue;
+                }
+            }
+            // A thumbnail the active personalization configuration shows is said so under its removal.
+            let mut notes = Vec::new();
+            if let rollout_resources::RemoveDef::Call(target) = &definition.remove
+                && let Some(warning) = &target.warn_when
+                && definition.list.is_some()
+                && let Ok(items) = list_once(
+                    client,
+                    definition,
+                    input,
+                    &mut cache,
+                    &mut warnings,
+                    &mut listed,
+                )
+                .await
+                && items.iter().any(|item| {
+                    item.id == bound.id
+                        && item.item.pointer(&warning.at).and_then(Value::as_str)
+                            == Some(warning.is.as_str())
+                })
+            {
+                notes.push(Note {
+                    name: "(remove)".to_owned(),
+                    text: warning.text.clone(),
+                });
+            }
             resources.push(ResourcePlan {
                 address: address.clone(),
                 kind: definition.kind.clone(),
@@ -2977,7 +3068,7 @@ async fn plan_checked<T: Transport, C: Clock>(
                 action: Action::Remove,
                 changes: Vec::new(),
                 skipped: Vec::new(),
-                notes: Vec::new(),
+                notes,
                 desired: Vec::new(),
                 live: Vec::new(),
                 defaulted: Vec::new(),

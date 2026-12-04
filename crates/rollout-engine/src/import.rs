@@ -1248,7 +1248,17 @@ async fn import_file<T: Transport, C: Clock>(
         None => format!("{folder}/{name}.{extension}"),
     };
     let target = input.project_dir.join(&path);
-    if target.exists() && !input.options.overwrite_files {
+    // A file already at the path is kept. When state has no record of the property (state was lost, or
+    // this is a new environment), its bytes are compared with what Roblox serves: the same bytes are
+    // recorded as a file import wrote, so that the label does not plan a replacement for an image the
+    // experience already has; other bytes are recorded as nothing, and said.
+    let on_disk = target.exists() && !input.options.overwrite_files;
+    if on_disk
+        && input
+            .state
+            .resource(resource.address)
+            .is_some_and(|bound| bound.files.contains_key(name))
+    {
         skip(
             result,
             resource,
@@ -1282,9 +1292,42 @@ async fn import_file<T: Transport, C: Clock>(
         } else {
             format!("every import source failed; {}", failures.join("; "))
         };
+        let reason = if on_disk {
+            format!(
+                "a file already exists at {path}, and it could not be compared with the file Roblox serves, so no file was recorded for it ({reason})"
+            )
+        } else {
+            reason
+        };
         skip(result, resource, name, reason);
         return None;
     };
+
+    if on_disk {
+        let same = std::fs::read(&target).is_ok_and(|have| have == bytes);
+        if !same {
+            skip(
+                result,
+                resource,
+                name,
+                format!(
+                    "a file already exists at {path}, and its bytes differ from the file Roblox serves, so no file was recorded for it: the next plan would upload the file as a change. To have it match, move the file away and import again, or run import with --overwrite-files"
+                ),
+            );
+            return None;
+        }
+        result.files.push(ImportedFile {
+            address: resource.address.to_owned(),
+            property: name.to_owned(),
+            path: path.clone(),
+            sha256: hex_sha256(&bytes),
+            remote_id: remote_id.clone(),
+            lossy,
+            bytes: bytes.len() as u64,
+            staged: false,
+        });
+        return Some(Value::String(path));
+    }
 
     // The same bytes as the file the project already names: keep no second copy, and read the
     // property as that path, so nothing differs from what the project says.

@@ -223,6 +223,17 @@ pub struct ResourceResult {
     pub error: Option<String>,
 }
 
+/// What the answer to a removal says of the item ("A removal whose answer says whether it was made" in `docs/13`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RemovalAnswer {
+    /// `true`, or the kind has no `confirmed-by`: the call is the evidence.
+    Made,
+    /// `false`.
+    Refused,
+    /// No flag for the item: the answer says neither.
+    Silent,
+}
+
 /// What happened when the order of a section's items was written.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum OrderOutcome {
@@ -2022,7 +2033,11 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
                     None => fail(&mut result, &mut work, "the plan has no ID".to_owned()),
                 }
             }
-            Action::Remove => match (&definition.remove, rp.id.as_deref()) {
+            Action::Remove => {
+                // What the plan said under the removal (a thumbnail the active configuration shows) is
+                // said again in the result.
+                result.notes.extend(rp.notes.iter().cloned());
+                match (&definition.remove, rp.id.as_deref()) {
                 (RemoveDef::Set(values), Some(id)) => {
                     work.removal = true;
                     // The values that remove the item are the project's values for the calls
@@ -2059,7 +2074,8 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
                     ),
                 }),
                 _ => {}
-            },
+                }
+            }
         }
 
         if work.stopped {
@@ -2633,6 +2649,37 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
         );
     }
 
+    /// Keep the old item of a replacement whose new item is not yet one the experience can show
+    /// (`replace-after-listed`, `approved-when`), and say so. The old item is recorded in state under an
+    /// address of its own ([`crate::leftover`]), so that the next plan removes it once the list shows the
+    /// new item, approved, and says which is left until then. `fails` is whether this ends the resource in
+    /// failure: an item still in review is waited for, which is not one, and a list that does not show
+    /// the new item, or an item Roblox refused, is.
+    fn keep_old_item(
+        &mut self,
+        (rp, new_id, old_id): (&ResourcePlan, &str, &str),
+        because: &str,
+        fails: bool,
+        result: &mut ResourceResult,
+        work: &mut Work,
+    ) {
+        let address = &rp.address;
+        let leftover = crate::leftover::leftover_address(self.state, address, new_id, false);
+        self.state.bind(&leftover, old_id);
+        work.unsaved = true;
+        let text = format!(
+            "the replacement is not finished: the new item (ID {new_id}) is recorded and {address} is bound to it, and the old item (ID {old_id}) was kept and not removed, because {because}. The old item is recorded as {leftover}: the next plan removes it once the list shows {new_id} approved, and says which item is left until then. To keep the old item instead, forget the record with rollout state unbind {leftover}: the item then stays on Roblox, unmanaged."
+        );
+        if fails {
+            fail(result, work, text);
+        } else {
+            result.notes.push(Note {
+                name: "(replacement)".to_owned(),
+                text,
+            });
+        }
+    }
+
     /// Replace an item: create the new one, which binds its ID in state at once, and only then
     /// remove the old one, by whatever the definition's `remove` says.
     async fn replace(
@@ -2724,22 +2771,32 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
             // The old item is removed only once the kind's list shows the new one: a new item that
             // is not listed may be one Roblox has not made live, or has refused, and the old one is
             // then the only one the experience has. It is kept, and left for a person to remove.
-            if let Err(why) = self
+            // It is kept, and recorded in state, so that the next plan removes it once the list shows
+            // the new one (and Roblox's review has approved it, for a kind that says so).
+            match self
                 .new_item_listed(definition, &new_id, &old_id, ctx)
                 .await
             {
-                let section = rp.address.split_once('.').map_or("<section>", |(s, _)| s);
-                let because = format!(
-                    "{why}. To have the old item removed, bind it to a label the project does not have (rollout state bind {section}.<a label the project does not have> {old_id}) once the list shows {new_id}: the next apply removes it"
-                );
-                self.keep_old_entry(
-                    false,
-                    (rp, &new_id, &old_id),
-                    (&because, false),
-                    result,
-                    work,
-                );
-                return Ok(());
+                Ok(crate::leftover::Review::Approved) => {}
+                Ok(crate::leftover::Review::Pending(status)) => {
+                    let because = format!(
+                        "Roblox's list shows the new item as {status}, and it is not approved yet"
+                    );
+                    self.keep_old_item((rp, &new_id, &old_id), &because, false, result, work);
+                    return Ok(());
+                }
+                Ok(crate::leftover::Review::Refused(status)) => {
+                    let because = format!(
+                        "Roblox's list shows the new item as {status}, so the experience would be left with an image Roblox refused. Change the image to make another replacement: the old item is removed once the item {address} is bound to is approved",
+                        address = rp.address
+                    );
+                    self.keep_old_item((rp, &new_id, &old_id), &because, true, result, work);
+                    return Ok(());
+                }
+                Err(why) => {
+                    self.keep_old_item((rp, &new_id, &old_id), &why, true, result, work);
+                    return Ok(());
+                }
             }
         }
         // The removal reports into its own record, so its failure can say which item it was.
@@ -3400,27 +3457,35 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
         }
     }
 
-    /// Whether the answer to a removal says `false` for the item (`confirmed-by`): Roblox did not
-    /// remove it. An answer with no flag for the item, or one that is not a boolean, is taken as a
-    /// removal that was made, with a warning, as an answer that omits the item says nothing against it.
+    /// What the answer to a removal says of the item (`confirmed-by`): `true` is a removal made, `false` one Roblox
+    /// did not make, and an answer with no flag for the item (an empty body, a body that is not a map, no member
+    /// for the ID, a member that is not a boolean) says neither, with a warning: the list decides, as it does for
+    /// `false`.
     fn refused_by_answer(
         &mut self,
         definition: &Definition,
         id: &str,
         answer: &CallOutcome,
         result: &ResourceResult,
-    ) -> bool {
+    ) -> RemovalAnswer {
         let RemoveDef::Call(target) = &definition.remove else {
-            return false;
+            return RemovalAnswer::Made;
         };
         let Some(pointer) = &target.confirmed_by else {
-            return false;
+            return RemovalAnswer::Made;
         };
         let Some(json) = &answer.json else {
-            return false;
+            self.warnings.push(Warning {
+                context: result.address.clone(),
+                pointer: pointer.replace("$id", id),
+                expected: "boolean".to_owned(),
+                found: "no answer body".to_owned(),
+            });
+            return RemovalAnswer::Silent;
         };
         match through_member(json, pointer, "$id", Some(id)) {
-            Through::Found(Value::Bool(flag)) => !*flag,
+            Through::Found(Value::Bool(true)) => RemovalAnswer::Made,
+            Through::Found(Value::Bool(false)) => RemovalAnswer::Refused,
             other => {
                 let found = match other {
                     Through::Found(value) => describe_json(value),
@@ -3433,7 +3498,7 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
                     expected: "boolean".to_owned(),
                     found,
                 });
-                false
+                RemovalAnswer::Silent
             }
         }
     }
@@ -3450,15 +3515,15 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
         }
     }
 
-    /// Whether the kind's list shows the item a replacement made, so that the old one may be removed
-    /// (`replace-after-listed`). `Err` says why it may not.
+    /// What the kind's list says of the item a replacement made, so that the old one may be removed
+    /// (`replace-after-listed`, and `approved-when` for its review). `Err` says why it cannot be told.
     async fn new_item_listed(
         &mut self,
         definition: &Definition,
         new_id: &str,
         old_id: &str,
         ctx: &ContextRead,
-    ) -> Result<(), String> {
+    ) -> Result<crate::leftover::Review, String> {
         if new_id == old_id {
             return Err("the new item has the ID of the old one".to_owned());
         }
@@ -3472,10 +3537,9 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
         if !read.complete {
             return Err("the list could not be read in full".to_owned());
         }
-        if read.items.iter().any(|item| item.id == new_id) {
-            Ok(())
-        } else {
-            Err("the list does not show the new item".to_owned())
+        match read.items.iter().find(|item| item.id == new_id) {
+            Some(item) => Ok(crate::leftover::review_of(definition, &item.item)),
+            None => Err("the list does not show the new item".to_owned()),
         }
     }
 
@@ -3575,12 +3639,12 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
         let listed_before = std::mem::take(&mut self.table_reads);
         let sent = self.send(&call).await;
         // The answer says, for each ID it was asked about, whether it was removed.
-        let refused = match &sent {
+        let said = match &sent {
             Sent::Made(answer, ..) => self.refused_by_answer(definition, id, answer, result),
-            _ => false,
+            _ => RemovalAnswer::Made,
         };
         match sent {
-            Sent::Made(..) if refused => {
+            Sent::Made(..) if said != RemovalAnswer::Made => {
                 self.table_reads = listed_before;
                 if self.list_lacks(definition, id, ctx).await {
                     // Roblox says it did not remove it, and its list does not have it: it was gone
@@ -3593,13 +3657,27 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
                         pointer: String::new(),
                         expected: "the resource to be there to remove".to_owned(),
                         found: format!(
-                            "Roblox answered false for it, and {LIST_LACKS_ITEM}: it was already gone"
+                            "Roblox {} for it, and {LIST_LACKS_ITEM}: it was already gone",
+                            if said == RemovalAnswer::Refused {
+                                "answered false"
+                            } else {
+                                "gave no flag"
+                            }
                         ),
                     });
                 } else {
                     let message = format!(
-                        "{}: Roblox answered that it did not remove {id} (`false` for it in the answer), and its list still shows it{}",
+                        "{}: Roblox {}, and its list still shows it{}",
                         call.op,
+                        if said == RemovalAnswer::Refused {
+                            format!(
+                                "answered that it did not remove {id} (`false` for it in the answer)"
+                            )
+                        } else {
+                            format!(
+                                "gave no flag for {id} (the answer does not say whether it removed it)"
+                            )
+                        },
                         if still_bound {
                             ", so state keeps the label bound: the next run asks again, and rollout state unbind forgets it without touching Roblox"
                         } else {

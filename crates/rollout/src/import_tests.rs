@@ -3275,7 +3275,10 @@ fn a_file_already_at_the_new_path_is_not_replaced_without_overwrite_files() {
         std::fs::read(dir.path("assets/staging/passes/vip/icon.png")).unwrap(),
         b"mine"
     );
-    assert!(router.urls().iter().all(|url| !url.contains("rbxcdn.com")));
+    // State has no record of the file for this environment, so Roblox's copy is downloaded to compare, and
+    // differs from the file there: nothing is recorded, and the skip says so.
+    assert!(router.urls().iter().any(|url| url.contains("rbxcdn.com")));
+    assert!(result.out.contains("differ"), "{}", result.out);
     assert_eq!(overrides_of(&dir, "staging"), json!({}));
 
     let result = dir.import(&["--env", "staging", "--overwrite-files"], &staging());

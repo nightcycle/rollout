@@ -2186,7 +2186,11 @@ mod homepage_thumbnail_tests {
         );
         assert!(shown.contains("art/hero.png"), "{shown}");
         assert!(
-            shown.contains("in doubt: Roblox's document does not say which image types or sizes"),
+            shown.contains("in doubt: A 1920 by 1080 PNG was uploaded"),
+            "{shown}"
+        );
+        assert!(
+            shown.contains("Roblox's document does not say which other image types or sizes"),
             "{shown}"
         );
         let shown = text(resource(
