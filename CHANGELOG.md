@@ -1,5 +1,47 @@
 # Changelog
 
+## 0.6.0 (2026-12-04)
+
+Update with `rokit update nightcycle/rollout`. State is unchanged from 0.5.0, and the two can share it: 0.5.0 leaves the new experiment bindings alone.
+
+### Added
+
+- **Draft experiments** (`experiments`): an experiment in the project is created, updated and discarded as a draft.
+
+  ```yaml
+  configs:
+    InExperienceConfig:
+      entries:
+        rolloutTest: Hello           # an experiment's config key must be published first
+
+  experiments:
+    greeting:
+      name: rolloutTestA             # a letter first; letters, digits, _ and . only
+      exposurePercent: 20
+      durationSeconds: 1209600       # 14 to 60 days
+      productType: inGameConfigs
+      universeGoalMetric: day1Retention
+      inGameConfigVariants:
+        - variantMeta: { label: control, isBaseline: true, weight: 50 }
+          configEntry: { key: rolloutTest }          # the control has no entryValue
+        - variantMeta: { label: friendly, isBaseline: false, weight: 50 }
+          configEntry: { key: rolloutTest, entryValue: Hi there! }
+  ```
+
+  **rollout writes only a draft that is at rest.** An update or discard of an experiment that is scheduled, running, completed or cancelled, or whose start is still in flight, is held, and the hold is a note in the plan, so the example deploy job stops on it; a started experiment the project leaves as it is is no change. An experiment discarded outside rollout is said to be gone. A name or duration Roblox would refuse stops the plan before anything is sent. Creates, updates, a refused create, discards and a discard made outside rollout were run on the sandbox. See [Experiments](docs/guide/project-file.md#experiments).
+- Definition format: `wait` on a removal; `only-when`, which holds every write of an item unless values read from Roblox allow it; `gone-when`; `check`, a rule a value must meet, judged at plan time; and, on a `json` property, `unset-is` and `assigned` for the empty values and the members Roblox fills in. See `docs/13-resource-definitions.md`.
+
+### Changed
+
+- **A create whose operation Roblox says failed leaves no mark** (every kind whose create waits for an operation that can say it failed: assets and experiments): the next plan offers it again, where it used to hold it until `rollout state unbind`.
+- A patch file that ships with rollout takes `EXPERIMENT_STATE_DELETED` out of the experiment list's `stateFilters`, which Roblox refuses.
+
+### Known limits
+
+- **Starting, scheduling and completing an experiment are not built**: do them in the Creator Hub. What a started experiment reads back with comes from Roblox's document, not from a run.
+- The targeting rule and the matchmaking variants have not been run on Roblox.
+- Roblox also refuses a baseline variant with a value and a config key that is not published; rollout says so in the plan but does not check them, so Roblox's own message is the one you see.
+
 ## 0.5.0 (2026-12-04)
 
 Update with `rokit update nightcycle/rollout`. State is unchanged from 0.4.0, and 0.4.0 and 0.5.0 can share it: 0.4.0 leaves the new history bindings alone.

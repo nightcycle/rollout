@@ -1,6 +1,6 @@
 # Status
 
-Last updated: 2026-12-04 11:09
+Last updated: 2026-12-04 11:11
 
 ## Progress
 
@@ -51,7 +51,7 @@ The live results are in `docs/09-verification.md`.
 
 | Work | Implementer | Milestone | Started |
 |---|---|---|---|
-| Round 39 live on the sandbox, then 0.6.0 | Claude (director) | M8 | 11:09 |
+| Release 0.6.0 (draft experiments) | Claude (director) | M8 | 11:11 |
 
 ## Next
 
@@ -118,6 +118,7 @@ Newest first. One line per handoff.
 
 | Date | Agent | What changed | For the next agent |
 |---|---|---|---|
+| 2026-12-04 11:11 | Claude (director) | Round 39 run live: created, no change after, a description the project leaves out kept through a whole update, discarded. Version 0.6.0 and its changelog; release started. | |
 | 2026-12-04 11:09 | Claude (director) | Round 39 committed after the gate (4,281 tests): the whole PATCH carries every field the fresh read shows; `assigned` members; the 404 rule respects `not-found-is-not-gone`; `check` judges only what is sent; the forget warning (`docs/09`). | A started experiment's assigned variant IDs are from the spec, not seen live: starting one is the lifecycle unit. |
 | 2026-12-04 10:43 | Claude (director) | The thirty-fourth reading recorded (`docs/09`): no write to a non-draft; not yet releasable (a started experiment's assigned variant IDs stop every deploy; the whole PATCH can still clear a field set after the plan). Round 39 started for all four and a cosmetic warning. | |
 | 2026-12-04 10:33 | Claude (director) | Round 38 run live (`docs/09`): a draft at rest is `OPERATIONAL_STATUS_READY`; an update passed the guard; a discard made outside rollout reads 404, is a plan note the deploy job stops on, and is forgotten with no call once the label goes; the list empty after. | Apply's warning for a forget has an empty property name (`experiments.expB: : …`). |

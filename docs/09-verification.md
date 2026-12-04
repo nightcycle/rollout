@@ -1290,6 +1290,8 @@ Also seen: **the list's `skip` pages** (with two experiments, `maxPageSize=1&ski
 
 **After round 38** (`1149b66`), from 10:30 to 10:33, in the same project: two drafts created, then no changes. **A draft at rest reads `operationalStatus: OPERATIONAL_STATUS_READY`** from a read of one (the list's rows do not carry it), so the guard passed and an exposure update (20 to 40) was sent and confirmed. The director then **discarded one draft through the API itself**, outside rollout, as a person would in the Creator Hub: the operation finished, and **a read of the discarded experiment answered 404**, not a Deleted state, and the list no longer showed it. With the project still naming it, the plan sent nothing for it and carried the note "Roblox no longer has … and the project still names experiments.expB …" in the JSON's top-level `notes`, which the example deploy job stops on (exit code 0, as decided). With the label taken out, the plan said "applying this only forgets experiments.expB", and apply forgot it with no call (its warning reads `experiments.expB: : expected …`, an empty property name, cosmetic). The other draft was discarded by rollout; then no changes, and the list empty.
 
+**After round 39** (`afad123`), from 11:09 to 11:11, in the same project: two drafts created, then no changes; with `description` taken out of one draft in the project and only its exposure changed (10 to 15), the whole PATCH carried the description from the read before it, and **Roblox kept it** (read back the same); then no changes; both discarded, no changes, the list empty.
+
 ## Tests
 
 ### Unit tests
