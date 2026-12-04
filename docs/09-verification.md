@@ -1010,6 +1010,16 @@ With a binary built from `8cd53d8` (round 26), against the sandbox's automatic t
 | G2 | 19:41 | `example: A greeting` and `es: null` in one apply: the update in two calls, the example first, the deletion (with its text) after | **Both written and confirmed** (`wrote: example, translations`); the list showed no translation, and the next plan had no changes. In F2 the same change in one call lost the example. |
 | G3 | 19:42 | The entry and Spanish taken out | Removed in one apply, the entry first; no changes after. |
 
+### Custom signals through round 27's group hold, on 2026-12-03
+
+With a binary built from `49c0e20` (round 27), against the sandbox, state in its data store.
+
+| Step | When | What was planned and sent | What it showed |
+|---|---|---|---|
+| H1 | 20:32 | A player attribute and two scoring configurations, then a signal named `skill` in each | All made and confirmed; each signal in its own configuration; no changes after. |
+| H2 | 20:33 | A third signal naming a scoring configuration the sandbox does not have | **Held at plan time**, with the configurations this experience lists and what to do; nothing sent. |
+| H3 | 20:33 | Everything taken out | Five removals in one apply, children first, no warning; no changes after, nothing left. |
+
 ## Tests
 
 ### Unit tests

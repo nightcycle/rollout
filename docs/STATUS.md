@@ -1,6 +1,6 @@
 # Status
 
-Last updated: 2026-12-03 20:31
+Last updated: 2026-12-03 20:33
 
 ## Progress
 
@@ -119,6 +119,7 @@ Newest first. One line per handoff.
 
 | Date | Agent | What changed | For the next agent |
 |---|---|---|---|
+| 2026-12-03 20:33 | Claude (director) | Round 27's group hold run live (`docs/09`, "Custom signals through round 27's group hold"): signals made in the sandbox's own configurations; one naming a configuration the sandbox lacks held at plan time; everything removed in one apply. | |
 | 2026-12-03 20:31 | Claude (director) | Round 27 committed after the gate (3,834 tests), by a Claude Sonnet worker: the twenty-third reading's five findings (`docs/09`). The twenty-fourth reading started. | A plan that only removes custom signals now reads their list once more. A signal whose configuration was deleted by hand needs `rollout state unbind`. |
 | 2026-12-03 20:00 | Claude (director) | The twenty-third reading recorded (`docs/09`): earlier repros closed, no regression; five findings, three to fix before a release. Round 27 started. | After round 27, release 0.3.0 if a short reading of it finds nothing that writes wrongly. |
 | 2026-12-03 19:42 | Claude (director) | Round 26 run live (`docs/09`, "An entry's deletions in a call of their own"): an example set and a translation taken away in one apply, as two calls, both written and confirmed. | The twenty-third reading decides the next release. |
