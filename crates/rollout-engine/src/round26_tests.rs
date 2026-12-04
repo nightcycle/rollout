@@ -150,6 +150,7 @@ async fn run_plan_with(
             universe,
             project_dir: project_dir(),
             other_tables,
+            unknown_tables: &[],
         },
     )
     .await
@@ -179,6 +180,7 @@ async fn run_apply_with(
             universe,
             project_dir: project_dir(),
             other_tables,
+            unknown_tables: &[],
             options: ApplyOptions {
                 allow_purchases: false,
                 allow_spending: false,
@@ -234,6 +236,7 @@ async fn run_additional(
             universe,
             project_dir: project_dir(),
             other_tables,
+            unknown_tables: &[],
             state,
             options: options(),
         },
@@ -1048,6 +1051,7 @@ async fn a_plan_refuses_a_label_that_holds_a_tilde() {
             universe: "100",
             project_dir: project_dir(),
             other_tables: &[],
+            unknown_tables: &[],
         },
     )
     .await;

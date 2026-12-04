@@ -231,6 +231,7 @@ async fn run_import(env: &Env, definitions: &[Definition], state: &State) -> Imp
             universe: "100",
             project_dir: &env.dir,
             other_tables: &[],
+            unknown_tables: &[],
             state,
             options: ImportOptions {
                 download_files: false,
@@ -253,6 +254,7 @@ async fn run_plan(env: &Env, definitions: &[Definition], project: Value, state: 
             universe: "100",
             project_dir: &env.dir,
             other_tables: &[],
+            unknown_tables: &[],
         },
     )
     .await
@@ -272,6 +274,7 @@ async fn run_apply(env: &Env, definitions: &[Definition], project: Value, state:
         universe: "100",
         project_dir: &env.dir,
         other_tables: &[],
+        unknown_tables: &[],
         options: ApplyOptions {
             allow_purchases: false,
             allow_spending: false,

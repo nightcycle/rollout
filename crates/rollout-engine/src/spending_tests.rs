@@ -196,6 +196,7 @@ async fn run_apply(
         universe: "100",
         project_dir: Path::new("unused"),
         other_tables: &[],
+        unknown_tables: &[],
         options: options(flags.0, flags.1),
     };
     let store = MemoryStore::new();
@@ -218,6 +219,7 @@ async fn run_plan(env: &Env, definitions: &[Definition], project: Value, state: 
             universe: "100",
             project_dir: Path::new("unused"),
             other_tables: &[],
+            unknown_tables: &[],
         },
     )
     .await

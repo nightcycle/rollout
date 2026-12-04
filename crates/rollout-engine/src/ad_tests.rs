@@ -180,6 +180,7 @@ async fn run_plan(env: &Env, definitions: &[Definition], project: Value, state: 
             universe: "100",
             project_dir: Path::new("unused"),
             other_tables: &[],
+            unknown_tables: &[],
         },
     )
     .await
@@ -205,6 +206,7 @@ async fn run_apply(
         universe: "100",
         project_dir: Path::new("unused"),
         other_tables: &[],
+        unknown_tables: &[],
         options: options(allow_spending),
     };
     let mut state = state;
@@ -1050,6 +1052,7 @@ async fn the_reported_fields_of_a_creative_are_read_only_and_cannot_be_set() {
             universe: "100",
             project_dir: Path::new("unused"),
             other_tables: &[],
+            unknown_tables: &[],
         },
     )
     .await
@@ -1724,6 +1727,7 @@ async fn a_budget_cut_is_sent_and_confirmed_when_the_schedule_change_beside_it_i
             universe: "100",
             project_dir: Path::new("unused"),
             other_tables: &[],
+            unknown_tables: &[],
             options: options(true),
         },
         &mut state,
@@ -1890,6 +1894,7 @@ async fn a_creative_list_that_holds_a_fraction_or_a_map_is_refused_before_anythi
                 universe: "100",
                 project_dir: Path::new("unused"),
                 other_tables: &[],
+                unknown_tables: &[],
             },
         )
         .await
@@ -1914,6 +1919,7 @@ async fn run_import(env: &Env, state: &State) -> crate::import::ImportResult {
             universe: "100",
             project_dir: Path::new("unused"),
             other_tables: &[],
+            unknown_tables: &[],
             state,
             options: crate::import::ImportOptions {
                 download_files: false,

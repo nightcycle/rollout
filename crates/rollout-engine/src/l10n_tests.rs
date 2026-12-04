@@ -239,6 +239,7 @@ async fn run_plan(env: &Env, project: Value, state: &State) -> Plan {
             universe: "100",
             project_dir: &env.dir,
             other_tables: &[],
+            unknown_tables: &[],
         },
     )
     .await
@@ -258,6 +259,7 @@ async fn run_apply(env: &Env, project: Value, state: State) -> Applied {
         universe: "100",
         project_dir: &env.dir,
         other_tables: &[],
+        unknown_tables: &[],
         options: ApplyOptions {
             allow_purchases: false,
             allow_spending: false,
@@ -354,6 +356,7 @@ async fn import_names_the_other_languages_and_translations_and_leaves_the_rest()
             universe: "100",
             project_dir: &env.dir,
             other_tables: &[],
+            unknown_tables: &[],
             state: &state,
             options: ImportOptions {
                 download_files: false,
@@ -436,6 +439,7 @@ async fn import_with_no_other_language_has_no_sections() {
             universe: "100",
             project_dir: &env.dir,
             other_tables: &[],
+            unknown_tables: &[],
             state: &state,
             options: ImportOptions {
                 download_files: false,
@@ -469,6 +473,7 @@ async fn import_says_why_when_the_source_language_cannot_be_read() {
             universe: "100",
             project_dir: &env.dir,
             other_tables: &[],
+            unknown_tables: &[],
             state: &state,
             options: ImportOptions {
                 download_files: false,
@@ -1178,6 +1183,7 @@ async fn import_languages(env: &Env, state: &State) -> crate::import::ImportResu
             universe: "100",
             project_dir: &env.dir,
             other_tables: &[],
+            unknown_tables: &[],
             state,
             options: ImportOptions {
                 download_files: false,

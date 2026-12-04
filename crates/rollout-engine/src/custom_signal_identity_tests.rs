@@ -101,6 +101,7 @@ async fn run_plan(env: &Env, definitions: &[Definition], project: Value, state: 
             universe: "100",
             project_dir: project_dir(),
             other_tables: &[],
+            unknown_tables: &[],
         },
     )
     .await
@@ -123,6 +124,7 @@ async fn run_apply(env: &Env, definitions: &[Definition], project: Value, state:
             universe: "100",
             project_dir: project_dir(),
             other_tables: &[],
+            unknown_tables: &[],
             options: ApplyOptions {
                 allow_purchases: false,
                 allow_spending: false,
@@ -717,6 +719,7 @@ async fn an_import_of_two_configurations_with_one_name_in_both_gives_two_labels_
             universe: "100",
             project_dir: project_dir(),
             other_tables: &[],
+            unknown_tables: &[],
             state: &State::new(),
             options: ImportOptions {
                 download_files: false,
@@ -783,6 +786,7 @@ async fn a_second_label_for_a_signal_that_is_managed_already_is_not_bound_a_seco
             universe: "100",
             project_dir: project_dir(),
             other_tables: &[],
+            unknown_tables: &[],
             state: &State::new(),
         },
     )
@@ -802,6 +806,7 @@ async fn a_second_label_for_a_signal_that_is_managed_already_is_not_bound_a_seco
             universe: "100",
             project_dir: project_dir(),
             other_tables: &[],
+            unknown_tables: &[],
             options: ApplyOptions {
                 allow_purchases: false,
                 allow_spending: false,
@@ -918,6 +923,7 @@ async fn import_never_binds_a_found_signal_to_the_label_of_another_one_still_to_
                     universe: "100",
                     project_dir: project_dir(),
                     other_tables: &[],
+                    unknown_tables: &[],
                     state: &State::new(),
                     options: ImportOptions {
                         download_files: false,

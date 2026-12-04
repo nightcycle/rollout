@@ -78,6 +78,7 @@ async fn run_plan(client: &RoutedClient, project: Value) -> Result<Plan, EngineE
             universe: "100",
             project_dir: &dir("plan"),
             other_tables: &[],
+            unknown_tables: &[],
         },
     )
     .await
@@ -225,6 +226,7 @@ async fn run_import(client: &RoutedClient, name: &str) -> ImportResult {
             universe: "100",
             project_dir: &dir(name),
             other_tables: &[],
+            unknown_tables: &[],
             state: &State::new(),
             options: ImportOptions {
                 download_files: false,

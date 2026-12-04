@@ -111,6 +111,7 @@ async fn planned(env: &Env, definitions: &[Definition], project: Value, state: &
             universe: "100",
             project_dir: Path::new(env!("CARGO_MANIFEST_DIR")),
             other_tables: &[],
+            unknown_tables: &[],
         },
     )
     .await
@@ -128,6 +129,7 @@ async fn applied(env: &Env, definitions: &[Definition], project: Value) -> Apply
             universe: "100",
             project_dir: Path::new(env!("CARGO_MANIFEST_DIR")),
             other_tables: &[],
+            unknown_tables: &[],
             options: ApplyOptions {
                 allow_purchases: false,
                 allow_spending: false,

@@ -143,6 +143,7 @@ async fn run_plan(env: &Env, project: Value, state: &State) -> Plan {
             universe: "100",
             project_dir: project_dir(),
             other_tables: &[],
+            unknown_tables: &[],
         },
     )
     .await
@@ -165,6 +166,7 @@ async fn run_apply(env: &Env, project: Value, state: State) -> Applied {
             universe: "100",
             project_dir: project_dir(),
             other_tables: &[],
+            unknown_tables: &[],
             options: ApplyOptions {
                 allow_purchases: false,
                 allow_spending: false,
@@ -1571,6 +1573,7 @@ async fn a_plan_carried_out_reads_the_tables_it_was_made_for() {
             universe: "100",
             project_dir: project_dir(),
             other_tables: &[],
+            unknown_tables: &[],
         },
         &store,
         &Sealing::none(),
@@ -1585,6 +1588,7 @@ async fn a_plan_carried_out_reads_the_tables_it_was_made_for() {
             universe: "100",
             project_dir: project_dir(),
             other_tables: &[],
+            unknown_tables: &[],
             options: ApplyOptions {
                 allow_purchases: false,
                 allow_spending: false,
@@ -1668,6 +1672,7 @@ async fn run_import(env: &Env, project: &Value, state: &State) -> ImportResult {
             universe: "100",
             project_dir: project_dir(),
             other_tables: &[],
+            unknown_tables: &[],
             state,
             options: ImportOptions {
                 download_files: false,
@@ -2183,6 +2188,7 @@ async fn a_table_that_is_not_a_uuid_is_refused_with_its_location() {
             universe: "100",
             project_dir: project_dir(),
             other_tables: &[],
+            unknown_tables: &[],
         },
     )
     .await

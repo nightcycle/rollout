@@ -55,12 +55,15 @@ pub(crate) fn hold_for_unlisted_group(
             .iter()
             .filter_map(|group| kept_text(group, &place.member))
             .collect();
-        let Some(missing) = [wanted, held].into_iter().flatten().find(|value| {
+        let is_missing = |value: &String| {
             !listed
                 .iter()
                 .any(|known| known.to_lowercase() == value.to_lowercase())
-        }) else {
-            continue;
+        };
+        let (missing, bound_elsewhere) = match (wanted, held) {
+            (Some(wanted), _) if is_missing(&wanted) => (wanted, false),
+            (_, Some(held)) if is_missing(&held) => (held, true),
+            _ => continue,
         };
         let label = resource
             .address
@@ -71,16 +74,23 @@ pub(crate) fn hold_for_unlisted_group(
         } else {
             format!("this experience's list has {}", listed.join(", "))
         };
-        let reason = format!(
-            "{} names {} `{missing}`, which is not one of this experience's ({has}), so nothing is sent to it from here: a {} is made in, changed in and removed from the {} named in the path of the call, and a {} this experience does not have is another environment's. This environment needs its own value for {}: give it as an override, with environments.<environment>.overrides.{section}.{label}.{} set to one of this experience's, or take the label out of this environment's project",
-            resource.address,
-            place.property,
-            definition.kind,
-            place.property,
-            place.property,
-            place.property,
-            place.property,
+        let address = &resource.address;
+        let property = &place.property;
+        let kind = &definition.kind;
+        let lead = format!(
+            "{address} names {property} `{missing}`, which is not one of this experience's ({has}), so nothing is sent to it from here: a {kind} is made in, changed in and removed from the {property} named in the path of the call, and a {property} this experience does not have is another environment's."
         );
+        // A binding to another environment's item is forgotten, not overridden: the label may already be out of the
+        // project (a removal), and an override for an item that is bound elsewhere changes nothing.
+        let reason = if bound_elsewhere {
+            format!(
+                "{lead} {address} is bound to an item of that {property}, which is another environment's: forget the binding with rollout state unbind {address}, and the next plan judges the label again (a create into a {property} this experience does not have is held, and says to give the label an override)"
+            )
+        } else {
+            format!(
+                "{lead} This environment needs its own value for {property}: give it as an override, with environments.<environment>.overrides.{section}.{label}.{property} set to one of this experience's, or take the label out of this environment's project"
+            )
+        };
         resource.action = Action::None;
         resource.changes.clear();
         resource.skipped.push(Skipped {

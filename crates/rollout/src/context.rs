@@ -43,6 +43,7 @@ pub(crate) struct Context<T: Transport, C: Clock> {
     /// The tables the other environments name, each with the environments that name it: entries of such a
     /// table are held in every environment that names it, since each needs a table of its own.
     pub(crate) other_tables: Vec<(String, String)>,
+    pub(crate) unknown_tables: Vec<String>,
     pub(crate) client: Arc<Client<T, C>>,
     pub(crate) state: State,
     /// The store the state was read from, for commands that write it back.
@@ -153,6 +154,7 @@ pub(crate) async fn build_context<T: Transport, C: Clock>(
     notes.extend(others.note());
     let sections = resolved.resolved_sections(&environment);
     let other_tables = others.tables;
+    let unknown_tables = others.unknown;
 
     let spec = Arc::new(loaded.spec);
     let sender = Sender::new(transport, clock, RetryPolicy::default());
@@ -187,6 +189,7 @@ pub(crate) async fn build_context<T: Transport, C: Clock>(
         section_includes,
         definitions,
         other_tables,
+        unknown_tables,
         client,
         state,
         store,

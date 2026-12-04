@@ -136,6 +136,7 @@ async fn run_plan(
             universe: "100",
             project_dir: project_dir(),
             other_tables: &[],
+            unknown_tables: &[],
         },
     )
     .await
@@ -154,6 +155,7 @@ async fn run_apply(env: &Env, definitions: &[Definition], project: Value, state:
         universe: "100",
         project_dir: project_dir(),
         other_tables: &[],
+        unknown_tables: &[],
         options: ApplyOptions {
             allow_purchases: false,
             allow_spending: false,
@@ -1574,6 +1576,7 @@ async fn an_import_of_a_configuration_with_two_signals_and_two_assigned_places()
             universe: "100",
             project_dir: project_dir(),
             other_tables: &[],
+            unknown_tables: &[],
             state: &State::new(),
             options: ImportOptions {
                 download_files: false,
@@ -1682,6 +1685,7 @@ async fn an_import_writes_no_configuration_for_a_place_with_none_and_skips_nothi
             universe: "100",
             project_dir: project_dir(),
             other_tables: &[],
+            unknown_tables: &[],
             state: &State::new(),
             options: ImportOptions {
                 download_files: false,

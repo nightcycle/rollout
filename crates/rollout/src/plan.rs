@@ -104,6 +104,7 @@ pub(crate) async fn run<T: Transport, C: Clock>(
         universe: &context.environment.universe,
         project_dir: &context.dir,
         other_tables: &context.other_tables,
+        unknown_tables: &context.unknown_tables,
     };
     let sealing = Sealing {
         env,

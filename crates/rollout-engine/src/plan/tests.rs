@@ -31,6 +31,7 @@ async fn run(
             universe: "100",
             project_dir: &dir(),
             other_tables: &[],
+            unknown_tables: &[],
         },
     )
     .await
@@ -340,6 +341,7 @@ async fn plan_with_missing_cookie(forbidden_by_project: bool) -> (Plan, usize) {
             universe: "100",
             project_dir: &dir(),
             other_tables: &[],
+            unknown_tables: &[],
         },
     )
     .await
@@ -400,6 +402,7 @@ async fn plan_adds_no_note_when_a_cookie_is_available() {
             universe: "100",
             project_dir: &dir(),
             other_tables: &[],
+            unknown_tables: &[],
         },
     )
     .await
@@ -501,6 +504,7 @@ async fn an_unbound_label_of_a_kind_with_no_create_is_a_skip_and_no_change() {
                 universe: "100",
                 project_dir: &dir(),
                 other_tables: &[],
+                unknown_tables: &[],
             },
         )
         .await

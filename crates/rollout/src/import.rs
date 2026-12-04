@@ -135,6 +135,7 @@ async fn run_inner<T: Transport, C: Clock>(
         universe: &context.environment.universe,
         project_dir: &context.dir,
         other_tables: &context.other_tables,
+        unknown_tables: &context.unknown_tables,
         state: &context.state,
         options: ImportOptions {
             download_files: !args.no_files,

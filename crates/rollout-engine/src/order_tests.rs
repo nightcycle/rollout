@@ -270,6 +270,7 @@ async fn run_plan(env: &Env, definitions: &[Definition], project: Value, state: 
             universe: "100",
             project_dir: &env.dir,
             other_tables: &[],
+            unknown_tables: &[],
         },
     )
     .await
@@ -653,6 +654,7 @@ async fn run_apply(env: &Env, definition: Definition, project: Value, state: Sta
         universe: "100",
         project_dir: &env.dir,
         other_tables: &[],
+        unknown_tables: &[],
         options: ApplyOptions {
             allow_purchases: false,
             allow_spending: false,
@@ -1227,6 +1229,7 @@ async fn import_writes_the_labels_of_an_ordered_kind_in_live_order() {
             universe: "100",
             project_dir: &env.dir,
             other_tables: &[],
+            unknown_tables: &[],
             state: &State::new(),
             options: ImportOptions {
                 download_files: false,

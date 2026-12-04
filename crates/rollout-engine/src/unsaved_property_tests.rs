@@ -237,6 +237,7 @@ async fn apply_that_cannot_save_the_new_id(env: &Env) -> Ran {
             universe: "100",
             project_dir: &env.dir,
             other_tables: &[],
+            unknown_tables: &[],
             options: ApplyOptions {
                 allow_purchases: false,
                 allow_spending: false,

@@ -72,6 +72,8 @@ pub struct ImportInput<'a> {
     /// The tables other environments of the project name, each with the environment: import binds no
     /// entry of such a table ("One environment never changes another's table" in `docs/13`).
     pub other_tables: &'a [(String, String)],
+    /// The addresses of the entries whose table in another environment cannot be told ([`crate::OtherTables::unknown`]): while there are any, a removal and a replacement's deletion in a table another environment might name are held.
+    pub unknown_tables: &'a [String],
     /// Existing state. A resource already bound to a label keeps that label.
     pub state: &'a State,
     pub options: ImportOptions,
@@ -267,6 +269,7 @@ async fn import_with<T: Transport, C: Clock>(
             universe: input.universe,
             project_dir: input.project_dir,
             other_tables: input.other_tables,
+            unknown_tables: input.unknown_tables,
             state: &state,
             options: input.options,
         };
@@ -372,6 +375,20 @@ async fn import_checked<T: Transport, C: Clock>(
         if let Some(list) = &definition.list
             && let Some(scope) = &list.scope
         {
+            // While another environment's tables cannot be told, any table may be one it names: nothing is bound.
+            if crate::other_tables::is_tabled(definition)
+                && crate::other_tables::unknown_in(section, input.unknown_tables)
+            {
+                result.skipped.push(SkippedImport {
+                    address: section.to_owned(),
+                    property: None,
+                    reason: format!(
+                        "Import does not list the tables of {section} or bind any of their entries: {}",
+                        crate::other_tables::unknown_reason(input.unknown_tables)
+                    ),
+                });
+                continue;
+            }
             let prefix = format!("{section}.");
             let named = match project_sections.and_then(|sections| sections.get(section)) {
                 Some(Value::Object(items)) => items

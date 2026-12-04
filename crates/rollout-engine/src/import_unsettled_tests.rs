@@ -83,6 +83,7 @@ async fn imported(definitions: &[Definition], state: &State) -> ImportResult {
             universe: "100",
             project_dir: Path::new("unused"),
             other_tables: &[],
+            unknown_tables: &[],
             state,
             options: ImportOptions {
                 download_files: false,
@@ -105,6 +106,7 @@ async fn planned(definitions: &[Definition], project: &Value, state: &State) -> 
             universe: "100",
             project_dir: Path::new("unused"),
             other_tables: &[],
+            unknown_tables: &[],
         },
     )
     .await

@@ -126,6 +126,7 @@ async fn planned(env: &Env, definitions: &[Definition]) -> Plan {
             universe: "100",
             project_dir: Path::new(env!("CARGO_MANIFEST_DIR")),
             other_tables: &[],
+            unknown_tables: &[],
         },
     )
     .await
@@ -143,6 +144,7 @@ async fn applied(env: &Env, definitions: &[Definition]) -> ApplyReport {
             universe: "100",
             project_dir: Path::new(env!("CARGO_MANIFEST_DIR")),
             other_tables: &[],
+            unknown_tables: &[],
             options: ApplyOptions {
                 allow_purchases: false,
                 allow_spending: false,
@@ -231,6 +233,7 @@ async fn a_companion_that_cannot_be_read_does_not_hold_back_the_value_that_is_ta
             universe: "100",
             project_dir: Path::new(env!("CARGO_MANIFEST_DIR")),
             other_tables: &[],
+            unknown_tables: &[],
         },
     )
     .await

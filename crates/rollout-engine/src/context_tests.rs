@@ -235,6 +235,7 @@ async fn run_plan(
             universe: "100",
             project_dir: &dir("plan"),
             other_tables: &[],
+            unknown_tables: &[],
         },
     )
     .await
@@ -430,6 +431,7 @@ async fn run_import(client: &RoutedClient, definitions: &[Definition], name: &st
             universe: "100",
             project_dir: &dir(name),
             other_tables: &[],
+            unknown_tables: &[],
             state: &state,
             options: ImportOptions {
                 download_files: false,
@@ -517,6 +519,7 @@ async fn run_apply(
         universe: "100",
         project_dir: &dir,
         other_tables: &[],
+        unknown_tables: &[],
         options: ApplyOptions {
             allow_purchases: false,
             allow_spending: false,
@@ -735,6 +738,7 @@ async fn an_import_location_resolves_a_selection_step() {
             universe: "100",
             project_dir: &dir("import-location"),
             other_tables: &[],
+            unknown_tables: &[],
             state: &state,
             options: ImportOptions {
                 download_files: true,

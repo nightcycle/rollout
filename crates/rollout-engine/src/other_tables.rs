@@ -56,13 +56,7 @@ impl OtherTables {
     /// What to tell the person when some table of another environment could not be told (`unknown`), or `None` when
     /// every one could.
     pub fn note(&self) -> Option<String> {
-        if self.unknown.is_empty() {
-            return None;
-        }
-        Some(format!(
-            "the tables of other environments are not worked out for {}: the fragment that holds each was found by a path that names an environment variable, whose value is this run's, so nothing says which table another environment's run gives it, and an entry of a table that environment names is not held here. Give each environment its table as an override (environments.<environment>.overrides.<section>.<label>.table), which does not depend on a variable, and the check covers it",
-            self.unknown.join(", ")
-        ))
+        (!self.unknown.is_empty()).then(|| unknown_reason(&self.unknown))
     }
 }
 
@@ -153,6 +147,46 @@ fn tables_named(
             .collect(),
         unknown,
     }
+}
+
+/// Why nothing is bound, removed or replaced in a table another environment might name, while `unknown` (the
+/// entries whose table in another environment cannot be told) is not empty.
+pub(crate) fn unknown_reason(unknown: &[String]) -> String {
+    format!(
+        "the tables of other environments are not worked out for {}: the fragment that holds each was found by a path that names an environment variable, whose value is this run's, so nothing says which table another environment's run gives it, and a table that environment names cannot be told from this one's. Until it can be, no entry is bound here and no removal or replacement is sent in a table another environment might name (creates and updates in this environment's own table go on). Give each environment its table as an override (environments.<environment>.overrides.<section>.<label>.table), which does not depend on a variable, and the check covers it",
+        unknown.join(", ")
+    )
+}
+
+/// Whether `unknown` holds an entry of `section`.
+pub(crate) fn unknown_in(section: &str, unknown: &[String]) -> bool {
+    let prefix = format!("{section}.");
+    unknown.iter().any(|address| address.starts_with(&prefix))
+}
+
+/// Hold a removal, or a replacement (whose deletion would be sent), in a section where another environment's
+/// table cannot be told: the old entry may be in a table another environment names. A create or an update
+/// names this environment's own table and goes on.
+pub(crate) fn hold_while_others_unknown(
+    section: &str,
+    resource: &mut ResourcePlan,
+    unknown: &[String],
+) {
+    if !matches!(resource.action, Action::Remove | Action::Replace) || !unknown_in(section, unknown)
+    {
+        return;
+    }
+    let reason = format!(
+        "{} is not removed or replaced here: {}",
+        resource.address,
+        unknown_reason(unknown)
+    );
+    resource.action = Action::None;
+    resource.changes.clear();
+    resource.skipped.push(Skipped {
+        name: "(table)".to_owned(),
+        reason,
+    });
 }
 
 /// `the environment production`, `the environments staging and production`, `the environments a, b and c`.

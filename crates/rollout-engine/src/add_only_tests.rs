@@ -186,6 +186,7 @@ async fn run_plan(env: &Env, project: Value, state: &State) -> Result<Plan, crat
             universe: "100",
             project_dir: Path::new("unused"),
             other_tables: &[],
+            unknown_tables: &[],
         },
     )
     .await
@@ -204,6 +205,7 @@ async fn run_apply(env: &Env, project: Value, state: State) -> Applied {
         universe: "100",
         project_dir: Path::new("unused"),
         other_tables: &[],
+        unknown_tables: &[],
         options: ApplyOptions {
             allow_purchases: false,
             allow_spending: false,

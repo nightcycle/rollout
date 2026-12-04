@@ -121,6 +121,7 @@ async fn run_plan(env: &Env, definitions: &[Definition], project: Value, state: 
             universe: "100",
             project_dir: Path::new(env!("CARGO_MANIFEST_DIR")),
             other_tables: &[],
+            unknown_tables: &[],
         },
     )
     .await
@@ -156,6 +157,7 @@ async fn run_apply(env: &Env, definitions: &[Definition], project: Value, state:
             universe: "100",
             project_dir: Path::new(env!("CARGO_MANIFEST_DIR")),
             other_tables: &[],
+            unknown_tables: &[],
             options: options(),
         },
         &mut state,

@@ -135,6 +135,8 @@ pub struct ApplyInput<'a> {
     /// The tables other environments of the project name, each with the environment: see
     /// [`crate::plan::PlanInput::other_tables`].
     pub other_tables: &'a [(String, String)],
+    /// The addresses of the entries whose table in another environment cannot be told ([`crate::OtherTables::unknown`]): while there are any, a removal and a replacement's deletion in a table another environment might name are held.
+    pub unknown_tables: &'a [String],
     pub options: ApplyOptions<'a>,
 }
 
@@ -404,6 +406,7 @@ pub async fn apply_with<T: Transport, C: Clock, S: StateStore>(
             universe: input.universe,
             project_dir: input.project_dir,
             other_tables: input.other_tables,
+            unknown_tables: input.unknown_tables,
         },
         store,
         sealing,
@@ -2594,7 +2597,7 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
         self.state.bind(&leftover, old_id);
         work.unsaved = true;
         let waits = if refused {
-            "once the table lists the new entry and the new entry holds what the project sets (no change is planned for the label bound to it), so a run whose update is refused again keeps the old entry"
+            "once the table lists the new entry and the new entry holds what the project sets (the plan for the label bound to it has no change and no skip), so a run whose update is refused again keeps the old entry"
         } else {
             "once the table lists the new entry, whatever the new entry holds"
         };

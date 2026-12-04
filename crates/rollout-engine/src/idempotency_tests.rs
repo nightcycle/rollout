@@ -110,6 +110,7 @@ async fn sent(universe: &str, address_label: &str, amount: &str) -> Value {
         universe,
         project_dir: Path::new("unused"),
         other_tables: &[],
+        unknown_tables: &[],
         options: ApplyOptions {
             allow_purchases: false,
             allow_spending: true,

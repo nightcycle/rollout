@@ -195,6 +195,7 @@ async fn run_plan(
             universe: "100",
             project_dir: &env.dir,
             other_tables: &[],
+            unknown_tables: &[],
         },
         &Sealing {
             env: lookup,
@@ -216,6 +217,7 @@ fn apply_input<'a>(env: &'a Env, sections: &'a Map<String, Value>) -> ApplyInput
         universe: "100",
         project_dir: &env.dir,
         other_tables: &[],
+        unknown_tables: &[],
         options: ApplyOptions {
             allow_purchases: false,
             allow_spending: false,
@@ -827,6 +829,7 @@ async fn import_secrets(env: &Env) -> ImportResult {
             universe: "100",
             project_dir: &env.dir,
             other_tables: &[],
+            unknown_tables: &[],
             state: &State::new(),
             options: ImportOptions {
                 download_files: false,

@@ -39,6 +39,8 @@ pub struct PlanInput<'a> {
     /// The tables other environments of the project name, each with the environment: an entry of another
     /// environment's table is held ("One environment never changes another's table" in `docs/13`).
     pub other_tables: &'a [(String, String)],
+    /// The addresses of the entries whose table in another environment cannot be told ([`crate::OtherTables::unknown`]): while there are any, a removal and a replacement's deletion in a table another environment might name are held.
+    pub unknown_tables: &'a [String],
 }
 
 /// The result of planning.
@@ -1894,6 +1896,14 @@ async fn refuse_known_id<T: Transport, C: Clock>(
     }
     // Another label holds the ID: the item is managed under it, and two labels cannot stand for one.
     if let Some(holder) = holder_of(input.state, section.key, &id, &address) {
+        // The old entry of a replacement kept because a failure was listed: the record holds the ID until it is
+        // settled, and its own hold says how, so this label does not promise that the plan removes it.
+        if crate::leftover::leftover_of(holder).is_some_and(|record| record.refused) {
+            let reason = format!(
+                "{address} would make the ID {id}, which {holder} records as the old entry of a replacement kept because the answer to its create listed a failure, so nothing is created or replaced for this label. The record is held until the entry this label is bound to holds what the project sets, and its own hold says what to do (if the project means the old entry again, bind {address} to it and forget the record)."
+            );
+            return skip(plan, CREATE_SKIP, reason);
+        }
         let in_project = section.labels.iter().any(|(_, label, _)| label == holder);
         let reason =
             held_by_another_label((kind, &id), (&address, holder, in_project), replacing, &ids);
@@ -2133,6 +2143,37 @@ fn label_bound_to(
         .map(|(_, address, _)| address.clone())
 }
 
+/// The label a `~refused` record is judged through, and the entry state binds that label to now: the label the
+/// record was made for when the project still has it and state binds it, and otherwise the label of the project
+/// that state binds to the entry the replacement made (the label may have been renamed since).
+fn judged_label(
+    state: &State,
+    parsed: &[(String, String, Desired)],
+    wait: &LeftoverWait,
+) -> Option<(String, String)> {
+    let by_base = parsed
+        .iter()
+        .find(|(_, address, _)| *address == wait.base)
+        .and_then(|(_, address, _)| {
+            state
+                .resource(address)
+                .map(|bound| (address.clone(), bound.id.clone()))
+        });
+    by_base.or_else(|| {
+        let address = label_bound_to(state, parsed, wait.new.as_deref())?;
+        let entry = state.resource(&address)?.id.clone();
+        Some((address, entry))
+    })
+}
+
+/// What a plan says of a `~refused` record whose label names the old entry again: removing the record would
+/// remove the entry the project names, so the way out is to give the old entry back to the label.
+fn reverted_hold_reason(address: &str, old: &str, label: &str, base: &str) -> String {
+    format!(
+        "{address} records the entry {old}, which is left from replacing {base}, and it is not removed: {label} names {old} again (the project's values make its ID, or state binds it), so removing the record would remove the entry the project names. Bind {label} to the old entry again with rollout state bind {label} {old} --force and forget this record with rollout state unbind {address}."
+    )
+}
+
 /// What a plan says of a record of a half-done replacement it does not remove yet.
 struct LeftoverHold<'a> {
     /// The record's address, and the entry it records.
@@ -2169,7 +2210,7 @@ fn leftover_hold_reason(hold: &LeftoverHold<'_>) -> String {
     let also = if refused {
         match label {
             Some(label) => format!(
-                " This record was kept because the answer to the create listed a failure (what Roblox refused may be what the new entry lacks), so it also waits until the new entry holds what the project sets: until no change is planned for {label}, the label bound to it."
+                " This record was kept because the answer to the create listed a failure (what Roblox refused may be what the new entry lacks), so it also waits until the entry {label} binds holds what the project sets: until the table lists it and the plan for {label} has no change and no skip."
             ),
             None => " This record was kept because the answer to the create listed a failure (what Roblox refused may be what the new entry lacks), so it also waits until the new entry holds what the project sets, and no label of the project is bound to the new entry, so nothing says it does; it waits until it is forgotten.".to_owned(),
         }
@@ -2186,7 +2227,7 @@ fn leftover_hold_reason(hold: &LeftoverHold<'_>) -> String {
             }
         ),
         (Some(new), true) => format!(
-            "the table lists the new entry {new}, but it does not hold what the project sets yet, and the answer that made it listed a failure, so the old entry may be the only place what it lacks is kept. The next plan removes {old} once it does"
+            "the table lists the entry {new}, but it does not hold what the project sets yet (the plan for its label has a change or a skip), and the answer that made the replacement listed a failure, so the old entry may be the only place what it lacks is kept. The next plan removes {old} once it does"
         ),
         (None, _) => format!(
             "this record does not say which entry replaced it, and {base} is not a label of the project that state binds, so nothing says the new entry was made. It stays until it is settled by hand"
@@ -2429,6 +2470,7 @@ pub async fn plan_with<T: Transport, C: Clock>(
             universe: input.universe,
             project_dir: input.project_dir,
             other_tables: input.other_tables,
+            unknown_tables: input.unknown_tables,
         };
         return plan_checked(client, &canonical, sealing).await;
     }
@@ -2822,11 +2864,21 @@ async fn plan_checked<T: Transport, C: Clock>(
                 .await
                 {
                     Ok(items) => leftover_new_entry(input.state, parsed, address).map(|wait| {
-                        let shown = wait
-                            .new
-                            .as_deref()
-                            .is_some_and(|new| items.iter().any(|item| item.id == new));
-                        (wait, shown)
+                        // A record kept because of a failure is judged through the label of the project it was
+                        // made for, as state binds it now, and the entry that label binds is the one the table
+                        // has to list: a later replacement may have made another and removed the first.
+                        let now = if wait.refused {
+                            judged_label(input.state, parsed, &wait)
+                        } else {
+                            None
+                        };
+                        let waits_for = match &now {
+                            Some((_, entry)) => Some(entry.as_str()),
+                            None => wait.new.as_deref(),
+                        };
+                        let shown =
+                            waits_for.is_some_and(|new| items.iter().any(|item| item.id == new));
+                        (wait, shown, now)
                     }),
                     Err(_) => None,
                 };
@@ -2848,20 +2900,58 @@ async fn plan_checked<T: Transport, C: Clock>(
                 }
                 // What a half-done replacement left is removed once the table lists the new entry, and not
                 // before, whatever its label is now. A record kept because the create's answer listed a
-                // failure waits too until the new entry holds what the project sets: no change is planned
-                // for the label bound to it.
-                if let Some((wait, shown)) = &waiting {
-                    let label = label_bound_to(input.state, parsed, wait.new.as_deref());
-                    let holds = wait.new.as_deref().is_some_and(|new| {
-                        resources.iter().any(|planned| {
-                            planned.address.starts_with(&prefix)
-                                && planned.id.as_deref() == Some(new)
-                                && planned.action == Action::None
-                                && planned.changes.is_empty()
-                        })
+                // failure waits too until the entry its label binds holds what the project sets: the table
+                // lists it and the label's plan has no change and no skip (a skipped label has not been
+                // judged). A label that names the old entry again is not judged at all: removing the record
+                // would remove the entry the project names.
+                if let Some((wait, shown, now)) = &waiting {
+                    let label = match now {
+                        Some((label, _)) => Some(label.clone()),
+                        None => label_bound_to(input.state, parsed, wait.new.as_deref()),
+                    };
+                    let judged = now.as_ref().and_then(|(label, entry)| {
+                        resources
+                            .iter()
+                            .find(|planned| planned.address == *label)
+                            .map(|planned| {
+                                let reverted = *entry == bound.id
+                                    || matches!(
+                                        rollout_resources::new_item_id(
+                                            definition,
+                                            &planned.desired
+                                        ),
+                                        Some(Ok(ref made)) if *made == bound.id
+                                    );
+                                let clean = planned.id.as_deref() == Some(entry.as_str())
+                                    && planned.action == Action::None
+                                    && planned.changes.is_empty()
+                                    && planned.skipped.is_empty();
+                                (reverted, clean)
+                            })
                     });
-                    if !*shown || (wait.refused && !holds) {
+                    let (reverted, clean) = judged.unwrap_or((false, false));
+                    if !*shown || (wait.refused && (reverted || !clean)) {
                         let base_in_project = parsed.iter().any(|(_, held, _)| *held == wait.base);
+                        let new = match now {
+                            Some((_, entry)) => Some(entry.as_str()),
+                            None => wait.new.as_deref(),
+                        };
+                        let reason = match (&label, wait.refused && reverted) {
+                            (Some(label), true) => {
+                                reverted_hold_reason(address, &bound.id, label, &wait.base)
+                            }
+                            _ => leftover_hold_reason(&LeftoverHold {
+                                address,
+                                old: &bound.id,
+                                base: &wait.base,
+                                section: section_key,
+                                new,
+                                shown: *shown,
+                                refused: wait.refused,
+                                label: label.as_deref(),
+                                base_in_project,
+                            }),
+                        };
                         resources.push(skipped_resource(
                             definition,
                             address,
@@ -2869,17 +2959,7 @@ async fn plan_checked<T: Transport, C: Clock>(
                             &Vec::new(),
                             vec![Skipped {
                                 name: "(remove)".to_owned(),
-                                reason: leftover_hold_reason(&LeftoverHold {
-                                    address,
-                                    old: &bound.id,
-                                    base: &wait.base,
-                                    section: section_key,
-                                    new: wait.new.as_deref(),
-                                    shown: *shown,
-                                    refused: wait.refused,
-                                    label: label.as_deref(),
-                                    base_in_project,
-                                }),
+                                reason,
                             }],
                         ));
                         continue;
@@ -2922,14 +3002,20 @@ async fn plan_checked<T: Transport, C: Clock>(
             }
         }
 
-        // An entry of a table another environment names is that environment's: nothing is done with it here.
-        if crate::other_tables::is_tabled(definition) && !input.other_tables.is_empty() {
+        // An entry of a table another environment names is that environment's: nothing is done with it here. While another environment's
+        // tables cannot be told, a removal and a replacement are held too.
+        if crate::other_tables::is_tabled(definition) {
             for resource in &mut resources[first..] {
                 crate::other_tables::hold_for_other_environment(
                     definition,
                     section_key,
                     resource,
                     input.other_tables,
+                );
+                crate::other_tables::hold_while_others_unknown(
+                    section_key,
+                    resource,
+                    input.unknown_tables,
                 );
             }
         }
