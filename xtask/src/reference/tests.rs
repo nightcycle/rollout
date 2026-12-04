@@ -1452,7 +1452,7 @@ properties:
     read: item:/days
     write: main:/days
     check: { min: 14, max: 60, text: \"Between 14 and 60 days.\" }
-  parts: { type: json, unset-is: [\"\", null], read: item:/parts, write: main:/parts }
+  parts: { type: json, unset-is: [\"\", null], assigned: [meta/partId], read: item:/parts, write: main:/parts }
 ";
 
 #[test]
@@ -1470,6 +1470,10 @@ fn a_rule_and_the_empty_values_roblox_adds_are_said_in_the_reference() {
     );
     assert!(
         text.contains("a member you leave out is the same as one Roblox gives as `\"\"` or `null`"),
+        "{text}"
+    );
+    assert!(
+        text.contains("Roblox assigns `meta/partId` in each item: leave it out, and whatever value Roblox has is no change"),
         "{text}"
     );
 }

@@ -671,13 +671,8 @@ pub(crate) fn parse_desired(
                 location: here.clone(),
                 message,
             })?;
-        // A value Roblox is known to refuse is stopped here, with its reason, before anything is sent.
-        rollout_resources::check_desired(&path, property, &normalized).map_err(|message| {
-            EngineError::Invalid {
-                location: here.clone(),
-                message,
-            }
-        })?;
+        // A value Roblox is known to refuse is judged once the plan knows what it would send ([`check_sent`]), not
+        // here: a value equal to what Roblox has is sent by nothing.
         if matches!(property.kind, PropertyKind::File { .. }) && normalized.is_null() {
             return Err(EngineError::Invalid {
                 location: here,
@@ -687,6 +682,43 @@ pub(crate) fn parse_desired(
         out.push((path, normalized));
     }
     Ok(out)
+}
+
+/// Judge the values the plan would send against each property's `check` ("A rule a value must meet" in `docs/13`):
+/// every value a create or a replacement writes, and the value of each change of an update. A value equal to what
+/// Roblox has is no change and is sent by nothing, and a write that is held is not sent, so neither is judged. The
+/// first value a rule refuses stops the plan, with its reason and the rule's source, before anything is sent.
+fn check_sent(definitions: &[Definition], resources: &[ResourcePlan]) -> Result<(), EngineError> {
+    for resource in resources {
+        let Some(definition) = definitions.iter().find(|d| d.kind == resource.kind) else {
+            continue;
+        };
+        let values: Vec<(&str, &Value)> = match resource.action {
+            Action::Create | Action::Replace => resource
+                .desired
+                .iter()
+                .map(|(name, value)| (name.as_str(), value))
+                .collect(),
+            Action::Update => resource
+                .changes
+                .iter()
+                .map(|change| (change.name.as_str(), &change.to))
+                .collect(),
+            Action::Remove | Action::None => Vec::new(),
+        };
+        for (name, value) in values {
+            let Some(property) = definition.property(name) else {
+                continue;
+            };
+            rollout_resources::check_desired(name, property, value).map_err(|message| {
+                EngineError::Invalid {
+                    location: format!("{}.{name}", resource.address),
+                    message,
+                }
+            })?;
+        }
+    }
+    Ok(())
 }
 
 fn is_file(property: &PropertyDef) -> bool {
@@ -2315,6 +2347,15 @@ pub(crate) fn judge_guard(
         })
     });
     if answered_404 {
+        // A kind whose removal says a 404 does not mean the item is gone (`not-found-is-not-gone`, "Remove" in
+        // `docs/13`) is not told so by a read: the guard cannot judge an item it cannot read, and the call that
+        // is made says what its own answer means.
+        if matches!(
+            &definition.remove,
+            rollout_resources::RemoveDef::Call(target) if target.not_found_is_not_gone.is_some()
+        ) {
+            return Verdict::Go;
+        }
         return Verdict::Gone("Roblox's read of it answered 404".to_owned());
     }
     if let Some(gone) = &definition.gone_when
@@ -3798,6 +3839,7 @@ async fn plan_checked<T: Transport, C: Clock>(
         }
         contexts.extend(cache.values().map(|v| (definition.kind.clone(), v)));
     }
+    check_sent(input.definitions, &resources)?;
     let unsettled = unsettled_creates(input.state, &resources, &checked);
     Ok(Plan {
         universe: input.universe.to_owned(),

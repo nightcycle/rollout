@@ -80,7 +80,8 @@ create:
 
 # Roblox's document says the payload is a full replacement of the mutable experiment fields, so a
 # field left out may be cleared: the call is `whole`, and carries every property of the kind, with
-# the project's value, else the live one.
+# the project's value, else the one the read made just before the call shows (a field set in the Creator Hub after the plan
+# is carried too, and one that read cannot give holds the update).
 update:
   main:
     op: PATCH apis/creator-configs-public-api/v1/experimentation/universes/{universeId}/experiments/{experimentId}
@@ -185,11 +186,15 @@ properties:
   # no `entryValue`; and a variant's config key must already be published in the experience's config ("Publish the
   # config before experimenting on it"), so the project's `configs` holds the key, and one apply publishes the
   # config before it creates the experiment. Roblox reads the variants back with `variantId: ""` and
-  # `description: ""` on each, and `entryValue: null` on the control, which `unset-is` makes no change.
+  # `description: ""` on each, and `entryValue: null` on the control, which `unset-is` makes no change. Roblox gives each
+  # variant its `variantId` when the experiment starts running (the spec: "Only assigned once the experiment starts
+  # running"), which the project never writes: `assigned` makes whatever it is no change, so a started experiment
+  # that rollout made reads as the project says.
   inGameConfigVariants:
     verified: verified
     type: json
     unset-is: ["", null]
+    assigned: [variantMeta/variantId]
     read: main:/experiment/experimentConfiguration/inGameConfigExperimentConfiguration/variants
     omitted-when-unset: true
     write: [create:/experimentConfiguration/inGameConfigExperimentConfiguration/variants, main:/experimentConfiguration/inGameConfigExperimentConfiguration/variants]
@@ -197,11 +202,12 @@ properties:
     doubt: "Roblox refuses a baseline variant that has a value (leave `entryValue` out of the control: it defers to the published config value) and a config key that is not published in the experience's config yet (put the key in the project's `configs`). The spec lists a missing-baseline error (exactly one variant must be the baseline) and says weights need not total 100."
   # The variants of a matchmaking experiment: each has `variantMeta` and a list of
   # `placeMatchmakingConfigs` ({ placeId, matchmakingScoringConfigId, usePlatformDefault }).
-  # `unset-is` as for the in-game variants: the spec says `variantId` is "empty or null for draft variants" and a
+  # `unset-is` and `assigned` as for the in-game variants: the spec says `variantId` is "empty or null for draft variants" and a
   # matchmaking variant has the same `variantMeta`. Not seen live: no matchmaking experiment was made.
   matchmakingVariants:
     type: json
     unset-is: ["", null]
+    assigned: [variantMeta/variantId]
     read: main:/experiment/experimentConfiguration/matchmakingExperimentConfiguration/variants
     omitted-when-unset: true
     write: [create:/experimentConfiguration/matchmakingExperimentConfiguration/variants, main:/experimentConfiguration/matchmakingExperimentConfiguration/variants]

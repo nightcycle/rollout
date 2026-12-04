@@ -486,6 +486,7 @@ impl Checker<'_> {
             self.check_merge(name, property);
             self.check_text_elements(name, property);
             self.check_unset_is(name, property);
+            self.check_assigned(name, property);
             self.check_value_rule(name, property);
             self.check_recreate(name, property);
             self.check_sealed(name, property);
@@ -1067,6 +1068,49 @@ impl Checker<'_> {
                 "bad-read",
                 &loc,
                 "`unset-is` lists scalar values only".to_owned(),
+            );
+        }
+    }
+
+    /// `assigned` is for a `json` value compared whole ("Members Roblox assigns" in `docs/13`), about what Roblox reads
+    /// back, and each path in it is names joined by `/`. Loading says the same; this is for a definition built
+    /// another way.
+    fn check_assigned(&mut self, name: &str, property: &crate::definition::PropertyDef) {
+        if property.assigned.is_empty() {
+            return;
+        }
+        let loc = format!("properties.{name}.assigned");
+        if !matches!(property.kind, crate::definition::PropertyKind::Json) {
+            self.problem(
+                "bad-read",
+                &loc,
+                "`assigned` is only for a `json` property".to_owned(),
+            );
+        }
+        if property.merge || property.add_only {
+            self.problem(
+                "bad-read",
+                &loc,
+                "`assigned` is for a value compared whole, and this property is compared as a merge or as an add-only list".to_owned(),
+            );
+        }
+        if property.read.is_empty() {
+            self.problem(
+                "bad-read",
+                &loc,
+                "`assigned` is about what Roblox reads back, and this property has no read"
+                    .to_owned(),
+            );
+        }
+        if let Some(path) = property
+            .assigned
+            .iter()
+            .find(|path| !crate::definition::is_member_path(path))
+        {
+            self.problem(
+                "bad-read",
+                &loc,
+                format!("`{path}` is not a path within an item (names joined by `/`, none empty)"),
             );
         }
     }

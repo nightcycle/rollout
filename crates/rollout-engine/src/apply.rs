@@ -2079,8 +2079,13 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
                 // it, not from the plan's read, which may be old by now.
                 let guard = match rp.id.as_deref() {
                     Some(id) if !rp.changes.is_empty() => {
-                        let more: Vec<&str> =
-                            rp.live.iter().map(|(name, _)| name.as_str()).collect();
+                        let carried = whole_carried(definition, rp);
+                        let more: Vec<&str> = rp
+                            .live
+                            .iter()
+                            .map(|(name, _)| name.as_str())
+                            .chain(carried.iter().map(String::as_str))
+                            .collect();
                         self.guard_read(definition, id, ctx, &more).await
                     }
                     _ => None,
@@ -3677,6 +3682,23 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
                 }
             }
         }
+        // What a `whole` call carries that the plan read as not there is read again too: Roblox may have it by
+        // now, and the full replacement would clear it. A value the read cannot give is not guessed: it is added
+        // to `unread`, which holds the call.
+        for name in whole_carried(definition, rp) {
+            let Some(property) = definition.property(&name) else {
+                continue;
+            };
+            match observe_property(&name, property, sources, &rp.address, &mut self.warnings) {
+                Observed::Known(Value::Null) | Observed::Absent => {}
+                Observed::Known(value) => live.push((name, value)),
+                Observed::Unknown => {
+                    if !unread.contains(&name) {
+                        unread.push(name);
+                    }
+                }
+            }
+        }
         live
     }
 
@@ -5200,6 +5222,32 @@ fn note_written(result: &mut ResourceResult, call: &WriteCall) {
             result.written.push(property.clone());
         }
     }
+}
+
+/// The properties a `whole` update carries for the changes of `rp` that the project does not set and the plan did not
+/// find a value for (it read them as not there): the call takes them from the read made just before it, in case
+/// Roblox has them by now. A file and a sealed value are never taken from Roblox.
+fn whole_carried(definition: &Definition, rp: &ResourcePlan) -> Vec<String> {
+    let mut names: Vec<String> = Vec::new();
+    for change in &rp.changes {
+        for name in crate::companions::whole_companions(definition, &change.name) {
+            let fixed = definition.property(&name).is_none_or(|property| {
+                matches!(
+                    property.kind,
+                    PropertyKind::File { .. } | PropertyKind::Sealed { .. }
+                )
+            });
+            if fixed
+                || names.contains(&name)
+                || rp.live.iter().any(|(n, _)| *n == name)
+                || rp.desired.iter().any(|(n, _)| *n == name)
+            {
+                continue;
+            }
+            names.push(name);
+        }
+    }
+    names
 }
 
 fn skip(result: &mut ResourceResult, work: &mut Work, name: &str, reason: String) {

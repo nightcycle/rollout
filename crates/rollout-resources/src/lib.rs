@@ -70,6 +70,8 @@ mod as_list_tests;
 #[cfg(test)]
 mod asset_tests;
 #[cfg(test)]
+mod assigned_tests;
+#[cfg(test)]
 mod builtin_tests;
 #[cfg(test)]
 mod carried_tests;

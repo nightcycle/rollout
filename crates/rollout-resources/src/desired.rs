@@ -475,8 +475,11 @@ pub fn compare(property: &PropertyDef, desired: &Value, observed: &Observed) -> 
     } else {
         live.is_some_and(|l| match property.kind {
             PropertyKind::Time => times_eq(l, desired),
-            PropertyKind::Json if !property.unset_is.is_empty() => {
-                value_eq(&without_unset(l, desired, &property.unset_is), desired)
+            PropertyKind::Json
+                if !property.unset_is.is_empty() || !property.assigned.is_empty() =>
+            {
+                let kept = without_assigned(l, desired, &property.assigned);
+                value_eq(&without_unset(&kept, desired, &property.unset_is), desired)
             }
             _ => value_eq(l, desired),
         })
@@ -512,6 +515,60 @@ fn times_eq(a: &Value, b: &Value) -> bool {
             _ => x == y,
         },
         _ => value_eq(a, b),
+    }
+}
+
+/// What Roblox gave, less the members Roblox assigns that the project leaves out ("Members Roblox assigns" in
+/// `docs/13`): in a list as long as the project's, each element loses the members at the `assigned` paths that the
+/// project's element lacks, whatever their values. Anything else is left as Roblox gave it.
+fn without_assigned(live: &Value, desired: &Value, assigned: &[String]) -> Value {
+    let (Value::Array(live_items), Value::Array(wanted_items)) = (live, desired) else {
+        return live.clone();
+    };
+    if assigned.is_empty() || live_items.len() != wanted_items.len() {
+        return live.clone();
+    }
+    Value::Array(
+        live_items
+            .iter()
+            .zip(wanted_items)
+            .map(|(item, wanted)| {
+                let mut item = item.clone();
+                for path in assigned {
+                    let names: Vec<&str> = path.split('/').collect();
+                    if !has_path(wanted, &names) {
+                        remove_path(&mut item, &names);
+                    }
+                }
+                item
+            })
+            .collect(),
+    )
+}
+
+/// Whether `value` has a member at the path of `names`.
+fn has_path(value: &Value, names: &[&str]) -> bool {
+    match names.split_first() {
+        None => true,
+        Some((first, rest)) => value
+            .as_object()
+            .and_then(|map| map.get(*first))
+            .is_some_and(|inner| has_path(inner, rest)),
+    }
+}
+
+/// Take the member at the path of `names` out of `value`, if it has one.
+fn remove_path(value: &mut Value, names: &[&str]) {
+    let Some((first, rest)) = names.split_first() else {
+        return;
+    };
+    let Some(map) = value.as_object_mut() else {
+        return;
+    };
+    if rest.is_empty() {
+        map.remove(*first);
+    } else if let Some(inner) = map.get_mut(*first) {
+        remove_path(inner, rest);
     }
 }
 

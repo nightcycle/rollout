@@ -2080,3 +2080,324 @@ mod round38 {
         assert!(planned.held_record_notes().is_empty());
     }
 }
+
+// ---- round 39: the thirty-fourth reading's findings
+
+mod round39 {
+    use super::*;
+
+    const RUNNING: &str = "EXPERIMENT_STATE_RUNNING";
+
+    /// The read of a running experiment rollout made as a draft and a person started: Roblox gave each variant its ID.
+    fn started(project: &Value) -> Value {
+        let mut read = body("exp-1", RUNNING, project);
+        read["experiment"]["operationalStatus"] = json!("OPERATIONAL_STATUS_READY");
+        read["experiment"]["experimentConfiguration"]["inGameConfigExperimentConfiguration"]["variants"] = json!([
+            {"variantMeta": {"variantId": "9001", "label": "control", "isBaseline": true, "weight": 50},
+             "configEntry": {"key": "rolloutTest", "entryValue": null, "description": ""}},
+            {"variantMeta": {"variantId": "9002", "label": "friendly", "isBaseline": false, "weight": 50},
+             "configEntry": {"key": "rolloutTest", "entryValue": "Hi there!", "description": ""}}
+        ]);
+        read
+    }
+
+    // Decision 1: a field the plan read as unset, and that Roblox has by the time of the call, goes in the whole PATCH.
+    #[tokio::test]
+    async fn a_field_set_after_the_plan_is_sent_in_the_whole_patch() {
+        let env = Env::new("r39-appeared");
+        env.list(vec![row("exp-1", "GreetingTest", DRAFT)], 1);
+        let mut at_plan = greeting();
+        at_plan.as_object_mut().unwrap().remove("description");
+        at_plan.as_object_mut().unwrap().remove("targetingRule");
+        env.get_times(
+            &format!("{BASE}/experiments/exp-1"),
+            200,
+            body("exp-1", DRAFT, &at_plan),
+            1,
+        );
+        // Every read after the plan's: a colleague added a description and a targeting rule in the Creator Hub.
+        let later = greeting();
+        env.read("exp-1", body("exp-1", DRAFT, &later));
+        env.send(
+            Method::Patch,
+            &format!("{BASE}/experiments/exp-1"),
+            finished("op-7", body("exp-1", DRAFT, &later)["experiment"].clone()),
+        );
+        let project = json!({"name": "GreetingTestV2"});
+        let applied = run_apply(&env, project_of(project), bound(&[("greeting", "exp-1")])).await;
+        let one = result(&applied, "experiments.greeting");
+        assert_eq!(one.outcome, Outcome::Updated, "{one:?}");
+        let sent = env.body_of(Method::Patch, "/experiments/exp-1");
+        assert_eq!(sent["description"], later["description"], "{sent}");
+        assert_eq!(
+            sent["targetingCriteria"]["rule"]["tokens"],
+            targeting(),
+            "{sent}"
+        );
+        assert_eq!(sent["exposurePercent"], json!(20));
+    }
+
+    // Decision 1: a field the fresh read cannot give is not guessed: the update is held.
+    #[tokio::test]
+    async fn a_field_the_fresh_read_cannot_give_holds_the_whole_patch() {
+        let env = Env::new("r39-unreadable");
+        env.list(vec![row("exp-1", "GreetingTest", DRAFT)], 1);
+        let mut at_plan = greeting();
+        at_plan.as_object_mut().unwrap().remove("description");
+        env.get_times(
+            &format!("{BASE}/experiments/exp-1"),
+            200,
+            body("exp-1", DRAFT, &at_plan),
+            1,
+        );
+        // After the plan, the description reads as an object, which a text field cannot be.
+        let mut later = body("exp-1", DRAFT, &greeting());
+        later["experiment"]["description"] = json!({"unexpected": true});
+        env.read("exp-1", later);
+        env.send(
+            Method::Patch,
+            &format!("{BASE}/experiments/exp-1"),
+            finished(
+                "op-7",
+                body("exp-1", DRAFT, &greeting())["experiment"].clone(),
+            ),
+        );
+        let project = json!({"name": "GreetingTestV2"});
+        let applied = run_apply(&env, project_of(project), bound(&[("greeting", "exp-1")])).await;
+        let one = result(&applied, "experiments.greeting");
+        assert_ne!(one.outcome, Outcome::Updated, "{one:?}");
+        assert!(
+            env.writes().iter().all(|w| !w.starts_with("PATCH")),
+            "{:?}",
+            env.writes()
+        );
+    }
+
+    // Decision 2: the IDs Roblox gave a started experiment's variants are no change, and no note.
+    #[tokio::test]
+    async fn a_started_experiment_rollout_made_and_the_project_leaves_is_no_change_and_no_note() {
+        let env = Env::new("r39-started");
+        let project = control_without_value();
+        env.list(vec![row("exp-1", "rolloutTestA", RUNNING)], 1);
+        env.read("exp-1", started(&project));
+        let state = bound(&[("greeting", "exp-1")]);
+        let planned = run_plan(&env, json!({"experiments": {"greeting": project}}), &state).await;
+        let one = resource(&planned, "experiments.greeting");
+        assert!(one.skipped.is_empty(), "{:?}", one.skipped);
+        assert!(one.changes.is_empty(), "{:?}", one.changes);
+        assert!(planned.held_record_notes().is_empty());
+        assert!(!planned.has_changes());
+        env.assert_no_writes();
+    }
+
+    // Decision 2: an edit of that started experiment is still a held write, with its note.
+    #[tokio::test]
+    async fn an_edit_of_a_started_experiment_is_still_a_held_write_and_a_note() {
+        let env = Env::new("r39-started-edit");
+        let project = control_without_value();
+        let mut edited = project.clone();
+        edited["inGameConfigVariants"][1]["variantMeta"]["weight"] = json!(40);
+        env.list(vec![row("exp-1", "rolloutTestA", RUNNING)], 1);
+        env.read("exp-1", started(&project));
+        let state = bound(&[("greeting", "exp-1")]);
+        let planned = run_plan(&env, json!({"experiments": {"greeting": edited}}), &state).await;
+        let one = resource(&planned, "experiments.greeting");
+        assert_eq!(one.skipped.len(), 1, "{:?}", one.skipped);
+        assert_eq!(one.skipped[0].name, "inGameConfigVariants");
+        let notes = planned.held_record_notes();
+        assert_eq!(notes.len(), 1, "{notes:?}");
+        assert!(
+            notes[0].starts_with("experiments.greeting: held: state is running"),
+            "{notes:?}"
+        );
+        env.assert_no_writes();
+    }
+
+    // Decision 4: a name the rule refuses that Roblox already has, and the project says as Roblox has it, is not sent,
+    // so it is not judged.
+    #[tokio::test]
+    async fn a_value_equal_to_what_roblox_has_is_not_judged_by_the_rule() {
+        let env = Env::new("r39-equal");
+        let mut running = layout();
+        running["name"] = json!("Old test");
+        env.list(vec![row("exp-3", "Old test", RUNNING)], 1);
+        env.read("exp-3", body("exp-3", RUNNING, &running));
+        let state = bound(&[("old", "exp-3")]);
+        let planned = run_plan(&env, json!({"experiments": {"old": running}}), &state).await;
+        assert!(!planned.has_changes());
+        env.assert_no_writes();
+    }
+
+    // Decision 4: a value that differs from Roblox's, and that the rule refuses, still stops the plan.
+    #[tokio::test]
+    async fn a_value_that_would_be_sent_and_the_rule_refuses_still_stops_the_plan() {
+        let env = Env::new("r39-differs");
+        env.list(vec![row("exp-1", "GreetingTest", DRAFT)], 1);
+        env.read("exp-1", body("exp-1", DRAFT, &greeting()));
+        let mut project = greeting();
+        project["name"] = json!("Greeting test");
+        let defs = definitions();
+        let sections = sections(project_of(project));
+        let error = plan(
+            &env.client,
+            &PlanInput {
+                definitions: &defs,
+                sections: &sections,
+                state: &bound(&[("greeting", "exp-1")]),
+                universe: "100",
+                project_dir: &env.dir,
+                other_tables: &[],
+                unknown_tables: &[],
+            },
+        )
+        .await
+        .unwrap_err()
+        .to_string();
+        assert!(error.contains("experiments.greeting.name"), "{error}");
+        assert!(error.contains("Roblox's message, 2026-12-04"), "{error}");
+        env.assert_no_writes();
+    }
+
+    // Decision 4: import writes the name as Roblox has it, and says that the rule refuses it.
+    #[tokio::test]
+    async fn import_of_a_value_the_rule_refuses_writes_it_as_roblox_has_it_and_says_so() {
+        let env = Env::new("r39-import-name");
+        let mut running = layout();
+        running["name"] = json!("Old test");
+        env.list(
+            vec![
+                row("exp-1", "GreetingTest", DRAFT),
+                row("exp-3", "Old test", RUNNING),
+            ],
+            2,
+        );
+        env.read("exp-1", body("exp-1", DRAFT, &greeting()));
+        env.read("exp-3", body("exp-3", RUNNING, &running));
+        let imported = run_import(&env, &State::new()).await;
+        let written = imported.sections["experiments"].as_object().unwrap();
+        assert_eq!(written["oldTest"]["name"], json!("Old test"));
+        let notes: Vec<_> = imported
+            .notes
+            .iter()
+            .filter(|n| n.property == "name")
+            .collect();
+        assert_eq!(notes.len(), 1, "{:?}", imported.notes);
+        assert_eq!(notes[0].address, "experiments.oldTest");
+        assert!(notes[0].text.contains("refuses"), "{}", notes[0].text);
+        assert!(
+            notes[0].text.contains("Roblox's message, 2026-12-04"),
+            "{}",
+            notes[0].text
+        );
+        // A name the rule takes draws no note.
+        assert!(
+            imported
+                .notes
+                .iter()
+                .all(|n| n.address != "experiments.greetingTest")
+        );
+    }
+}
+
+// The 404 rule of the guard does not apply to a kind whose removal says `not-found-is-not-gone`.
+mod round39_ad {
+    use super::*;
+
+    async fn run(patched: bool) -> (Plan, Vec<String>, State) {
+        let env = Env::new(if patched {
+            "r39-ad-patched"
+        } else {
+            "r39-ad-plain"
+        });
+        let patch = json!({"only-when": {"property": "status", "is": ["paused"], "text": "only a paused campaign is edited from CI"}});
+        let all = if patched {
+            rollout_resources::builtin_with_patches(&[("adCampaign", &patch)]).unwrap()
+        } else {
+            rollout_resources::builtin_with_patches(&[]).unwrap()
+        };
+        let defs: Vec<Definition> = all.into_iter().filter(|d| d.kind == "adCampaign").collect();
+        env.get(
+            "/ads-management/v1/campaigns/555",
+            404,
+            json!({"message": "not found"}),
+        );
+        env.transport.route_json(
+            Method::Patch,
+            "/ads-management/v1/campaigns/555",
+            404,
+            json!({"message": "not found"}),
+        );
+        env.get(
+            "/ads-management/v1/campaigns?",
+            200,
+            json!({"campaigns": []}),
+        );
+        let mut state = State::new();
+        state.bind("adCampaigns.summer", "555");
+        let sections = sections(json!({}));
+        let planned = plan(
+            &env.client,
+            &PlanInput {
+                definitions: &defs,
+                sections: &sections,
+                state: &state,
+                universe: "100",
+                project_dir: &env.dir,
+                other_tables: &[],
+                unknown_tables: &[],
+            },
+        )
+        .await
+        .unwrap();
+        let input = ApplyInput {
+            definitions: &defs,
+            sections: &sections,
+            universe: "100",
+            project_dir: &env.dir,
+            other_tables: &[],
+            unknown_tables: &[],
+            options: ApplyOptions {
+                allow_purchases: false,
+                allow_spending: false,
+                publish: false,
+                written_by: "test",
+                written_at: "2026-12-04T00:00:00Z",
+                lock_owner: "me",
+                now: 1_000,
+                lock_seconds: 600,
+            },
+        };
+        let store = MemoryStore::new();
+        let mut after = state.clone();
+        let mut version = None;
+        apply(&env.client, &input, &mut after, &mut version, &store)
+            .await
+            .unwrap();
+        let writes: Vec<String> = env
+            .transport
+            .requests()
+            .into_iter()
+            .filter(|r| r.method != Method::Get)
+            .map(|r| format!("{} {}", r.method, r.url))
+            .collect();
+        (planned, writes, after)
+    }
+
+    #[tokio::test]
+    async fn a_guard_from_a_patch_still_sends_the_cancel_when_the_read_says_404() {
+        let (planned, writes, after) = run(true).await;
+        let rp = planned
+            .resources
+            .iter()
+            .find(|r| r.address == "adCampaigns.summer")
+            .unwrap();
+        assert_eq!(rp.action, Action::Remove, "{:?}", rp.notes);
+        assert_eq!(writes.len(), 1, "{writes:?}");
+        // The cancel was answered 404, which for a campaign is not "gone": it stays bound.
+        assert!(after.resource("adCampaigns.summer").is_some());
+
+        let (_, plain_writes, plain_after) = run(false).await;
+        assert_eq!(plain_writes, writes);
+        assert!(plain_after.resource("adCampaigns.summer").is_some());
+    }
+}

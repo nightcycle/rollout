@@ -530,6 +530,13 @@ fn notes(
             given.join(" or ")
         ));
     }
+    if !property.assigned.is_empty() {
+        let paths: Vec<String> = property.assigned.iter().map(|p| code(p)).collect();
+        notes.push(format!(
+            "Roblox assigns {} in each item: leave it out, and whatever value Roblox has is no change",
+            paths.join(" and ")
+        ));
+    }
     if let Some(rule) = &property.check {
         notes.push(rule_note(rule));
     }

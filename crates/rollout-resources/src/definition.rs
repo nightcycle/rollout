@@ -551,8 +551,12 @@ pub struct PropertyDef {
     /// ("Empty values Roblox adds" in `docs/13`): a member the project leaves out and Roblox gives
     /// with one of these is no change.
     pub unset_is: Vec<Value>,
+    /// The members of each item of this `json` list that Roblox assigns and the project never writes ("Members
+    /// Roblox assigns" in `docs/13`), as paths within an item (`variantMeta/variantId`): when the project leaves one
+    /// out of an item, what Roblox has for it, whatever it is, is no change.
+    pub assigned: Vec<String>,
     /// What the value must be before it is sent ("A rule a value must meet" in `docs/13`), judged
-    /// when the plan reads the project.
+    /// for a value the plan would send (a create, or a value that differs from Roblox's), not for one equal to what Roblox has.
     pub check: Option<ValueRule>,
     /// The value is a map that Roblox merges an update into ("A map that Roblox merges into" in
     /// `docs/13`): it sets the entries the update names and keeps the others. The project's map is
@@ -3011,6 +3015,8 @@ fn parse_property(
     let text_elements = o.boolean("text-elements")?.unwrap_or(false);
     let unset_is_loc = o.at("unset-is");
     let unset_is_value = o.raw("unset-is");
+    let assigned_loc = o.at("assigned");
+    let assigned_value = o.raw("assigned");
     let check_loc = o.at("check");
     let check_value = o.raw("check");
     let merge_loc = o.at("merge");
@@ -3343,6 +3349,24 @@ fn parse_property(
             parse_unset_is(v, &unset_is_loc)?
         }
     };
+    let assigned = match assigned_value {
+        None => Vec::new(),
+        Some(v) => {
+            if !matches!(kind, PropertyKind::Json) {
+                return invalid(
+                    assigned_loc,
+                    "`assigned` is only allowed on a `json` property",
+                );
+            }
+            if merge || add_only {
+                return invalid(
+                    assigned_loc,
+                    "`assigned` is for a value compared whole: a property that is `merge` or `add-only` is compared another way",
+                );
+            }
+            parse_assigned(v, &assigned_loc)?
+        }
+    };
     let check = match check_value {
         None => None,
         Some(v) => {
@@ -3500,6 +3524,7 @@ fn parse_property(
         add_only,
         text_elements,
         unset_is,
+        assigned,
         check,
         merge,
         scheduled,
@@ -3978,6 +4003,44 @@ fn parse_unset_is(value: &Value, loc: &str) -> Parsed<Vec<Value>> {
         }
     }
     Ok(items.clone())
+}
+
+/// The members of each item of a `json` list that Roblox assigns ("Members Roblox assigns" in `docs/13`): a list of
+/// paths within an item, each of names joined by `/`.
+fn parse_assigned(value: &Value, loc: &str) -> Parsed<Vec<String>> {
+    let Value::Array(items) = value else {
+        return invalid(
+            loc,
+            format!(
+                "expected a list of paths within an item, such as [variantMeta/variantId]; found {}",
+                describe(value)
+            ),
+        );
+    };
+    let mut out = Vec::with_capacity(items.len());
+    for item in items {
+        let Value::String(path) = item else {
+            return invalid(
+                loc,
+                format!("expected a path as text; found {}", describe(item)),
+            );
+        };
+        if !is_member_path(path) {
+            return invalid(
+                loc,
+                format!(
+                    "`{path}` is not a path within an item: it is names joined by `/`, none of them empty, such as `variantMeta/variantId`"
+                ),
+            );
+        }
+        out.push(path.clone());
+    }
+    Ok(out)
+}
+
+/// Whether `path` is names joined by `/`, none of them empty.
+pub(crate) fn is_member_path(path: &str) -> bool {
+    path.split('/').all(|name| !name.is_empty())
 }
 
 /// One kind of character a rule names: `letters`, `digits`, or one character written out.

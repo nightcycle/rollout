@@ -14,10 +14,10 @@ use rollout_http::{Clock, Transport};
 use rollout_lenient::{Reader, Warning, Warnings};
 use rollout_resources::{
     Definition, Difference, ImportSource, Observed, ParamContext, PropertyDef, PropertyKind,
-    Sources, compare, context_sources, importing_uses_context, labelling_uses_context,
-    listing_uses_context, normalize_desired, observe, observe_property, observe_scheduled,
-    reading_uses_context, resolve_params, resolve_pointer, resolve_pointer_for, scope_values,
-    sources_needed, suggest_label, value_eq,
+    Sources, check_desired, compare, context_sources, importing_uses_context,
+    labelling_uses_context, listing_uses_context, normalize_desired, observe, observe_property,
+    observe_scheduled, reading_uses_context, resolve_params, resolve_pointer, resolve_pointer_for,
+    scope_values, sources_needed, suggest_label, value_eq,
 };
 use rollout_state::{FileBinding, State};
 use serde_json::{Map, Value};
@@ -1604,6 +1604,17 @@ async fn import_resource<T: Transport, C: Clock>(
                     None
                 } else {
                     result.notes.extend(queued);
+                    // A value the rule refuses is written as Roblox has it, and import says so: the plan sends
+                    // it only if the project changes it, and refuses it then.
+                    if let Err(message) = check_desired(&name, property, &canonical) {
+                        result.notes.push(ImportNote {
+                            address: resource.address.to_owned(),
+                            property: name.clone(),
+                            text: format!(
+                                "Roblox holds a value that rollout's rule for this property refuses, and it is written to rollout.yml as Roblox has it (a plan only judges a value it would send, so it stays until the project changes it): {message}"
+                            ),
+                        });
+                    }
                     Some(canonical)
                 }
             }
