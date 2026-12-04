@@ -1004,3 +1004,26 @@ fn a_call_without_the_configuration_cannot_be_built() {
         "{error}"
     );
 }
+
+// The scoring configuration is the group a signal sits in, and every call of the signal names it in its path.
+#[test]
+fn the_group_a_signal_sits_in_is_its_scoring_configuration() {
+    let places = group_places(&signals());
+    assert_eq!(places.len(), 1, "{places:?}");
+    assert_eq!(places[0].property, "scoringConfiguration");
+    assert_eq!(places[0].member, "scoringConfiguration");
+    assert_eq!(places[0].index, 0);
+    // The group's value is the ID's first piece, when the ID has the two the kind's has.
+    assert_eq!(places[0].value_in("cfg-1/skill").as_deref(), Some("cfg-1"));
+    assert_eq!(places[0].value_in("cfg-1/skill/extra"), None);
+    assert_eq!(places[0].value_in("cfg-1"), None);
+}
+
+// A kind whose list is not in groups has no group a call names, and neither has one that is scoped by a table.
+#[test]
+fn a_kind_that_is_not_in_groups_has_no_group_place() {
+    let entries =
+        Definition::from_yaml_str(include_str!("../../../resources/localization-entry.yml"))
+            .unwrap();
+    assert!(group_places(&entries).is_empty());
+}

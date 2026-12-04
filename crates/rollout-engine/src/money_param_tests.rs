@@ -123,6 +123,8 @@ async fn planned(env: &Env, sections: &Map<String, Value>, state: &State) -> Pla
             state,
             universe: "100",
             project_dir: &env.dir,
+            other_tables: &[],
+            unknown_tables: &[],
         },
     )
     .await
@@ -144,6 +146,8 @@ async fn applied(
             sections,
             universe: "100",
             project_dir: &env.dir,
+            other_tables: &[],
+            unknown_tables: &[],
             options: ApplyOptions {
                 allow_purchases: false,
                 allow_spending,

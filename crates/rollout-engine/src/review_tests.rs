@@ -121,6 +121,8 @@ impl Env {
                 state,
                 universe: "100",
                 project_dir: &self.dir,
+                other_tables: &[],
+                unknown_tables: &[],
             },
         )
         .await
@@ -150,6 +152,8 @@ impl Env {
                 sections: project.as_object().unwrap(),
                 universe: "100",
                 project_dir: &self.dir,
+                other_tables: &[],
+                unknown_tables: &[],
                 options: options(),
             },
             state,
@@ -282,6 +286,8 @@ async fn a_stale_plan_sends_nothing_after_taking_the_lock() {
         sections: project.as_object().unwrap(),
         universe: "100",
         project_dir: &env.dir,
+        other_tables: &[],
+        unknown_tables: &[],
         options: options(),
     };
     apply_plan(
@@ -357,6 +363,8 @@ async fn a_plan_from_the_stored_version_still_applies() {
         sections: project.as_object().unwrap(),
         universe: "100",
         project_dir: &env.dir,
+        other_tables: &[],
+        unknown_tables: &[],
         options: options(),
     };
     let report = apply_plan(
@@ -392,6 +400,8 @@ async fn a_failed_save_after_a_create_names_the_item_and_how_to_adopt_it() {
         sections: project.as_object().unwrap(),
         universe: "100",
         project_dir: &env.dir,
+        other_tables: &[],
+        unknown_tables: &[],
         options: options(),
     };
     let error = apply_plan(&env.client, &input, &planned, &mut state, &mut None, &store)
@@ -1443,6 +1453,8 @@ fn input<'a>(env: &'a Env, defs: &'a [Definition], project: &'a Value) -> ApplyI
         sections: project.as_object().unwrap(),
         universe: "100",
         project_dir: &env.dir,
+        other_tables: &[],
+        unknown_tables: &[],
         options: options(),
     }
 }
@@ -2592,6 +2604,8 @@ async fn a_renewal_that_returns_after_the_new_lease_ran_out_is_not_followed_by_a
             state: &state,
             universe: "100",
             project_dir: &env.dir,
+            other_tables: &[],
+            unknown_tables: &[],
         },
     )
     .await
@@ -2654,6 +2668,8 @@ async fn a_create_whose_retries_would_pass_the_lease_is_not_sent_again() {
             state: &state,
             universe: "100",
             project_dir: &env.dir,
+            other_tables: &[],
+            unknown_tables: &[],
         },
     )
     .await
@@ -2731,6 +2747,8 @@ async fn a_progress_call_of_a_wait_is_held_to_the_lease_too() {
             state: &state,
             universe: "100",
             project_dir: &env.dir,
+            other_tables: &[],
+            unknown_tables: &[],
         },
     )
     .await
@@ -2757,6 +2775,8 @@ async fn a_progress_call_of_a_wait_is_held_to_the_lease_too() {
             sections: project.as_object().unwrap(),
             universe: "100",
             project_dir: &env.dir,
+            other_tables: &[],
+            unknown_tables: &[],
             options,
         },
         &planned,
@@ -2810,6 +2830,8 @@ async fn an_import_that_sees_only_the_old_item_leaves_the_pending_replacement_al
             definitions: &defs,
             universe: "100",
             project_dir: &env.dir,
+            other_tables: &[],
+            unknown_tables: &[],
             state: &state,
             options: crate::ImportOptions {
                 download_files: false,
@@ -2859,6 +2881,8 @@ async fn a_plan_with_an_empty_label_fails_before_any_request() {
                 state: &State::new(),
                 universe: "100",
                 project_dir: &env.dir,
+                other_tables: &[],
+                unknown_tables: &[],
             },
         )
         .await
@@ -3443,6 +3467,8 @@ async fn an_event_time_that_is_not_a_time_is_refused_before_any_request() {
             state: &State::new(),
             universe: "100",
             project_dir: &env.dir,
+            other_tables: &[],
+            unknown_tables: &[],
         },
     )
     .await;
@@ -4115,6 +4141,8 @@ async fn create_over_a_clock_that_wakes_at(
             state: &state,
             universe: "100",
             project_dir: &env.dir,
+            other_tables: &[],
+            unknown_tables: &[],
         },
     )
     .await
@@ -4444,6 +4472,8 @@ async fn a_project_that_sets_a_read_only_thumbnail_property_is_told_rollout_cann
             state: &state,
             universe: "100",
             project_dir: &env.dir,
+            other_tables: &[],
+            unknown_tables: &[],
         },
     )
     .await;
@@ -4475,6 +4505,8 @@ async fn the_icon_is_refused_in_the_same_words() {
             state: &State::new(),
             universe: "100",
             project_dir: &env.dir,
+            other_tables: &[],
+            unknown_tables: &[],
         },
     )
     .await;
@@ -4914,6 +4946,8 @@ async fn a_create_whose_operation_finishes_late_says_the_id_the_finished_operati
             sections: project.as_object().unwrap(),
             universe: "100",
             project_dir: &env.dir,
+            other_tables: &[],
+            unknown_tables: &[],
             options,
         },
         &planned,
@@ -4978,6 +5012,8 @@ async fn a_create_waiting_for_its_operation_when_a_renewal_lands_late_stays_pend
             sections: project.as_object().unwrap(),
             universe: "100",
             project_dir: &env.dir,
+            other_tables: &[],
+            unknown_tables: &[],
             options,
         },
         &planned,

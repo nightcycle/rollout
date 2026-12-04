@@ -283,6 +283,8 @@ async fn run(script: Vec<Attempt>) -> Ran {
             sections: project.as_object().unwrap(),
             universe: "100",
             project_dir: Path::new("unused"),
+            other_tables: &[],
+            unknown_tables: &[],
             options: ApplyOptions {
                 allow_purchases: false,
                 allow_spending: false,

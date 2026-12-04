@@ -9,6 +9,7 @@ mod contract;
 mod definition;
 mod desired;
 mod helpers;
+mod id_pieces;
 mod instant;
 mod map_fields;
 mod member;
@@ -20,32 +21,36 @@ mod writes;
 pub use builtin::{builtin, builtin_definition, builtin_with_patches};
 pub use contract::{ContractProblem, validate};
 pub use definition::{
-    Definition, DefinitionError, EnumValue, FixedLabel, Grade, IdPart, ImportSource, LabelRule,
-    ListDef, ListId, Money, PageDef, ParamValue, PropertyDef, PropertyKind, ReadRef, SourceDef,
-    Unlisted, Verified, filtered_by_list, filters_the_project_sets, list_filters_resolve,
-    list_item_matches, unlisted_values,
+    AsList, Definition, DefinitionError, EnumValue, FixedLabel, Grade, IdPart, ImportSource,
+    LabelRule, ListDef, ListId, Money, PageDef, ParamValue, PropertyDef, PropertyKind, ReadRef,
+    ScopeDef, SourceDef, Unlisted, Verified, filtered_by_list, filters_the_project_sets,
+    list_filters_resolve, list_item_matches, unlisted_values,
 };
 pub use desired::{
-    Difference, add_only_extra, compare, is_variable_name, merge_extra, normalize_desired,
-    sealed_variable, value_eq,
+    Difference, add_only_extra, canonical_uuid, compare, is_variable_name, merge_extra,
+    normalize_desired, sealed_variable, value_eq,
 };
 pub use helpers::{
-    ContextValues, FreshValue, ParamContext, context_sources, create_names_in_params,
-    create_property_params, importing_uses_context, item_property_params, labelling_uses_context,
-    listing_uses_context, new_item_id, param_properties, property_unavailable, property_value,
-    read_failure, reading_uses_context, reads_item, resolve_context, resolve_params,
-    resolve_pointer, resolve_pointer_for, sources_needed, suggest_label, to_label,
+    ContextValues, FreshValue, GroupPlace, ParamContext, context_sources, create_names_in_params,
+    create_params_unset, create_property_params, create_property_values, group_places,
+    importing_uses_context, item_property_params, labelling_uses_context, listing_uses_context,
+    new_item_id, param_properties, property_unavailable, property_value, read_failure,
+    reading_uses_context, reads_item, resolve_context, resolve_params, resolve_pointer,
+    resolve_pointer_for, scope_values, sources_needed, suggest_label, to_label,
     writing_uses_context,
+};
+pub use id_pieces::{
+    canonical_id, escape_piece, id_piece, id_pieces_problem, join_pieces, split_pieces,
 };
 pub use observe::{
     Observed, Scheduled, Sources, member_miss, observe, observe_property, observe_property_origin,
     observe_scheduled,
 };
 pub use plan::{
-    FilePart, ThenCall, ThenField, WaitCall, WriteBody, WriteCall, create_carries_nothing,
-    finish_then, fresh_reads, goes_out_unsaved, plan_create, plan_order, plan_remove, plan_update,
-    plan_update_target, reported_failure, sent_with, then_reads, update_targets, wire_value,
-    written_together,
+    FilePart, ThenCall, ThenField, WaitCall, WriteBody, WriteCall, carry_held_text,
+    create_carries_nothing, finish_then, fresh_reads, goes_out_unsaved, plan_create, plan_order,
+    plan_remove, plan_update, plan_update_target, reported_failure, sent_with, then_reads,
+    update_targets, wire_value, written_together,
 };
 pub use required::{MissingField, missing_required};
 pub use writes::{
@@ -56,6 +61,8 @@ pub use writes::{
 mod add_only_tests;
 #[cfg(test)]
 mod after_all_tests;
+#[cfg(test)]
+mod as_list_tests;
 #[cfg(test)]
 mod asset_tests;
 #[cfg(test)]
@@ -78,6 +85,8 @@ mod filter_element_tests;
 mod forgiveness_sweep_tests;
 #[cfg(test)]
 mod id_member_tests;
+#[cfg(test)]
+mod id_pieces_tests;
 #[cfg(test)]
 mod id_selection_tests;
 #[cfg(test)]
@@ -156,6 +165,8 @@ mod kinds_homepage_tests;
 mod kinds_icon_tests;
 #[cfg(test)]
 mod kinds_l10n_tests;
+#[cfg(test)]
+mod kinds_localization_entry_tests;
 #[cfg(test)]
 mod kinds_localized_thumbnail_tests;
 #[cfg(test)]

@@ -3959,3 +3959,149 @@ fn the_resources_of_fragments_are_stripped_from_an_import_and_nothing_else() {
 fn the_include_key_is_the_dollar_include_that_every_message_names() {
     assert_eq!(INCLUDE_KEY, "$include");
 }
+
+// ------------------------------------------------------------------ `~` is reserved in labels (round 26)
+
+/// A label that holds `~` is refused, whether a file's name gives it or a section file's key: rollout keeps the
+/// record of a replacement left half done under the label with `~old` after it.
+#[test]
+fn a_label_that_holds_a_tilde_is_refused_in_a_fragment() {
+    let files = Memory::new(&[
+        ("play~old.pass.yml", "price: 1\n"),
+        ("shop.passes.yml", "'vip~old': {price: 1}\n"),
+    ]);
+    let message = error("passes:\n  $include: play~old.pass.yml\n", &files);
+    assert!(message.contains("play~old.pass.yml"), "{message}");
+    assert!(message.contains("a label cannot hold `~`"), "{message}");
+    let message = error("passes:\n  $include: shop.passes.yml\n", &files);
+    assert!(message.contains("shop.passes.yml"), "{message}");
+    assert!(message.contains("vip~old"), "{message}");
+    assert!(message.contains("a label cannot hold `~`"), "{message}");
+}
+
+/// A label that holds `~` is told how to be renamed, in state too: renaming it only in the file would make the next
+/// plan a removal and a create.
+#[test]
+fn a_label_that_holds_a_tilde_in_a_fragment_is_told_how_to_rename_it() {
+    let files = Memory::new(&[
+        ("vip~gold.pass.yml", "price: 1\n"),
+        ("shop.passes.yml", "'vip~gold': {price: 1}\n"),
+    ]);
+    for yaml in [
+        "passes:\n  $include: vip~gold.pass.yml\n",
+        "passes:\n  $include: shop.passes.yml\n",
+    ] {
+        let message = error(yaml, &files);
+        assert!(
+            message.contains("rollout state mv passes.vip~gold passes.vip-gold --env <name>"),
+            "{message}"
+        );
+    }
+}
+
+// ------------------------------------------------------------------ other environments' tables (round 27)
+
+const PROD_TABLE: &str = "aaaaaaaa-0000-4000-8000-000000000001";
+const STAGE_TABLE: &str = "bbbbbbbb-0000-4000-8000-000000000002";
+
+fn two_environments(tail: &str) -> Project {
+    Project::from_yaml_str(&format!(
+        "environments:\n  production:\n    universe: 100\n  staging:\n    universe: 200\n{tail}"
+    ))
+    .unwrap()
+}
+
+fn localization_files() -> Memory {
+    Memory::new(&[
+        (
+            "l10n/staging/play.localizationEntry.yml",
+            &format!("table: {STAGE_TABLE}\nkey: Play\nsource: Play\n"),
+        ),
+        (
+            "l10n/production/play.localizationEntry.yml",
+            &format!("table: {PROD_TABLE}\nkey: Play\nsource: Play\n"),
+        ),
+    ])
+}
+
+fn resolved_for(project: &Project, files: &Memory, set: &str) -> ResolvedProject {
+    let lookup = |name: &str| (name == "SET").then(|| set.to_owned());
+    project
+        .resolve_includes(&definitions(), files, &lookup)
+        .unwrap()
+}
+
+// A localization include whose path names a variable is resolved for this run's value only: another environment's
+// own run would find other files. Working its tables out from this run's resolution made every environment appear
+// to name this run's table, and every entry was held everywhere.
+#[test]
+fn another_environments_tables_are_not_worked_out_from_a_fragment_a_variable_chose() {
+    let project =
+        two_environments("localizationEntries:\n  $include: l10n/${SET}/*.localizationEntry.yml\n");
+    let found = resolved_for(&project, &localization_files(), "staging");
+    let staging = found.project.environment("staging").unwrap().clone();
+    let other = crate::tables_of_other_environments_from(&definitions(), &found, &staging);
+    assert!(other.tables.is_empty(), "{:?}", other.tables);
+    assert_eq!(other.unknown, vec!["localizationEntries.play".to_owned()]);
+    let said = other.note().unwrap_or_default();
+    assert!(said.contains("localizationEntries.play"), "{said}");
+    assert!(
+        said.contains("environment variable") && said.contains("override"),
+        "{said}"
+    );
+    // The other environment's run sees the same from its side.
+    let production = found.project.environment("production").unwrap().clone();
+    let other = crate::tables_of_other_environments_from(&definitions(), &found, &production);
+    assert!(other.tables.is_empty(), "{:?}", other.tables);
+}
+
+// What an environment's own override says does not depend on a variable, so it is worked out.
+#[test]
+fn another_environments_override_of_the_table_is_still_worked_out() {
+    let mut project =
+        two_environments("localizationEntries:\n  $include: l10n/${SET}/*.localizationEntry.yml\n");
+    for each in &mut project.environments {
+        if each.name == "production" {
+            each.overrides = Some(
+                json!({"localizationEntries": {"play": {"table": PROD_TABLE}}})
+                    .as_object()
+                    .cloned()
+                    .unwrap(),
+            );
+        }
+    }
+    let found = resolved_for(&project, &localization_files(), "staging");
+    let staging = found.project.environment("staging").unwrap().clone();
+    let other = crate::tables_of_other_environments_from(&definitions(), &found, &staging);
+    assert_eq!(
+        other.tables,
+        vec![(
+            PROD_TABLE.to_owned(),
+            "the environment production".to_owned()
+        )]
+    );
+    assert!(other.unknown.is_empty(), "{:?}", other.unknown);
+}
+
+// A fragment whose path names no variable is the same file for every environment, and is worked out as it was.
+#[test]
+fn a_fragment_that_names_no_variable_is_worked_out_for_every_environment() {
+    let project =
+        two_environments("localizationEntries:\n  $include: l10n/shared/*.localizationEntry.yml\n");
+    let files = Memory::new(&[(
+        "l10n/shared/play.localizationEntry.yml",
+        &format!("table: {PROD_TABLE}\nkey: Play\nsource: Play\n"),
+    )]);
+    let found = resolved_for(&project, &files, "staging");
+    let staging = found.project.environment("staging").unwrap().clone();
+    let other = crate::tables_of_other_environments_from(&definitions(), &found, &staging);
+    assert_eq!(
+        other.tables,
+        vec![(
+            PROD_TABLE.to_owned(),
+            "the environments production and staging".to_owned()
+        )]
+    );
+    assert!(other.unknown.is_empty());
+    assert_eq!(other.note(), None);
+}

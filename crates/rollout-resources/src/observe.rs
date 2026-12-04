@@ -6,7 +6,7 @@ use rollout_lenient::{Lookup, Presence, Reader, Variant, Warning, Warnings};
 use serde_json::Value;
 
 use crate::definition::{Definition, PropertyDef, PropertyKind, ReadRef};
-use crate::desired::{canonical_json, canonical_number, text_element};
+use crate::desired::{canonical_json, canonical_number, canonical_uuid, text_element};
 use crate::instant::parse_instant;
 use std::borrow::Cow;
 
@@ -298,6 +298,8 @@ fn observe_with(
                 match read_ref(kind, reference, &mut ctx) {
                     Lookup::Known(v) => {
                         let each = apply_each(property, reference, v, &mut ctx);
+                        let each =
+                            each.and_then(|v| apply_as_list(property, reference, v, &mut ctx));
                         match each.and_then(|v| apply_text(property, reference, v, &mut ctx)) {
                             Some(v) => {
                                 found = Some(v);
@@ -436,6 +438,83 @@ fn apply_each(
             None
         }
     }
+}
+
+/// The value of a map that Roblox keeps as a list of objects (`as-list`, "A map kept as a list" in
+/// `docs/13`): each object is an entry, with its key and its text at the pointers the property says. An
+/// object with no text (missing or null) is an entry that is not there: Roblox lists a translation
+/// that has none as nothing. `None`, with a warning, when the value is not a list, an element is not
+/// an object, a key is not text that is not empty, a text is something other than text, or two
+/// objects have one key: the property is unknown, and nothing is guessed.
+fn apply_as_list(
+    property: &PropertyDef,
+    reference: &ReadRef,
+    value: Value,
+    ctx: &mut Ctx<'_>,
+) -> Option<Value> {
+    let Some(form) = &property.as_list else {
+        return Some(value);
+    };
+    let mut warn = |pointer: String, expected: &str, found: String| {
+        ctx.warnings.push(Warning {
+            context: ctx.context.to_owned(),
+            pointer,
+            expected: expected.to_owned(),
+            found,
+        });
+    };
+    let Value::Array(items) = &value else {
+        warn(
+            reference.pointer.clone(),
+            "a list of objects, to read the map from",
+            crate::definition::describe(&value),
+        );
+        return None;
+    };
+    let mut out = serde_json::Map::new();
+    for (index, item) in items.iter().enumerate() {
+        let here = format!("{}/{index}", reference.pointer);
+        if !item.is_object() {
+            warn(
+                here,
+                "an object with a key and a value",
+                crate::definition::describe(item),
+            );
+            return None;
+        }
+        let key = match item.pointer(&form.key) {
+            Some(Value::String(key)) if !key.is_empty() => key.clone(),
+            other => {
+                warn(
+                    format!("{here}{}", form.key),
+                    "the entry's key, as text that is not empty",
+                    other.map_or_else(|| "missing".to_owned(), crate::definition::describe),
+                );
+                return None;
+            }
+        };
+        let text = match item.pointer(&form.value) {
+            None | Some(Value::Null) => continue,
+            Some(Value::String(text)) => Value::String(text.clone()),
+            Some(other) => {
+                warn(
+                    format!("{here}{}", form.value),
+                    "the entry's value, as text",
+                    crate::definition::describe(other),
+                );
+                return None;
+            }
+        };
+        if out.insert(key.clone(), text).is_some() {
+            warn(
+                format!("{here}{}", form.key),
+                "one entry for each key",
+                format!("`{key}` is listed twice"),
+            );
+            return None;
+        }
+    }
+    Some(Value::Object(out))
 }
 
 /// The value of a list of text (`text-elements`) as the project writes it: an element Roblox
@@ -636,6 +715,9 @@ fn warn_missing(reference: &ReadRef, ctx: &mut Ctx<'_>) {
 fn read_typed(kind: &PropertyKind, reader: &mut Reader<'_, '_>, pointer: &str) -> Lookup<Value> {
     match kind {
         PropertyKind::String | PropertyKind::Time => reader.string(pointer).map(Value::String),
+        PropertyKind::Uuid => reader
+            .string(pointer)
+            .map(|text| Value::String(canonical_uuid(&text).unwrap_or(text))),
         PropertyKind::Json => reader.value(pointer).map(canonical_json),
         PropertyKind::File { .. } => reader.id(pointer).map(Value::String),
         PropertyKind::Integer => reader.integer(pointer).map(Value::from),

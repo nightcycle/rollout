@@ -5,8 +5,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use rollout_spec::{Method, Spec, request_fields, response_fields};
 
 use crate::definition::{
-    Definition, IdPart, KEY_ID, ListDef, Money, PROPERTY_PLACES, ParamValue, PropertyKind, ReadRef,
-    context_name, create_id_problems, example_label_problem, money_name_problems,
+    Definition, IdPart, KEY_ID, ListDef, Money, PIECES_ID, PROPERTY_PLACES, ParamValue,
+    PropertyKind, ReadRef, context_name, create_id_problems, example_label_problem,
+    money_name_problems, pieces_problems,
 };
 use crate::map_fields::{MEMBER, member_fields};
 use crate::member::{ID_SEGMENT, split_id_segment};
@@ -256,6 +257,32 @@ impl Checker<'_> {
         }
     }
 
+    /// Make the value a list made for each value keeps (`list.scope`) a field of the item, in the list
+    /// operation's response fields: text, named like the property. A field the item has already would
+    /// be hidden by it, and is a problem.
+    fn add_scope_member(&mut self, list: &ListDef, property: &str) {
+        let to = format!("{}/{}", item_prefix(list), property.to_lowercase());
+        let mut clash = false;
+        if let Some(Some(info)) = self.infos.get_mut(&list.op) {
+            match info.fields.entry(to) {
+                std::collections::btree_map::Entry::Occupied(_) => clash = true,
+                std::collections::btree_map::Entry::Vacant(slot) => {
+                    slot.insert("string".to_owned());
+                }
+            }
+        }
+        if clash {
+            self.problem(
+                "bad-list",
+                "list.scope.property",
+                format!(
+                    "the item already has a field `{property}` in the response of `{}`, and the value the list keeps there would hide it",
+                    list.op
+                ),
+            );
+        }
+    }
+
     /// The items are the members of an object exactly when `id` uses `$key`: where the spec types what
     /// `items` names, the type agrees ("A list over a map's members" in `docs/13`). A field the spec
     /// gives no type is not checked.
@@ -336,6 +363,12 @@ impl Checker<'_> {
                     }
                     self.add_kept_members(list, &group_prefix);
                 }
+            }
+            // A list made for each value: the request parameter exists, and each item keeps the value as
+            // a member, which every pointer into an item may then read.
+            if let Some(scope) = &list.scope {
+                self.check_param_name(&list.op, &scope.param, "list.scope.param");
+                self.add_scope_member(list, &scope.property);
             }
             // The key of a member is no field of it, so there is no pointer to check; every other piece
             // of the ID is a pointer into the item, a kept member included.
@@ -560,8 +593,9 @@ impl Checker<'_> {
         }
     }
 
-    /// `id` is `label` or absent; a kind with `id: label` is not a singleton, and its `create` has
-    /// no `id` pointer.
+    /// `id` is `label`, `pieces` or absent; a kind with `id: label` is not a singleton, and its `create`
+    /// has no `id` pointer. `id: pieces` and what depends on it ("An ID made of pieces" and "A list made
+    /// for each value" in `docs/13`) are checked here too.
     fn check_id(&mut self) {
         let definition = self.definition;
         if let Some(message) = example_label_problem(
@@ -570,16 +604,30 @@ impl Checker<'_> {
         ) {
             self.problem("bad-label", "example-label", message.to_owned());
         }
+        // What `id: pieces` needs, what a list made for each value needs, and where `$id.<n>` may be.
+        // Loading says the first of these of a definition made from text; this is for one built another
+        // way.
+        for problem in pieces_problems(definition) {
+            let kind = if problem.location.starts_with("list.scope") {
+                "bad-list"
+            } else if problem.location.contains(".params.") || problem.location.contains(".fixed.")
+            {
+                "bad-expression"
+            } else {
+                "bad-id"
+            };
+            self.problem(kind, &problem.location, problem.message);
+        }
         let Some(id) = &definition.id else {
             return;
         };
-        if id != "label" {
+        if id != "label" && id != PIECES_ID {
             self.problem(
                 "bad-id",
                 "id",
-                format!("`id` is `label` or absent, found `{id}`"),
+                format!("`id` is `label`, `pieces` or absent, found `{id}`"),
             );
-        } else if definition.singleton {
+        } else if definition.singleton && id == "label" {
             self.problem(
                 "bad-id",
                 "id",
@@ -762,8 +810,25 @@ impl Checker<'_> {
             return;
         }
         let loc = format!("properties.{name}");
+        // A map Roblox keeps as a list of objects is a list on the wire, in what it reads and what it
+        // writes ("A map kept as a list" in `docs/13`).
+        let kept_as_list = property.as_list.is_some();
         let mappy = |kind: &str| {
-            kind.is_empty() || kind.split(" | ").any(|k| k == "object" || k == "unknown")
+            kind.is_empty()
+                || kind.split(" | ").any(|k| {
+                    k == "unknown"
+                        || if kept_as_list {
+                            k == "array"
+                        } else {
+                            k == "object"
+                        }
+                })
+        };
+        // What the property is, as the messages say it: a plain merged map keeps the words it always had.
+        let what = if kept_as_list {
+            "a map kept as a list by Roblox"
+        } else {
+            "a map"
         };
         let many = property.read.len() > 1;
         for (i, reference) in property.read.iter().enumerate() {
@@ -782,7 +847,7 @@ impl Checker<'_> {
             let reads_a_list = property.each.is_some() && kind.split(" | ").any(|k| k == "array");
             if !mappy(kind) && !reads_a_list {
                 let message = format!(
-                    "a property that is merged into is a map, and `{}` is {kind} in the response of `{op}`",
+                    "a property that is merged into is {what}, and `{}` is {kind} in the response of `{op}`",
                     reference.pointer
                 );
                 self.problem("bad-read", &here, message);
@@ -806,10 +871,103 @@ impl Checker<'_> {
             };
             if !mappy(kind) {
                 let message = format!(
-                    "a property that is merged into is a map, and `{}` is {kind} in the request of `{op}`",
+                    "a property that is merged into is {what}, and `{}` is {kind} in the request of `{op}`",
                     reference.pointer
                 );
                 self.problem("bad-write", &here, message);
+            }
+        }
+        self.check_as_list(name, property);
+    }
+
+    /// The pointers of `as-list` are fields of one object of the list, in what the property reads and
+    /// in what it writes: the key and the value in both, and the flag in what it writes.
+    fn check_as_list(&mut self, name: &str, property: &crate::definition::PropertyDef) {
+        let Some(form) = &property.as_list else {
+            return;
+        };
+        let loc = format!("properties.{name}");
+        // A pointer that is wrong is said once, whatever number of places read or write it.
+        let mut said: Vec<(&str, bool)> = Vec::new();
+        let mut reads: Vec<(String, String, String)> = Vec::new();
+        for reference in &property.read {
+            let Some((op, prefix)) = self.target_quiet(reference) else {
+                continue;
+            };
+            let elements = format!("{prefix}{}/[]", normalize_pointer(&reference.pointer));
+            reads.push((op, elements, reference.pointer.clone()));
+        }
+        for (op, elements, pointer) in reads {
+            let Some(info) = self.info(&op) else {
+                continue;
+            };
+            // What the spec does not describe is not checked.
+            if !info.fields.contains_key(&elements) {
+                continue;
+            }
+            let missing: Vec<(&str, &String)> = [("key", &form.key), ("value", &form.value)]
+                .into_iter()
+                .filter(|(_, at)| {
+                    !info
+                        .fields
+                        .contains_key(&format!("{elements}{}", normalize_pointer(at)))
+                })
+                .collect();
+            for (which, at) in missing {
+                if said.contains(&(which, false)) {
+                    continue;
+                }
+                said.push((which, false));
+                self.problem(
+                    "unknown-pointer",
+                    &format!("{loc}.as-list.{which}"),
+                    format!(
+                        "`{at}` is not in the elements of `{pointer}` in the response of `{op}`"
+                    ),
+                );
+            }
+        }
+        let mut writes: Vec<(String, String, String)> = Vec::new();
+        for reference in &property.write {
+            let Some(op) = self.target_def(&reference.target).map(|t| t.op.clone()) else {
+                continue;
+            };
+            let elements = format!("{}/[]", normalize_write_pointer(&reference.pointer));
+            writes.push((op, elements, reference.pointer.clone()));
+        }
+        for (op, elements, pointer) in writes {
+            let Some(info) = self.info(&op) else {
+                continue;
+            };
+            if !info.request.contains_key(&elements) {
+                continue;
+            }
+            let named = [
+                ("key", Some(&form.key)),
+                ("value", Some(&form.value)),
+                ("delete", form.delete.as_ref()),
+            ];
+            let missing: Vec<(&str, &String)> = named
+                .into_iter()
+                .filter_map(|(which, at)| Some((which, at?)))
+                .filter(|(_, at)| {
+                    !info
+                        .request
+                        .contains_key(&format!("{elements}{}", normalize_write_pointer(at)))
+                })
+                .collect();
+            for (which, at) in missing {
+                if said.contains(&(which, true)) {
+                    continue;
+                }
+                said.push((which, true));
+                self.problem(
+                    "unknown-write-pointer",
+                    &format!("{loc}.as-list.{which}"),
+                    format!(
+                        "`{at}` is not in the elements of `{pointer}` in the request of `{op}`"
+                    ),
+                );
             }
         }
     }
@@ -1516,7 +1674,10 @@ impl Checker<'_> {
         let integer = kind.split(" | ").all(|k| k.starts_with("integer"));
         let is_id = matches!(
             fixed.value,
-            ParamValue::Id | ParamValue::ExperienceId | ParamValue::ParentId
+            ParamValue::Id
+                | ParamValue::IdPiece(_)
+                | ParamValue::ExperienceId
+                | ParamValue::ParentId
         );
         let text = kind.split(" | ").all(|k| k.starts_with("string"));
         let message = if fixed.integer && !integer {
@@ -1750,7 +1911,10 @@ impl Checker<'_> {
         };
         let wanted = match property.kind {
             PropertyKind::Boolean => "boolean",
-            PropertyKind::String | PropertyKind::Time | PropertyKind::Enum { .. } => "string",
+            PropertyKind::String
+            | PropertyKind::Time
+            | PropertyKind::Uuid
+            | PropertyKind::Enum { .. } => "string",
             PropertyKind::Integer => "integer",
             PropertyKind::Number => "number",
             // A whole value is whatever the field holds.
@@ -2036,7 +2200,11 @@ impl Checker<'_> {
                         "`{name}` is read-only, so the project cannot set it, and a create is given the value the project sets"
                     ),
                 );
-            } else if property.default.is_some() {
+            } else if property.default.is_some()
+                // A piece of the ID of a kind with `id: pieces` may be left out by the project, and
+                // is then its default: an entry with no context has an empty one.
+                && !(definition.id_is_pieces() && here.starts_with("create.id"))
+            {
                 self.problem(
                     "bad-expression",
                     here,

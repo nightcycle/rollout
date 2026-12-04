@@ -9,11 +9,11 @@ use rollout_client::{CallOptions, Client, ClientError};
 use rollout_http::{Clock, Transport};
 use rollout_lenient::Warnings;
 use rollout_resources::{
-    ContextValues, Definition, Difference, Observed, ParamContext, PropertyDef, PropertyKind,
-    Sources, add_only_extra, compare, create_property_params, filters_the_project_sets,
-    listing_uses_context, merge_extra, missing_required, new_item_id, normalize_desired,
-    observe_property, observe_scheduled, property_value, reading_uses_context, reads_item,
-    sealed_variable, sources_needed, unlisted_values,
+    AsList, ContextValues, Definition, Difference, Observed, ParamContext, PropertyDef,
+    PropertyKind, Sources, add_only_extra, compare, create_params_unset, create_property_values,
+    filters_the_project_sets, listing_uses_context, merge_extra, missing_required, new_item_id,
+    normalize_desired, observe_property, observe_scheduled, reading_uses_context, reads_item,
+    scope_values, sealed_variable, sources_needed, unlisted_values,
 };
 use rollout_state::{ResourceState, State, StateStore, StoreError};
 use serde_json::{Map, Value, json};
@@ -36,6 +36,11 @@ pub struct PlanInput<'a> {
     pub universe: &'a str,
     /// File paths in the project are relative to this directory.
     pub project_dir: &'a Path,
+    /// The tables other environments of the project name, each with the environment: an entry of another
+    /// environment's table is held ("One environment never changes another's table" in `docs/13`).
+    pub other_tables: &'a [(String, String)],
+    /// The addresses of the entries whose table in another environment cannot be told ([`crate::OtherTables::unknown`]): while there are any, a removal and a replacement's deletion in a table another environment might name are held.
+    pub unknown_tables: &'a [String],
 }
 
 /// The result of planning.
@@ -552,13 +557,18 @@ const ADD_ONLY_NOTE: &str = "adds these to the list on Roblox; it cannot remove 
 const MERGE_NOTE: &str =
     "sets these entries on Roblox; it keeps every other entry and cannot take one away";
 
+/// The same, for a map kept as a list that has a flag to take an entry away: an entry the project sets
+/// to null is taken away, and every other entry is kept ("A map kept as a list" in `docs/13`).
+const MERGE_DELETES_NOTE: &str =
+    "sets these entries on Roblox and takes away the ones set to null; it keeps every other entry";
+
 /// What a project file that sets `extra` is told.
 const EXTRA_MESSAGE: &str = "rollout has no pass-through fields. To use a field rollout does not know, add it as a property in a patch file under patches/ (see docs/guide/when-roblox-changes.md).";
 
 /// A desired property: its name and normalized value.
-type Desired = Vec<(String, Value)>;
+pub(crate) type Desired = Vec<(String, Value)>;
 
-fn parse_desired(
+pub(crate) fn parse_desired(
     definition: &Definition,
     location: &str,
     value: &Value,
@@ -1007,6 +1017,8 @@ async fn plan_existing<T: Transport, C: Clock>(
                         to,
                         note: if property.add_only {
                             Some(ADD_ONLY_NOTE.to_owned())
+                        } else if property.as_list.as_ref().is_some_and(AsList::deletes) {
+                            Some(MERGE_DELETES_NOTE.to_owned())
                         } else {
                             property.merge.then(|| MERGE_NOTE.to_owned())
                         },
@@ -1133,6 +1145,7 @@ async fn plan_existing<T: Transport, C: Clock>(
                 live: &live,
                 unread: &unread,
                 address,
+                held: &[],
             };
             let refused = changes.iter().enumerate().find_map(|(index, change)| {
                 crate::companions::together(definition, &change.name, &change.to, known)
@@ -1284,17 +1297,9 @@ fn missing_for_create<T: Transport, C: Clock>(
         .iter()
         .map(|(name, _)| (name.clone(), Ok("0".to_owned())))
         .collect();
-    // What the create takes from the project's own values, in its parameters.
-    stand_ins.extend(
-        create_property_params(definition)
-            .iter()
-            .filter_map(|name| {
-                desired
-                    .iter()
-                    .find(|(n, _)| n == name)
-                    .map(|(n, value)| property_value(definition, n, value))
-            }),
-    );
+    // What the create takes from the project's own values, in its parameters and in the pieces of the
+    // ID it makes.
+    stand_ins.extend(create_property_values(definition, desired));
     let context = ParamContext {
         id: Some(id.unwrap_or("0")),
         experience_id: Some(input.universe),
@@ -1359,6 +1364,53 @@ pub(crate) fn cannot_create(definition: &Definition, address: &str) -> String {
 }
 
 /// A resource that will not be changed, with one skip that says why.
+/// For a kind whose create makes the item's ID from the pieces of its identifier (`id: pieces`): why the
+/// project names none of them, when it names none. The scope (the table) does not count, since it says where
+/// the item is and not which item it is: every other piece is empty or left out. `None` when the project names
+/// one, and for a kind whose ID is not made of pieces.
+fn names_no_identifier(
+    definition: &Definition,
+    address: &str,
+    desired: &Desired,
+) -> Option<String> {
+    if !definition.id_is_pieces() {
+        return None;
+    }
+    let create = definition.create.as_ref()?;
+    let scope = definition
+        .list
+        .as_ref()
+        .and_then(|list| list.scope.as_ref())
+        .map(|scope| scope.property.as_str());
+    let identifying: Vec<&String> = create
+        .id_from
+        .iter()
+        .filter(|name| Some(name.as_str()) != scope)
+        .collect();
+    if identifying.is_empty() {
+        return None;
+    }
+    let names_one = identifying.iter().any(|name| {
+        desired
+            .iter()
+            .any(|(n, value)| n == *name && value.as_str().is_some_and(|text| !text.is_empty()))
+    });
+    if names_one {
+        return None;
+    }
+    let properties: Vec<String> = identifying
+        .iter()
+        .map(|name| format!("{address}.{name}"))
+        .collect();
+    let bare: Vec<&str> = identifying.iter().map(|name| name.as_str()).collect();
+    Some(format!(
+        "a {} with none of {} set has no identifier, so nothing is created for it: set at least one of {}",
+        definition.kind,
+        or_list(&bare),
+        or_list(&properties)
+    ))
+}
+
 fn skipped_resource(
     definition: &Definition,
     address: &str,
@@ -1412,6 +1464,20 @@ fn plan_create<T: Transport, C: Clock>(
     let unnamed = unset_create_params(definition, address, desired);
     if !unnamed.is_empty() {
         return Ok(skipped_resource(definition, address, id, desired, unnamed));
+    }
+    // An item whose ID is its identifier's pieces needs at least one of them: a create that names none would
+    // make nothing, and be bound to an ID no item has.
+    if let Some(reason) = names_no_identifier(definition, address, desired) {
+        return Ok(skipped_resource(
+            definition,
+            address,
+            id,
+            desired,
+            vec![Skipped {
+                name: CREATE_SKIP.to_owned(),
+                reason,
+            }],
+        ));
     }
     // A sealed value is what the create carries that cannot be left out: a secret cannot be made
     // without it, and with no value to seal nothing is sent for the item at all.
@@ -1593,9 +1659,8 @@ impl Plan {
 /// that says what to set ("A property's value in a parameter" in `docs/13`): the call cannot be
 /// made without them.
 fn unset_create_params(definition: &Definition, address: &str, desired: &Desired) -> Vec<Skipped> {
-    create_property_params(definition)
+    create_params_unset(definition, desired)
         .into_iter()
-        .filter(|name| !desired.iter().any(|(n, _)| n == name))
         .map(|name| Skipped {
             reason: missing_for_create_reason(definition, address, &name),
             name,
@@ -1818,6 +1883,9 @@ async fn refuse_known_id<T: Transport, C: Clock>(
         plan
     };
     let ids = IdPieces::of(pieces);
+    if let Some(reason) = names_no_identifier(definition, &address, &plan.desired) {
+        return skip(plan, CREATE_SKIP, reason);
+    }
     // A replacement whose new values give the ID its own label is bound to would make a second item
     // under one ID, which Roblox refuses: nothing says it is an item no label stands for.
     if replacing && plan.id.as_deref() == Some(id.as_str()) {
@@ -1828,6 +1896,14 @@ async fn refuse_known_id<T: Transport, C: Clock>(
     }
     // Another label holds the ID: the item is managed under it, and two labels cannot stand for one.
     if let Some(holder) = holder_of(input.state, section.key, &id, &address) {
+        // The old entry of a replacement kept because a failure was listed: the record holds the ID until it is
+        // settled, and its own hold says how, so this label does not promise that the plan removes it.
+        if crate::leftover::leftover_of(holder).is_some_and(|record| record.refused) {
+            let reason = format!(
+                "{address} would make the ID {id}, which {holder} records as the old entry of a replacement kept because the answer to its create listed a failure, so nothing is created or replaced for this label. The record is held until the entry this label is bound to holds what the project sets, and its own hold says what to do (if the project means the old entry again, bind {address} to it and forget the record)."
+            );
+            return skip(plan, CREATE_SKIP, reason);
+        }
         let in_project = section.labels.iter().any(|(_, label, _)| label == holder);
         let reason =
             held_by_another_label((kind, &id), (&address, holder, in_project), replacing, &ids);
@@ -1861,11 +1937,25 @@ async fn refuse_known_id<T: Transport, C: Clock>(
     let listing = list_once(client, definition, input, cache, warnings, listed).await;
     let shown = matches!(listing, Ok(items) if items.iter().any(|item| item.id == id));
     let failure = listing.as_ref().err().cloned();
+    // An entry the list shows whose ID differs from the new one only in case: whether Roblox compares keys without
+    // case is not known, and if it does, the create is written into that entry.
+    let twin = if definition.id_is_pieces() {
+        listing.as_ref().ok().and_then(|items| {
+            let lower = id.to_lowercase();
+            items
+                .iter()
+                .find(|item| item.id != id && item.id.to_lowercase() == lower)
+                .map(|item| item.id.clone())
+        })
+    } else {
+        None
+    };
     if shown {
         let reason = if replacing {
             let old = plan.id.clone().unwrap_or_default();
+            let leftover = crate::leftover::leftover_address(input.state, &address, &id, false);
             format!(
-                "Roblox has the {kind} {id} already and no label stands for it, so {address} is not replaced and the {kind} it is bound to stays: rollout state bind {address} {id} --force makes the label stand for it ({old}, which the label is bound to now, then stays on Roblox, unmanaged), or change what makes the ID ({}) to make another one.",
+                "Roblox has the {kind} {id} already and no label stands for it, so {address} is not replaced and the {kind} it is bound to stays. To finish the replacement with it, run rollout state bind {address} {id} --force, which makes the label stand for it, and then rollout state bind {leftover} {old}, which records {old}, the {kind} the label is bound to now, as one no label stands for: the next apply removes it, once the list shows {id} (to keep {old} on Roblox unmanaged, leave the second command out). Or change what makes the ID ({}) to make another one.",
                 ids.the_and
             )
         } else {
@@ -1876,7 +1966,46 @@ async fn refuse_known_id<T: Transport, C: Clock>(
         };
         return skip(plan, CREATE_SKIP, reason);
     }
+    if let Some(twin) = twin {
+        let (this, stays) = if replacing {
+            (
+                format!("{address} is not replaced"),
+                format!(" and the {kind} it is bound to stays"),
+            )
+        } else {
+            (format!("nothing is created for {address}"), String::new())
+        };
+        let reason = format!(
+            "Roblox lists the {kind} {twin}, which differs from {id} only in case. It is not known whether Roblox compares the parts of an identifier without case, and if it does the create would be written into {twin}, which nobody asked to change: {this}{stays}. It is held until it is known how Roblox compares keys. Change what makes the ID ({}) so that it differs by more than case.",
+            ids.the_and
+        );
+        return skip(plan, CREATE_SKIP, reason);
+    }
+    // Another label of the section makes an ID that differs from this one only in case: the same doubt, and the
+    // second create would be written into the entry the first made. Both are held, each naming the other.
+    if definition.id_is_pieces()
+        && let Some((other, other_id)) = section.made.iter().find(|(label, made)| {
+            *label != address && **made != id && made.to_lowercase() == id.to_lowercase()
+        })
+    {
+        let (this, stays) = if replacing {
+            (
+                format!("{address} is not replaced"),
+                format!(" and the {kind} it is bound to stays"),
+            )
+        } else {
+            (format!("nothing is created for {address}"), String::new())
+        };
+        let reason = format!(
+            "{other} would make the {kind} {other_id}, which differs from {id} only in case. It is not known whether Roblox compares the parts of an identifier without case, and if it does the second create would be written into the entry the first made, which nobody asked to change: {this}{stays}, and {other} is held for the same reason. They are held until it is known how Roblox compares keys. Change what makes the ID ({}) of one of them so that it differs by more than case.",
+            ids.the_and
+        );
+        return skip(plan, CREATE_SKIP, reason);
+    }
     let what = format!("the {kind} {id}");
+    if let Some(why) = unlisted_reason(definition, listed, &id) {
+        return skip(plan, "(list)", could_not_tell(&what, &why));
+    }
     if let Some(reason) = failure {
         return skip(plan, "(list)", could_not_tell(&what, &reason));
     }
@@ -1964,6 +2093,163 @@ fn hold_for_pending(state: &State, mut plan: ResourcePlan) -> ResourcePlan {
         reason,
     });
     plan
+}
+
+/// What a record of a half-done replacement waits for (`address` is that record, see [`crate::leftover`]): the
+/// address of the label it was made for, the ID of the entry the replacement made, which the old entry waits
+/// for, and whether the record was kept because the create's answer listed a failure. A record says the entry
+/// itself; one written before it did is read by its label, which gives the entry only while the project still
+/// has the label and state binds it. `None` for an address that is no record.
+fn leftover_new_entry(
+    state: &State,
+    parsed: &[(String, String, Desired)],
+    address: &str,
+) -> Option<LeftoverWait> {
+    let record = crate::leftover::leftover_of(address)?;
+    let new = match record.new {
+        Some(new) => Some(new.to_owned()),
+        None => parsed
+            .iter()
+            .find(|(_, label, _)| label == record.base)
+            .and_then(|_| state.resource(record.base))
+            .map(|bound| bound.id.clone()),
+    };
+    Some(LeftoverWait {
+        base: record.base.to_owned(),
+        new,
+        refused: record.refused,
+    })
+}
+
+/// What a record of a half-done replacement waits for: see [`leftover_new_entry`].
+struct LeftoverWait {
+    base: String,
+    new: Option<String>,
+    refused: bool,
+}
+
+/// The address of the label of the project that state binds to `new`, the entry a replacement made: the label
+/// the replacement's record has to be settled through, which is the label the replacement was made for unless it
+/// was renamed (`rollout state mv`) since.
+fn label_bound_to(
+    state: &State,
+    parsed: &[(String, String, Desired)],
+    new: Option<&str>,
+) -> Option<String> {
+    let new = new?;
+    parsed
+        .iter()
+        .find(|(_, address, _)| state.resource(address).is_some_and(|bound| bound.id == new))
+        .map(|(_, address, _)| address.clone())
+}
+
+/// The label a `~refused` record is judged through, and the entry state binds that label to now: the label the
+/// record was made for when the project still has it and state binds it, and otherwise the label of the project
+/// that state binds to the entry the replacement made (the label may have been renamed since).
+fn judged_label(
+    state: &State,
+    parsed: &[(String, String, Desired)],
+    wait: &LeftoverWait,
+) -> Option<(String, String)> {
+    let by_base = parsed
+        .iter()
+        .find(|(_, address, _)| *address == wait.base)
+        .and_then(|(_, address, _)| {
+            state
+                .resource(address)
+                .map(|bound| (address.clone(), bound.id.clone()))
+        });
+    by_base.or_else(|| {
+        let address = label_bound_to(state, parsed, wait.new.as_deref())?;
+        let entry = state.resource(&address)?.id.clone();
+        Some((address, entry))
+    })
+}
+
+/// What a plan says of a `~refused` record whose label names the old entry again: removing the record would
+/// remove the entry the project names, so the way out is to give the old entry back to the label.
+fn reverted_hold_reason(address: &str, old: &str, label: &str, base: &str) -> String {
+    format!(
+        "{address} records the entry {old}, which is left from replacing {base}, and it is not removed: {label} names {old} again (the project's values make its ID, or state binds it), so removing the record would remove the entry the project names. Bind {label} to the old entry again with rollout state bind {label} {old} --force and forget this record with rollout state unbind {address}."
+    )
+}
+
+/// What a plan says of a record of a half-done replacement it does not remove yet.
+struct LeftoverHold<'a> {
+    /// The record's address, and the entry it records.
+    address: &'a str,
+    old: &'a str,
+    /// The address of the label that was replaced, and the section of the record.
+    base: &'a str,
+    section: &'a str,
+    /// The entry the replacement made, when it is known.
+    new: Option<&'a str>,
+    /// Whether the table lists the new entry.
+    shown: bool,
+    /// Whether the record was kept because the create's answer listed a failure.
+    refused: bool,
+    /// The address of the label of the project that state binds to the new entry, when there is one.
+    label: Option<&'a str>,
+    /// Whether the label that was replaced is a label of the project still.
+    base_in_project: bool,
+}
+
+/// Why a record of a half-done replacement is not removed yet, and what to do.
+fn leftover_hold_reason(hold: &LeftoverHold<'_>) -> String {
+    let LeftoverHold {
+        address,
+        old,
+        base,
+        section,
+        new,
+        shown,
+        refused,
+        label,
+        base_in_project,
+    } = *hold;
+    let also = if refused {
+        match label {
+            Some(label) => format!(
+                " This record was kept because the answer to the create listed a failure (what Roblox refused may be what the new entry lacks), so it also waits until the entry {label} binds holds what the project sets: until the table lists it and the plan for {label} has no change and no skip."
+            ),
+            None => " This record was kept because the answer to the create listed a failure (what Roblox refused may be what the new entry lacks), so it also waits until the new entry holds what the project sets, and no label of the project is bound to the new entry, so nothing says it does; it waits until it is forgotten.".to_owned(),
+        }
+    } else {
+        String::new()
+    };
+    let wait = match (new, shown) {
+        (Some(new), false) => format!(
+            "the table does not list the new entry {new}, so nothing says the old entry is a row of its own. Once the table lists {new} the next plan removes {old}{}",
+            if refused {
+                ", when the new entry holds what the project sets too"
+            } else {
+                ""
+            }
+        ),
+        (Some(new), true) => format!(
+            "the table lists the entry {new}, but it does not hold what the project sets yet (the plan for its label has a change or a skip), and the answer that made the replacement listed a failure, so the old entry may be the only place what it lacks is kept. The next plan removes {old} once it does"
+        ),
+        (None, _) => format!(
+            "this record does not say which entry replaced it, and {base} is not a label of the project that state binds, so nothing says the new entry was made. It stays until it is settled by hand"
+        ),
+    };
+    // The first way out gives the old entry back to a label: the label state binds to the new entry, or the label
+    // that was replaced when the project has it. With neither, a label the project does not have would be removed
+    // at once by the next plan, with the entry it was meant to keep, so the label is put back first.
+    let first = match (label, base_in_project) {
+        (Some(label), _) => format!(
+            "bind {label}, the label of the project that state binds to the new entry, to the old one again with rollout state bind {label} {old} --force and forget this record with rollout state unbind {address}"
+        ),
+        (None, true) => format!(
+            "bind {base} to the old one again with rollout state bind {base} {old} --force and forget this record with rollout state unbind {address}"
+        ),
+        (None, false) => format!(
+            "no label of the project is bound to the new entry, and {base} is not a label of the project, so put the label back first: write {base} in rollout.yml under {section} (with the values the old entry has), then bind it to the old one with rollout state bind {base} {old} --force and forget this record with rollout state unbind {address} (a label the project does not have is removed by the next plan, with the entry it is bound to)"
+        ),
+    };
+    format!(
+        "{address} records the entry {old}, which is left from replacing {base}, and it is not removed yet: {wait}.{also} If the new entry was never made, {first}; if {old} should stay on Roblox unmanaged, forget the record with rollout state unbind {address}; to have {old} removed now, without waiting, forget the record with rollout state unbind {address} and bind {old} to a label the project does not have (rollout state bind {section}.<a label the project does not have> {old}): the next plan removes it."
+    )
 }
 
 /// Whether the project has a label for `address` in the section of that name.
@@ -2174,6 +2460,53 @@ pub async fn plan_with<T: Transport, C: Clock>(
     input: &PlanInput<'_>,
     sealing: &Sealing<'_>,
 ) -> Result<Plan, EngineError> {
+    // An ID that state holds with its table in capitals is the ID with the table in small letters: the
+    // plan compares and lists the one form ("A table written two ways is one table" in `docs/13`).
+    if let Some(state) = canonical_state(input.definitions, input.state) {
+        let canonical = PlanInput {
+            definitions: input.definitions,
+            sections: input.sections,
+            state: &state,
+            universe: input.universe,
+            project_dir: input.project_dir,
+            other_tables: input.other_tables,
+            unknown_tables: input.unknown_tables,
+        };
+        return plan_checked(client, &canonical, sealing).await;
+    }
+    plan_checked(client, input, sealing).await
+}
+
+/// `state` with each ID of a kind whose list is made for each `uuid` written in its one form (lower case), or
+/// `None` when every ID is already. Only the piece that holds the value is changed.
+pub(crate) fn canonical_state(definitions: &[Definition], state: &State) -> Option<State> {
+    let mut changed: Option<State> = None;
+    for definition in definitions {
+        if definition.singleton {
+            continue;
+        }
+        let section = definition.section.as_deref().unwrap_or(&definition.kind);
+        let prefix = format!("{section}.");
+        for (address, bound) in &state.resources {
+            if !address.starts_with(&prefix) {
+                continue;
+            }
+            if let Some(id) = rollout_resources::canonical_id(definition, &bound.id) {
+                let state = changed.get_or_insert_with(|| state.clone());
+                if let Some(held) = state.resources.get_mut(address) {
+                    held.id = id;
+                }
+            }
+        }
+    }
+    changed
+}
+
+async fn plan_checked<T: Transport, C: Clock>(
+    client: &Client<T, C>,
+    input: &PlanInput<'_>,
+    sealing: &Sealing<'_>,
+) -> Result<Plan, EngineError> {
     let known: Vec<&str> = input
         .definitions
         .iter()
@@ -2234,6 +2567,14 @@ pub async fn plan_with<T: Transport, C: Clock>(
                     message: "a label cannot be empty".to_owned(),
                 });
             }
+            // The record of a replacement left half done is an address of the label with `~old` after it: no
+            // label may hold the character, so a label and a record never meet.
+            if label.contains(crate::leftover::RESERVED) {
+                return Err(EngineError::Invalid {
+                    location: format!("{section_key}.{label:?}"),
+                    message: crate::leftover::reserved_label_message(section_key, label),
+                });
+            }
             let address = format!("{section_key}.{label}");
             let desired = parse_desired(definition, &address, value)?;
             parsed.push((label.clone(), address, desired));
@@ -2292,6 +2633,11 @@ pub async fn plan_with<T: Transport, C: Clock>(
             continue;
         }
 
+        // A list made for each value is made for the tables, say, the project names and the ones state's
+        // items are in ("A list made for each value" in `docs/13`).
+        if let Some(scope) = scope_for(definition, section_key, parsed, input.state) {
+            cache.set_scope(scope);
+        }
         // A kind whose properties read from the list is listed once, the first time one of
         // its resources needs it.
         let first = resources.len();
@@ -2355,8 +2701,27 @@ pub async fn plan_with<T: Transport, C: Clock>(
                     );
                 }
                 Some(bound) => {
+                    // An ID with another number of pieces than the kind's would be taken apart into the
+                    // pieces of another item: nothing is read or sent for it.
+                    if let Some(problem) =
+                        rollout_resources::id_pieces_problem(definition, &bound.id)
+                    {
+                        resources.push(skipped_resource(
+                            definition,
+                            address,
+                            Some(&bound.id),
+                            desired,
+                            vec![Skipped {
+                                name: "(id)".to_owned(),
+                                reason: format!(
+                                    "{problem}. Nothing is sent for {address}: bind it to the ID of its entry (rollout state bind {address} <id> --force), or forget it with rollout state unbind {address}."
+                                ),
+                            }],
+                        ));
+                        continue;
+                    }
                     let names: Vec<&str> = desired.iter().map(|(n, _)| n.as_str()).collect();
-                    let (mut item, absent) = if reads_item(definition, Some(&names)) {
+                    let (mut item, mut absent) = if reads_item(definition, Some(&names)) {
                         let listing = list_once(
                             client,
                             definition,
@@ -2374,6 +2739,25 @@ pub async fn plan_with<T: Transport, C: Clock>(
                     } else {
                         (ItemRead::NotNeeded, false)
                     };
+                    // An item whose table could not be listed is neither shown nor shown to be gone:
+                    // the others are planned as usual, and this one says why it was not read.
+                    if let Some(why) = unlisted_reason(definition, &listed, &bound.id) {
+                        absent = false;
+                        if sources_needed(definition, Some(&names)).is_empty() {
+                            resources.push(skipped_resource(
+                                definition,
+                                address,
+                                Some(&bound.id),
+                                desired,
+                                vec![Skipped {
+                                    name: "(list)".to_owned(),
+                                    reason: could_not_tell(address, &why),
+                                }],
+                            ));
+                            continue;
+                        }
+                        item = ItemRead::Missing(why);
+                    }
                     // An item the list does not show, in a list whose response lacked its list of
                     // items, may be in the part that was not there: nothing says it is gone, so the
                     // plan says it could not tell, as it does for an item the project names, and the
@@ -2446,6 +2830,142 @@ pub async fn plan_with<T: Transport, C: Clock>(
             if parsed.iter().any(|(l, _, _)| l == label) {
                 continue;
             }
+            // A removal built from the pieces of an ID deletes only the entry the table lists: an ID
+            // with another number of pieces names another one, and an entry of a table that could not
+            // be listed is not removed on a guess.
+            if let Some(problem) = rollout_resources::id_pieces_problem(definition, &bound.id) {
+                resources.push(skipped_resource(
+                    definition,
+                    address,
+                    Some(&bound.id),
+                    &Vec::new(),
+                    vec![Skipped {
+                        name: "(id)".to_owned(),
+                        reason: format!(
+                            "{problem}. It is not removed: forget it with rollout state unbind {address}, or bind it to the ID of its entry (rollout state bind {address} <id> --force)."
+                        ),
+                    }],
+                ));
+                continue;
+            }
+            if definition
+                .list
+                .as_ref()
+                .is_some_and(|list| list.pieces && list.scope.is_some())
+            {
+                let waiting = match list_once(
+                    client,
+                    definition,
+                    input,
+                    &mut cache,
+                    &mut warnings,
+                    &mut listed,
+                )
+                .await
+                {
+                    Ok(items) => leftover_new_entry(input.state, parsed, address).map(|wait| {
+                        // A record kept because of a failure is judged through the label of the project it was
+                        // made for, as state binds it now, and the entry that label binds is the one the table
+                        // has to list: a later replacement may have made another and removed the first.
+                        let now = if wait.refused {
+                            judged_label(input.state, parsed, &wait)
+                        } else {
+                            None
+                        };
+                        let waits_for = match &now {
+                            Some((_, entry)) => Some(entry.as_str()),
+                            None => wait.new.as_deref(),
+                        };
+                        let shown =
+                            waits_for.is_some_and(|new| items.iter().any(|item| item.id == new));
+                        (wait, shown, now)
+                    }),
+                    Err(_) => None,
+                };
+                if let Some(why) = unlisted_reason(definition, &listed, &bound.id) {
+                    resources.push(skipped_resource(
+                        definition,
+                        address,
+                        Some(&bound.id),
+                        &Vec::new(),
+                        vec![Skipped {
+                            name: "(remove)".to_owned(),
+                            reason: format!(
+                                "{why}, so {address} ({}) is not removed. If the table is gone for good, forget the entry with rollout state unbind {address}.",
+                                bound.id
+                            ),
+                        }],
+                    ));
+                    continue;
+                }
+                // What a half-done replacement left is removed once the table lists the new entry, and not
+                // before, whatever its label is now. A record kept because the create's answer listed a
+                // failure waits too until the entry its label binds holds what the project sets: the table
+                // lists it and the label's plan has no change and no skip (a skipped label has not been
+                // judged). A label that names the old entry again is not judged at all: removing the record
+                // would remove the entry the project names.
+                if let Some((wait, shown, now)) = &waiting {
+                    let label = match now {
+                        Some((label, _)) => Some(label.clone()),
+                        None => label_bound_to(input.state, parsed, wait.new.as_deref()),
+                    };
+                    let judged = now.as_ref().and_then(|(label, entry)| {
+                        resources
+                            .iter()
+                            .find(|planned| planned.address == *label)
+                            .map(|planned| {
+                                let reverted = *entry == bound.id
+                                    || matches!(
+                                        rollout_resources::new_item_id(
+                                            definition,
+                                            &planned.desired
+                                        ),
+                                        Some(Ok(ref made)) if *made == bound.id
+                                    );
+                                let clean = planned.id.as_deref() == Some(entry.as_str())
+                                    && planned.action == Action::None
+                                    && planned.changes.is_empty()
+                                    && planned.skipped.is_empty();
+                                (reverted, clean)
+                            })
+                    });
+                    let (reverted, clean) = judged.unwrap_or((false, false));
+                    if !*shown || (wait.refused && (reverted || !clean)) {
+                        let base_in_project = parsed.iter().any(|(_, held, _)| *held == wait.base);
+                        let new = match now {
+                            Some((_, entry)) => Some(entry.as_str()),
+                            None => wait.new.as_deref(),
+                        };
+                        let reason = match (&label, wait.refused && reverted) {
+                            (Some(label), true) => {
+                                reverted_hold_reason(address, &bound.id, label, &wait.base)
+                            }
+                            _ => leftover_hold_reason(&LeftoverHold {
+                                address,
+                                old: &bound.id,
+                                base: &wait.base,
+                                section: section_key,
+                                new,
+                                shown: *shown,
+                                refused: wait.refused,
+                                label: label.as_deref(),
+                                base_in_project,
+                            }),
+                        };
+                        resources.push(skipped_resource(
+                            definition,
+                            address,
+                            Some(&bound.id),
+                            &Vec::new(),
+                            vec![Skipped {
+                                name: "(remove)".to_owned(),
+                                reason,
+                            }],
+                        ));
+                        continue;
+                    }
+                }
+            }
             resources.push(ResourcePlan {
                 address: address.clone(),
                 kind: definition.kind.clone(),
@@ -2478,6 +2998,59 @@ pub async fn plan_with<T: Transport, C: Clock>(
             for resource in &mut resources[first..] {
                 if matches!(resource.action, Action::Create | Action::Replace) {
                     hold_for_unsettled_label(resource, &waiting);
+                }
+            }
+        }
+
+        // An entry of a table another environment names is that environment's: nothing is done with it here. While another environment's
+        // tables cannot be told, a removal and a replacement are held too.
+        if crate::other_tables::is_tabled(definition) {
+            for resource in &mut resources[first..] {
+                crate::other_tables::hold_for_other_environment(
+                    definition,
+                    section_key,
+                    resource,
+                    input.other_tables,
+                );
+                crate::other_tables::hold_while_others_unknown(
+                    section_key,
+                    resource,
+                    input.unknown_tables,
+                );
+            }
+        }
+
+        // An item whose group (a scoring configuration, say) is not one this experience's list returned is
+        // held: the calls name the group in their paths, and a group this environment does not have is another
+        // environment's. A list that cannot tell (it failed, or its response lacked its list of groups) holds
+        // nothing here: the plan has said so for the items it cannot place.
+        let places = rollout_resources::group_places(definition);
+        if !places.is_empty()
+            && resources[first..]
+                .iter()
+                .any(|resource| resource.action != Action::None)
+        {
+            let _ = list_once(
+                client,
+                definition,
+                input,
+                &mut cache,
+                &mut warnings,
+                &mut listed,
+            )
+            .await;
+            if let Some(known) = &listed
+                && known.items.is_ok()
+                && !matches!(&known.gap, Some(gap) if gap.group.is_none())
+            {
+                for resource in &mut resources[first..] {
+                    crate::groups::hold_for_unlisted_group(
+                        definition,
+                        section_key,
+                        resource,
+                        &places,
+                        &known.groups,
+                    );
                 }
             }
         }
@@ -2741,6 +3314,32 @@ fn resolve_rewrites(
     Ok(out)
 }
 
+/// The values a kind's list is made for, when it is made for each value ("A list made for each value"
+/// in `docs/13`): the project's value of the scope's property for each of its items, then the scope of each
+/// ID state holds under the section. `None` for a list that is made once.
+fn scope_for(
+    definition: &Definition,
+    section_key: &str,
+    parsed: &[(String, String, Desired)],
+    state: &State,
+) -> Option<Vec<String>> {
+    let list = definition.list.as_ref()?;
+    let scope = list.scope.as_ref()?;
+    let prefix = format!("{section_key}.");
+    let values = parsed.iter().filter_map(|(_, _, desired)| {
+        desired
+            .iter()
+            .find(|(name, _)| *name == scope.property)
+            .map(|(_, value)| value)
+    });
+    let ids = state
+        .resources
+        .iter()
+        .filter(|(address, _)| address.starts_with(&prefix))
+        .map(|(_, bound)| bound.id.as_str());
+    Some(scope_values(list, values, ids))
+}
+
 /// A kind's live items as a plan read them, once: the items, or why they could not be listed, and where
 /// the response lacked its list of items when it did.
 struct Listed {
@@ -2750,6 +3349,25 @@ struct Listed {
     gap: Option<Gap>,
     /// The plan has said so, once for the kind.
     warned: bool,
+    /// The values of a list made for each value whose call failed, each with why: an item of such a value is
+    /// neither shown nor shown to be gone ([`unlisted_reason`]).
+    unlisted: Vec<(String, String)>,
+    /// In a list in groups, what each group of the response keeps of itself: the places this experience has.
+    groups: Vec<Vec<(String, Value)>>,
+}
+
+/// Why the table (the value) an item's ID names could not be listed, when it could not, said as a sentence
+/// that begins with the value.
+fn unlisted_reason(definition: &Definition, listed: &Option<Listed>, id: &str) -> Option<String> {
+    let list = definition.list.as_ref()?;
+    let scope = list.scope.as_ref()?;
+    let value = list.scope_of_id(id)?;
+    let listed = listed.as_ref()?;
+    listed
+        .unlisted
+        .iter()
+        .find(|(failed, _)| *failed == value)
+        .map(|(failed, why)| format!("{} `{failed}` could not be listed: {why}", scope.property))
 }
 
 /// What a plan warns when the response of a list lacked its list of items: which field, and where.
@@ -2799,11 +3417,15 @@ async fn list_once<'l, T: Transport, C: Clock>(
                     items: Ok(listing.items),
                     gap: listing.gap,
                     warned: false,
+                    unlisted: listing.unlisted,
+                    groups: listing.groups,
                 },
                 Err(error) => Listed {
                     items: Err(error.to_string()),
                     gap: None,
                     warned: false,
+                    unlisted: Vec::new(),
+                    groups: Vec::new(),
                 },
             },
         );
@@ -2813,6 +3435,8 @@ async fn list_once<'l, T: Transport, C: Clock>(
             items: Err("the list was not read".to_owned()),
             gap: None,
             warned: false,
+            unlisted: Vec::new(),
+            groups: Vec::new(),
         })
         .items
 }

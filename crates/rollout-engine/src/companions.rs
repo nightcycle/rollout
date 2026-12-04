@@ -22,6 +22,9 @@ pub(crate) struct Known<'a> {
     pub unread: &'a [String],
     /// The address of the item, for what a refusal tells the person to set. Empty when unknown.
     pub address: &'a str,
+    /// What Roblox had, when the plan read it, for each property that changes: the `from` of a change. A
+    /// deletion in a map kept as a list is sent with the text it holds here.
+    pub held: &'a [(String, Value)],
 }
 
 /// Why a property cannot be sent. The plan works it out from what it read and shows such a change
@@ -297,6 +300,7 @@ pub fn sent_values(definition: &Definition, plan: &ResourcePlan) -> Vec<(usize, 
         live: &plan.live,
         unread: &unread,
         address: &plan.address,
+        held: &[],
     };
     let mut out = Vec::new();
     for (index, change) in plan.changes.iter().enumerate() {
@@ -345,6 +349,7 @@ pub fn sent_along(definition: &Definition, plan: &ResourcePlan) -> Vec<(usize, V
         live: &plan.live,
         unread: &unread,
         address: &plan.address,
+        held: &[],
     };
     let mut out = Vec::new();
     for (index, change) in plan.changes.iter().enumerate() {

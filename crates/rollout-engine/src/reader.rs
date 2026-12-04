@@ -11,8 +11,8 @@ use rollout_http::{Clock, Transport};
 use rollout_lenient::{Lookup, Presence, Reader, Warning, Warnings};
 use rollout_resources::{
     ContextValues, Definition, FreshValue, IdPart, ListDef, ParamContext, PropertyDef, ReadRef,
-    SourceDef, Sources, context_sources, list_filters_resolve, list_item_matches, member_miss,
-    read_failure, resolve_context, resolve_params, resolve_pointer,
+    SourceDef, Sources, context_sources, join_pieces, list_filters_resolve, list_item_matches,
+    member_miss, read_failure, resolve_context, resolve_params, resolve_pointer,
 };
 use serde_json::{Map, Value, json};
 
@@ -68,6 +68,10 @@ pub struct ContextRead {
     pub values: ContextValues,
     pub sources: Sources,
     pub shared: SharedSources,
+    /// The values a list made for each value is made for ("A list made for each value" in `docs/13`):
+    /// the project's values of the scope's property and the scope of each ID state holds. `None` when
+    /// whoever made this read did not give them, and such a list then cannot be read.
+    pub scope: Option<Vec<String>>,
 }
 
 /// The responses of a kind's shared sources: those under `read` whose `params` do not use `$id`,
@@ -129,6 +133,28 @@ pub struct ContextCache {
     shared: SharedSources,
     /// `retry_failed` has run.
     retried: bool,
+    /// The values a list made for each value is made for, given to every read of this cache.
+    scope: Option<Vec<String>>,
+}
+
+impl ContextRead {
+    /// This read for one item of a list made for each value ("A list made for each value" in
+    /// `docs/13`): of the values it was given, only the one the item's ID carries, since the item is in
+    /// the call of that value and no other. The read that confirms a write to one entry then lists the
+    /// table the entry is in, and not every table the project names. A read with no values, a list that
+    /// is made once, and an ID with no such piece are left as they are.
+    pub fn for_item(&self, definition: &Definition, id: &str) -> ContextRead {
+        let mut narrowed = self.clone();
+        if narrowed.scope.is_some()
+            && let Some(value) = definition
+                .list
+                .as_ref()
+                .and_then(|list| list.scope_of_id(id))
+        {
+            narrowed.scope = Some(vec![value]);
+        }
+        narrowed
+    }
 }
 
 impl ContextCache {
@@ -148,13 +174,31 @@ impl ContextCache {
         if self.read.is_none() {
             let mut read = read_context_full(client, definition, id, context, warnings).await;
             read.shared = self.shared.clone();
+            read.scope = self.scope.clone();
             self.read = Some(read);
         }
         let shared = self.shared.clone();
+        let scope = self.scope.clone();
         self.read.get_or_insert_with(|| ContextRead {
             shared,
+            scope,
             ..ContextRead::default()
         })
+    }
+
+    /// Give every read of this cache the values a list made for each value is made for. A read made
+    /// before keeps the values it was given.
+    pub fn set_scope(&mut self, scope: Vec<String>) {
+        if let Some(read) = &mut self.read {
+            read.scope = Some(scope.clone());
+        }
+        self.scope = Some(scope);
+    }
+
+    /// As [`ContextCache::set_scope`], for a cache being made.
+    pub fn with_scope(mut self, scope: Vec<String>) -> Self {
+        self.set_scope(scope);
+        self
     }
 
     /// A cache that already holds these values, as if they had been read. Their sources are not
@@ -166,9 +210,11 @@ impl ContextCache {
                 values,
                 sources: Sources::new(),
                 shared: shared.clone(),
+                scope: None,
             }),
             shared,
             retried: false,
+            scope: None,
         }
     }
 
@@ -221,6 +267,7 @@ impl ContextCache {
     pub fn without_context(&self) -> ContextRead {
         ContextRead {
             shared: self.shared.clone(),
+            scope: self.scope.clone(),
             ..ContextRead::default()
         }
     }
@@ -344,6 +391,7 @@ pub async fn read_context_full<T: Transport, C: Clock>(
         values,
         sources,
         shared: SharedSources::new(),
+        scope: None,
     }
 }
 
@@ -390,6 +438,11 @@ pub struct Listing {
     /// Set when a page, or a group, had no list of items: the items are those of the parts that were
     /// there, so an item that is not among them is not shown to be gone ([`Gap`]).
     pub gap: Option<Gap>,
+    /// The values of a list made for each value whose call failed, each with why ([`ListRead::unlisted`]).
+    pub unlisted: Vec<(String, String)>,
+    /// In a list in groups, what each group the response had keeps of itself (`list.keep`, as name and value), a group
+    /// with no items included: the places Roblox has for this experience ([`ListRead::groups`]).
+    pub groups: Vec<Vec<(String, Value)>>,
 }
 
 /// As [`list_items_whole`], and also where the response lacked its list of items. A caller that
@@ -402,7 +455,7 @@ pub async fn list_items_noted<T: Transport, C: Clock>(
     ctx: &ContextRead,
     warnings: &mut Warnings,
 ) -> Result<Listing, EngineError> {
-    let read = list_read(client, definition, context, ctx, warnings).await?;
+    let read = list_read_per_scope(client, definition, context, ctx, warnings).await?;
     if !read.items_whole {
         return Err(EngineError::List {
             kind: definition.kind.clone(),
@@ -413,6 +466,8 @@ pub async fn list_items_noted<T: Transport, C: Clock>(
     Ok(Listing {
         items: read.items,
         gap: read.gap,
+        unlisted: read.unlisted,
+        groups: read.groups,
     })
 }
 
@@ -457,6 +512,14 @@ pub struct ListRead {
     /// is false): the items found are the items of the parts that were there, and an item that is not
     /// among them may be in the part that was not.
     pub gap: Option<Gap>,
+    /// In a list made for each value, the values whose call could not be made, each with why: the items
+    /// of those values are not here and are not shown to be gone, so `complete` is false. Only
+    /// [`list_read_per_scope`] gives any; [`list_read`] fails on the first.
+    pub unlisted: Vec<(String, String)>,
+    /// In a list in groups ("A list in groups" in `docs/13`), what each group the response had keeps of itself
+    /// (`list.keep`, as name and value), a group with no items included: the places Roblox has, whether or not
+    /// anything is in them. Empty for a list that is not in groups.
+    pub groups: Vec<Vec<(String, Value)>>,
 }
 
 impl ListRead {
@@ -498,6 +561,11 @@ fn row_identity(list: &ListDef, row: &Row<'_>, context: &str) -> String {
                     .iter()
                     .map(|(name, _)| value.get(name).unwrap_or(&Value::Null)),
             );
+            // In a list made for each value, what an item kept of the call it came from says which
+            // call that was.
+            if let Some(scope) = &list.scope {
+                at_pointers.push(value.get(&scope.property).unwrap_or(&Value::Null));
+            }
             format!("id:{}", json!([id, at_pointers]))
         }
         _ => format!("row:{}", json!([row.key, value])),
@@ -512,10 +580,19 @@ fn row_id(list: &ListDef, row: &Row<'_>, context: &str, warnings: &mut Warnings)
     let mut pieces: Vec<String> = Vec::new();
     for part in list.id.parts() {
         let piece = match part {
+            // With `id: pieces` any text is a piece, and the key of a member too: the empty text, and
+            // text of white space, are pieces like any other.
+            IdPart::Key if list.pieces => match &row.key {
+                Some(key) => Lookup::Known(key.clone()),
+                None => Lookup::Unknown,
+            },
             IdPart::Key => match &row.key {
                 Some(key) if !key.trim().is_empty() => Lookup::Known(key.clone()),
                 _ => Lookup::Unknown,
             },
+            IdPart::Pointer(pointer) if list.pieces => {
+                piece_text(&row.value, pointer, context, warnings)
+            }
             IdPart::Pointer(pointer) => {
                 Reader::new(&row.value, context.to_owned(), warnings).id(pointer)
             }
@@ -526,7 +603,44 @@ fn row_id(list: &ListDef, row: &Row<'_>, context: &str, warnings: &mut Warnings)
             Lookup::Unknown => return Lookup::Unknown,
         }
     }
-    Lookup::Known(pieces.join("/"))
+    Lookup::Known(join_pieces(&pieces, list.pieces))
+}
+
+/// One piece of an ID made of pieces (`id: pieces`, "An ID made of pieces" in `docs/13`), read from a row
+/// at `pointer`: text is the piece, whatever it holds (empty text and white space included), and a whole
+/// number is its digits. A field that is null, or missing from an object that is there, is the empty
+/// text: Roblox leaves out what an entry has none of, an entry with no context among them. A field
+/// whose parent is not there, or is not an object, is `Absent`, so that a response that changed shape is
+/// not read as a row of empty pieces; anything else that is there is `Unknown`, with a warning.
+fn piece_text(
+    row: &Value,
+    pointer: &str,
+    context: &str,
+    warnings: &mut Warnings,
+) -> Lookup<String> {
+    match row.pointer(pointer) {
+        Some(Value::String(text)) => Lookup::Known(text.clone()),
+        Some(Value::Number(number)) if number.is_i64() || number.is_u64() => {
+            Lookup::Known(number.to_string())
+        }
+        Some(Value::Null) => Lookup::Known(String::new()),
+        Some(other) => {
+            warnings.push(Warning {
+                context: context.to_owned(),
+                pointer: pointer.to_owned(),
+                expected: "text for a piece of the ID".to_owned(),
+                found: describe_shape(other).to_owned(),
+            });
+            Lookup::Unknown
+        }
+        None => {
+            let parent = pointer.rsplit_once('/').map_or("", |(parent, _)| parent);
+            match row.pointer(parent) {
+                Some(Value::Object(_)) => Lookup::Known(String::new()),
+                _ => Lookup::Absent,
+            }
+        }
+    }
 }
 
 /// One row of a page: the item, and, in a list over a map's members, the key of the member.
@@ -542,6 +656,8 @@ struct PageRows<'v> {
     /// `rows` says something only when this is `None`. Roblox leaves an empty list out, so a list that
     /// is not there is no rows and proves nothing of any item.
     gap: Option<Gap>,
+    /// What each group of the page keeps of itself (`list.keep`), for every group, an empty one included.
+    groups: Vec<Vec<(String, Value)>>,
 }
 
 /// What a list found at one place that holds items: the array of them, or, in a list over a map's
@@ -613,6 +729,7 @@ fn page_rows<'v>(
                         })
                         .collect(),
                     gap: None,
+                    groups: Vec::new(),
                 },
                 Held::Absent => PageRows {
                     rows: Vec::new(),
@@ -620,6 +737,7 @@ fn page_rows<'v>(
                         pointer: items_pointer.to_owned(),
                         group: None,
                     }),
+                    groups: Vec::new(),
                 },
                 Held::Wrong => {
                     return Err(format!("`{}` in the response is not a {noun}", list.items));
@@ -636,6 +754,7 @@ fn page_rows<'v>(
                     pointer: groups_pointer.to_owned(),
                     group: None,
                 }),
+                groups: Vec::new(),
             });
         }
         Lookup::Unknown => {
@@ -644,6 +763,7 @@ fn page_rows<'v>(
     };
     let mut rows = Vec::new();
     let mut gap: Option<Gap> = None;
+    let mut places: Vec<Vec<(String, Value)>> = Vec::new();
     for (index, group) in groups.iter().enumerate() {
         // A group is an object. One that is null, or anything else, could hold the items of the kind
         // and says nothing: the list fails, with the group's position, and is never partial.
@@ -654,6 +774,18 @@ fn page_rows<'v>(
                 describe_shape(group)
             ));
         }
+        // What the group keeps of itself, whether or not it holds an item: the place exists.
+        places.push(
+            list.keep
+                .iter()
+                .filter(|(_, pointer)| pointer != KEY_ID)
+                .filter_map(|(name, pointer)| {
+                    group
+                        .pointer(pointer)
+                        .map(|kept| (name.clone(), kept.clone()))
+                })
+                .collect(),
+        );
         let here = format!("{context} group {}", index + 1);
         let items = match items_at(list, group, items_pointer, here, warnings) {
             Held::Items(items) => items,
@@ -693,7 +825,11 @@ fn page_rows<'v>(
             });
         }
     }
-    Ok(PageRows { rows, gap })
+    Ok(PageRows {
+        rows,
+        gap,
+        groups: places,
+    })
 }
 
 /// What a value is, in a word, for a message: `null`, `text`, `a number`, `true or false`, `a list`.
@@ -723,6 +859,31 @@ pub async fn list_read<T: Transport, C: Clock>(
     ctx: &ContextRead,
     warnings: &mut Warnings,
 ) -> Result<ListRead, EngineError> {
+    list_read_with(client, definition, context, ctx, warnings, false).await
+}
+
+/// As [`list_read`], except that in a list made for each value a value whose call fails does not fail the
+/// list: it is left out of the items and named in [`ListRead::unlisted`] with why, and the values that
+/// could be read are read. The caller judges each item by its own value ("A list made for each value" in
+/// `docs/13`). A list that is made once fails as it does in [`list_read`].
+pub async fn list_read_per_scope<T: Transport, C: Clock>(
+    client: &Client<T, C>,
+    definition: &Definition,
+    context: &ReadContext<'_>,
+    ctx: &ContextRead,
+    warnings: &mut Warnings,
+) -> Result<ListRead, EngineError> {
+    list_read_with(client, definition, context, ctx, warnings, true).await
+}
+
+async fn list_read_with<T: Transport, C: Clock>(
+    client: &Client<T, C>,
+    definition: &Definition,
+    context: &ReadContext<'_>,
+    ctx: &ContextRead,
+    warnings: &mut Warnings,
+    per_scope: bool,
+) -> Result<ListRead, EngineError> {
     let kind = definition.kind.clone();
     let list_error = |message: String| EngineError::List {
         kind: kind.clone(),
@@ -751,14 +912,120 @@ pub async fn list_read<T: Transport, C: Clock>(
     // A filter that names a context value that cannot be read cannot be applied, so the list fails:
     // no item is taken to pass or to fail it.
     list_filters_resolve(list, &ctx.values).map_err(list_error)?;
-    let options = auth_for(list.anonymous);
-    let read_context = format!("list {kind}");
+    let prepared = Prepared {
+        kind: &kind,
+        list,
+        items_pointer: &items_pointer,
+        groups_pointer: groups_pointer.as_deref(),
+        options: auth_for(list.anonymous),
+        read_context: format!("list {kind}"),
+        values: &ctx.values,
+    };
+    let Some(scope) = &list.scope else {
+        return read_pages(client, &prepared, &base, None, warnings).await;
+    };
+    // A list made for each value: the call is made once for each, and what the calls list is one list.
+    // Whoever reads it must have said which values, or a list of nothing would be taken for a whole one.
+    let Some(values) = &ctx.scope else {
+        return Err(list_error(format!(
+            "this list is made for each `{}` the project names, and this read was not given them",
+            scope.property
+        )));
+    };
+    let mut merged = ListRead {
+        items: Vec::new(),
+        row_ids: Vec::new(),
+        complete: true,
+        items_whole: true,
+        gap: None,
+        unlisted: Vec::new(),
+        groups: Vec::new(),
+    };
+    for value in values {
+        let mut params = base.clone();
+        params.insert(scope.param.clone(), Value::String(value.clone()));
+        let one = match read_pages(
+            client,
+            &prepared,
+            &params,
+            Some((&scope.property, value)),
+            warnings,
+        )
+        .await
+        {
+            Ok(one) => one,
+            Err(EngineError::List { message, .. }) if per_scope => {
+                merged.complete = false;
+                merged.unlisted.push((value.clone(), message));
+                continue;
+            }
+            Err(EngineError::List { kind, message }) => {
+                return Err(EngineError::List {
+                    kind,
+                    message: format!("{} `{value}`: {message}", scope.property),
+                });
+            }
+            Err(other) => return Err(other),
+        };
+        merged.items.extend(one.items);
+        merged.row_ids.extend(one.row_ids);
+        merged.complete &= one.complete;
+        merged.items_whole &= one.items_whole;
+        if merged.gap.is_none() {
+            merged.gap = one.gap;
+        }
+        for kept in one.groups {
+            if !merged.groups.contains(&kept) {
+                merged.groups.push(kept);
+            }
+        }
+    }
+    Ok(merged)
+}
 
+/// What every call of one list read shares: the definition's list, with its pointers and the context
+/// resolved.
+struct Prepared<'a> {
+    kind: &'a str,
+    list: &'a ListDef,
+    items_pointer: &'a str,
+    groups_pointer: Option<&'a str>,
+    options: CallOptions,
+    read_context: String,
+    values: &'a ContextValues,
+}
+
+/// Read the pages of one list call, from its first to its last. `base` is the call's parameters. In a
+/// list made for each value, `scope_member` is the name and the value its items keep as a member.
+async fn read_pages<T: Transport, C: Clock>(
+    client: &Client<T, C>,
+    prepared: &Prepared<'_>,
+    base: &Map<String, Value>,
+    scope_member: Option<(&str, &str)>,
+    warnings: &mut Warnings,
+) -> Result<ListRead, EngineError> {
+    let Prepared {
+        kind,
+        list,
+        items_pointer,
+        groups_pointer,
+        options,
+        read_context,
+        values,
+    } = prepared;
+    let list: &ListDef = list;
+    let list_error = |message: String| EngineError::List {
+        kind: (*kind).to_owned(),
+        message,
+    };
+    let read_context = read_context.clone();
     let mut items = Vec::new();
     let mut row_ids: Vec<String> = Vec::new();
     let mut complete = true;
     let mut items_whole = true;
     let mut gap: Option<Gap> = None;
+    // What each group of a list in groups keeps of itself, for every page.
+    let mut kept_groups: Vec<Vec<(String, Value)>> = Vec::new();
     let mut seen_cursors: BTreeSet<String> = BTreeSet::new();
     // For each cursor, how many pages had been read when it was first followed: the page it asked
     // for is the one at that number. With `page_was_empty`, this says whether the way round to a
@@ -779,7 +1046,7 @@ pub async fn list_read<T: Transport, C: Clock>(
             params.insert(page.param.clone(), Value::String(cursor.clone()));
         }
         let outcome = client
-            .call(&list.op, &params, CallBody::None, &options)
+            .call(&list.op, &params, CallBody::None, options)
             .await
             .map_err(|e| list_error(failure_reason(&e)))?;
         warnings.extend(outcome.warnings);
@@ -787,14 +1054,24 @@ pub async fn list_read<T: Transport, C: Clock>(
             return Err(list_error("the response was not JSON".to_owned()));
         };
 
-        let page = page_rows(
+        let mut page = page_rows(
             list,
-            (groups_pointer.as_deref(), &items_pointer),
+            (*groups_pointer, items_pointer),
             &body,
             &read_context,
             warnings,
         )
         .map_err(list_error)?;
+        kept_groups.extend(std::mem::take(&mut page.groups));
+        // What an item of a list made for each value keeps of the call it came from: the value, as a
+        // member named like the property, so that a piece of the ID and a property can read it.
+        if let Some((name, value)) = scope_member {
+            for row in &mut page.rows {
+                if let Value::Object(members) = row.value.to_mut() {
+                    members.insert(name.to_owned(), Value::String(value.to_owned()));
+                }
+            }
+        }
         // Whether this page listed a row that was not already listed.
         let mut page_brought_something = false;
         page_was_empty.push(page.rows.is_empty());
@@ -810,7 +1087,7 @@ pub async fn list_read<T: Transport, C: Clock>(
                 continue;
             }
             page_brought_something = true;
-            let passes = list_item_matches(list, item, &ctx.values).map_err(list_error)?;
+            let passes = list_item_matches(list, item, values).map_err(list_error)?;
             // A row that is not one of the kind's is read quietly: it matters only for
             // knowing whether the list shows an item to be gone.
             let mut scratch = Warnings::new();
@@ -856,6 +1133,8 @@ pub async fn list_read<T: Transport, C: Clock>(
                 complete,
                 items_whole,
                 gap,
+                unlisted: Vec::new(),
+                groups: kept_groups,
             });
         };
         // A missing or null cursor, or an empty one, is the end. A cursor of any other type is a
@@ -882,6 +1161,8 @@ pub async fn list_read<T: Transport, C: Clock>(
                 complete,
                 items_whole,
                 gap,
+                unlisted: Vec::new(),
+                groups: kept_groups,
             });
         };
         if !seen_cursors.insert(next.clone()) {
@@ -912,6 +1193,8 @@ pub async fn list_read<T: Transport, C: Clock>(
                 complete,
                 items_whole,
                 gap,
+                unlisted: Vec::new(),
+                groups: kept_groups,
             });
         }
         followed_at.insert(next.clone(), page_was_empty.len());

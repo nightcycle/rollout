@@ -325,6 +325,8 @@ async fn run_plan<T: Transport>(
             state,
             universe: "100",
             project_dir: project_dir(),
+            other_tables: &[],
+            unknown_tables: &[],
         },
     )
     .await
@@ -351,6 +353,8 @@ async fn run_apply<T: Transport>(
             sections: &sections(project),
             universe: "100",
             project_dir: project_dir(),
+            other_tables: &[],
+            unknown_tables: &[],
             options: ApplyOptions {
                 allow_purchases: false,
                 allow_spending: false,
@@ -503,7 +507,12 @@ async fn the_plan_lists_the_removals_after_every_other_change_and_children_first
         Method::Get,
         CONFIGURATIONS,
         200,
+        // The experience has both configurations (`cfg-0` is about to be removed): a signal is only taken out
+        // of a configuration the list returned.
         json!({"scoringConfigurations": [{
+            "id": "cfg-0", "name": "Old", "signalWeights": {}, "customSignals": {},
+            "createdTime": "2026-12-01T00:00:00Z", "updatedTime": "2026-12-01T00:00:00Z"
+        }, {
             "id": "cfg-1", "name": "Ranked", "signalWeights": {}, "customSignals": signals,
             "createdTime": "2026-12-01T00:00:00Z", "updatedTime": "2026-12-01T00:00:00Z"
         }]}),

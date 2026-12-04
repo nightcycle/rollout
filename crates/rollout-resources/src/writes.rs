@@ -77,6 +77,10 @@ pub struct TargetDef {
     /// Pointer, in the response (after `wait`, if there is one), to a failure the call reports
     /// inside a success ("A failure inside a success" in `docs/13`).
     pub failed: Option<String>,
+    /// `judged-by-read: true`: a failure listed at `failed` does not say that nothing was made, so the read
+    /// that confirms the call decides what was (an update's properties each confirmed or reported not
+    /// written; a create the list shows is bound). Needs `failed`.
+    pub judged_by_read: bool,
     /// One sentence from Roblox's document on what else this call does. Only a `remove` call has
     /// one. Shown, and changes nothing else.
     pub caution: Option<String>,
@@ -219,13 +223,16 @@ const PLAIN: Expressions = Expressions {
     read: false,
     idempotency: false,
     property: false,
+    id_piece: false,
 };
-/// The calls a definition writes with: `$read` too, and `$property.<name>` in their `params`.
+/// The calls a definition writes with: `$read` too, `$property.<name>` in their `params`, and `$id.<n>`,
+/// which the contract check allows in a call on an existing item alone (not in a create).
 const WRITE: Expressions = Expressions {
     response: false,
     read: true,
     idempotency: false,
     property: true,
+    id_piece: true,
 };
 /// The `fixed` fields of a write call: `$read`, and `$idempotency`, which the contract check
 /// allows in a create's alone, so that it can say where one is not allowed.
@@ -234,6 +241,7 @@ const WRITE_FIXED: Expressions = Expressions {
     read: true,
     idempotency: true,
     property: false,
+    id_piece: true,
 };
 /// The `fixed` fields of an update target: the same, and `$property.<name>`, the value the item has.
 /// A create is given the value the project sets, and `write` already carries that, so neither a
@@ -248,6 +256,7 @@ const THEN: Expressions = Expressions {
     read: true,
     idempotency: false,
     property: false,
+    id_piece: false,
 };
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -491,6 +500,20 @@ fn parse_target(value: &Value, loc: &str, role: TargetRole) -> Parsed<TargetDef>
     let fixed_loc = o.at("fixed");
     let fixed_value = o.raw("fixed");
     let failed = parse_failed(&mut o)?;
+    let judged_loc = o.at("judged-by-read");
+    let judged_by_read = o.boolean("judged-by-read")?.unwrap_or(false);
+    if judged_by_read && failed.is_none() {
+        return invalid(
+            judged_loc,
+            "`judged-by-read` says what to do with a failure the answer lists, so the call needs `failed`",
+        );
+    }
+    if judged_by_read && role == TargetRole::Remove {
+        return invalid(
+            judged_loc,
+            "`judged-by-read` is only allowed on a create or an update target: a removal's answer is its evidence",
+        );
+    }
     let wait_loc = o.at("wait");
     let wait_value = o.raw("wait");
     let then_loc = o.at("then");
@@ -525,6 +548,7 @@ fn parse_target(value: &Value, loc: &str, role: TargetRole) -> Parsed<TargetDef>
         after_all,
         even_if_unsaved,
         failed,
+        judged_by_read,
         caution,
         not_found_is_not_gone,
     })

@@ -14,13 +14,13 @@ use rollout_http::{Clock, Transport};
 use rollout_lenient::{Presence, Reader, Warning, Warnings};
 use rollout_resources::{
     ContextValues, Definition, Difference, FreshValue, Observed, ParamContext, PropertyKind,
-    ReadRef, RemoveDef, Sources, WaitCall, WriteBody, WriteCall, compare, create_carries_nothing,
-    create_property_params, filters_the_project_sets, finish_then, fresh_reads, goes_out_unsaved,
-    item_property_params, listing_uses_context, missing_required, observe_property,
-    observe_scheduled, plan_create, plan_order, plan_remove, plan_update_target,
-    property_unavailable, property_value, reading_uses_context, reads_item, reported_failure,
-    resolve_params, sealed_variable, sent_with, sources_needed, then_reads, unlisted_values,
-    update_targets, writing_uses_context,
+    ReadRef, RemoveDef, Sources, WaitCall, WriteBody, WriteCall, carry_held_text, compare,
+    create_carries_nothing, create_params_unset, create_property_values, filters_the_project_sets,
+    finish_then, fresh_reads, goes_out_unsaved, item_property_params, listing_uses_context,
+    missing_required, observe_property, observe_scheduled, plan_create, plan_order, plan_remove,
+    plan_update_target, property_unavailable, property_value, reading_uses_context, reads_item,
+    reported_failure, resolve_params, scope_values, sealed_variable, sent_with, sources_needed,
+    then_reads, unlisted_values, update_targets, writing_uses_context,
 };
 use rollout_state::{
     FileBinding, SeenLock, SendLimit, State, StateStore, StoreError, acquire_lock_over,
@@ -35,8 +35,8 @@ use crate::plan::{
     Skipped, name_list, plan_for_apply, scheduled_text,
 };
 use crate::reader::{
-    ContextCache, ContextRead, EngineError, ItemRead, LIST_LACKS_ITEM, LiveItem, ReadContext,
-    list_items, list_read, read_fresh, read_sources, unread_reason,
+    ContextCache, ContextRead, EngineError, ItemRead, LIST_LACKS_ITEM, ListRead, LiveItem,
+    ReadContext, list_items, list_read, read_fresh, read_sources, unread_reason,
 };
 use crate::seal::{Sealing, not_set_reason, seal};
 
@@ -132,6 +132,11 @@ pub struct ApplyInput<'a> {
     pub sections: &'a Map<String, Value>,
     pub universe: &'a str,
     pub project_dir: &'a Path,
+    /// The tables other environments of the project name, each with the environment: see
+    /// [`crate::plan::PlanInput::other_tables`].
+    pub other_tables: &'a [(String, String)],
+    /// The addresses of the entries whose table in another environment cannot be told ([`crate::OtherTables::unknown`]): while there are any, a removal and a replacement's deletion in a table another environment might name are held.
+    pub unknown_tables: &'a [String],
     pub options: ApplyOptions<'a>,
 }
 
@@ -400,6 +405,8 @@ pub async fn apply_with<T: Transport, C: Clock, S: StateStore>(
             state,
             universe: input.universe,
             project_dir: input.project_dir,
+            other_tables: input.other_tables,
+            unknown_tables: input.unknown_tables,
         },
         store,
         sealing,
@@ -547,6 +554,7 @@ pub async fn apply_plan_with<T: Transport, C: Clock, S: StateStore>(
             .iter()
             .map(|(kind, values)| (kind.clone(), ContextCache::seeded(values.clone())))
             .collect(),
+        table_reads: BTreeMap::new(),
         deleted: BTreeSet::new(),
         changed: BTreeSet::new(),
         locked_at,
@@ -560,6 +568,7 @@ pub async fn apply_plan_with<T: Transport, C: Clock, S: StateStore>(
         renewed_late: false,
         renewal_unknown: false,
         late_create_id: None,
+        reported_failure: None,
         out_of_time: false,
         unknown_save: None,
         hand: Hand {
@@ -574,6 +583,17 @@ pub async fn apply_plan_with<T: Transport, C: Clock, S: StateStore>(
         pending_dirty: false,
         created: BTreeSet::new(),
     };
+    // A list made for each value is made for the values the plan was: the project's, and those of the
+    // IDs state holds, which the plan's resources carry ("A list made for each value" in `docs/13`).
+    for definition in input.definitions {
+        if let Some(scope) = plan_scope(definition, planned) {
+            applier
+                .caches
+                .entry(definition.kind.clone())
+                .or_default()
+                .set_scope(scope);
+        }
+    }
     let result = applier.run(planned).await;
     let Applier {
         mut warnings,
@@ -937,6 +957,22 @@ struct Work {
     /// They are not changes either, and a call that goes after every other call waits for them,
     /// whether this run or an earlier one made them.
     queued: Vec<(String, Option<String>)>,
+    /// A read of the kind's list has just shown the item, so a removal of it need not read it again (a
+    /// replacement reads both rows before it removes the old one).
+    shown: bool,
+    /// What a call's answer listed as failed, for a call whose kind's read can say what was made ("A failure
+    /// inside a success" in `docs/13`): the read that confirms the writes then decides, property by property.
+    reported: Option<String>,
+}
+
+/// What reading an item's table before a removal says of the item, for a kind whose ID is made of pieces.
+enum Shown {
+    /// The list shows the ID.
+    Yes,
+    /// The list, read in full, does not show it.
+    No,
+    /// The list could not be read, or not in full: nothing says whether the item is there.
+    Unknown(String),
 }
 
 impl Work {
@@ -996,6 +1032,9 @@ struct Applier<'a, 'i, T: Transport, C: Clock, S: StateStore> {
     /// The ID a create's answer carried when the answer came back after the lease had ended: it is
     /// not trusted and not bound, but whoever adopts the item is told it, by the create's message.
     late_create_id: Option<String>,
+    /// What the last call's answer listed as failed, when the call was sent tolerating it
+    /// ([`Applier::send_tolerating`]): the sentence that says so. Taken by the caller right after the call.
+    reported_failure: Option<String>,
     /// A call ran out of the time the lease allowed (`SendError::TooLate`), and the lease itself
     /// had not ended. Nothing more is sent to Roblox, but the lock is still held, so state is
     /// still saved and the lock released.
@@ -1019,6 +1058,11 @@ struct Applier<'a, 'i, T: Transport, C: Clock, S: StateStore> {
     unknown_outcome: BTreeSet<String>,
     /// An entry of the pending creates was removed and no save has stored that yet.
     pending_dirty: bool,
+    /// The tables this run has listed in full for a removal, by kind and table, each as it was read: the next
+    /// removal in the table asks this and not Roblox ("What a removal reads" in `docs/13`). Any write
+    /// empties it (a create, an update, a removal that failed), except a removal that succeeded, which only takes
+    /// its own entry out: that does not change whether another entry is listed.
+    table_reads: BTreeMap<(String, String), ListRead>,
     /// The addresses of the items whose create succeeded in this run.
     created: BTreeSet<String>,
 }
@@ -1873,8 +1917,35 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
 
         work.queued = rp.queued_by_roblox(definition);
 
+        // An ID with another number of pieces than the kind's would be taken apart into the pieces of
+        // another item: nothing is sent for it (the plan holds such an item, and this is the check under it).
+        if matches!(rp.action, Action::Update | Action::Remove | Action::Replace)
+            && let Some(problem) = rp
+                .id
+                .as_deref()
+                .and_then(|id| rollout_resources::id_pieces_problem(definition, id))
+        {
+            fail(
+                &mut result,
+                &mut work,
+                format!("{problem}: nothing was sent for it"),
+            );
+            result.outcome = Outcome::Failed;
+            return Ok(result);
+        }
+
         let ctx = if needs_context(definition, rp) {
             self.context_for(definition, rp).await
+        } else if definition
+            .list
+            .as_ref()
+            .is_some_and(|list| list.scope.is_some())
+        {
+            // A list made for each value is made for the values the plan was, whatever else the calls
+            // of this resource need: the read that confirms a write lists them again.
+            self.caches
+                .get(&definition.kind)
+                .map_or_else(ContextRead::default, ContextCache::without_context)
         } else {
             ContextRead::default()
         };
@@ -1900,11 +1971,17 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
                             .map(|c| (c.name.clone(), c.to.clone()))
                             .collect();
                         let unread = unread_names(&rp.skipped);
+                        let held: Vec<(String, Value)> = rp
+                            .changes
+                            .iter()
+                            .filter_map(|c| c.from.clone().map(|from| (c.name.clone(), from)))
+                            .collect();
                         let known = Known {
                             desired: &rp.desired,
                             live: &rp.live,
                             unread: &unread,
                             address: &rp.address,
+                            held: &held,
                         };
                         self.update_calls(
                             definition,
@@ -1982,6 +2059,7 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
             self.finish_files(definition, &mut result, &mut work);
             self.confirm(definition, &id, ctx, &mut result, &mut work)
                 .await;
+            self.judge_reported(&mut result, &mut work);
         }
 
         // A change that commits money and could not be judged was not written, and is not passed
@@ -2021,6 +2099,37 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
             Outcome::Skipped
         };
         Ok(result)
+    }
+
+    /// What a call's answer listed as failed, once the read that confirms the writes has been made
+    /// ("A failure inside a success" in `docs/13`). The read decides: when every property the call
+    /// carried is shown written, the list is only said in a note; when some are not, the resource fails,
+    /// and says which, while the ones that are shown stay confirmed.
+    fn judge_reported(&self, result: &mut ResourceResult, work: &mut Work) {
+        let Some(said) = work.reported.take() else {
+            return;
+        };
+        if result.unconfirmed.is_empty() {
+            result.notes.push(Note {
+                name: "(answer)".to_owned(),
+                text: format!("{said}, but reading it back shows every value written"),
+            });
+            return;
+        }
+        let names: Vec<&str> = result.unconfirmed.iter().map(|u| u.name.as_str()).collect();
+        let made = if work.created {
+            "the item was made and is bound; "
+        } else {
+            ""
+        };
+        fail_also(
+            result,
+            work,
+            format!(
+                "{said}; {made}reading it back does not show {} written",
+                names.join(", ")
+            ),
+        );
     }
 
     /// The values a call is built from, with each sealed value's `{ env: NAME }` replaced by the
@@ -2140,10 +2249,7 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
         work.values = desired.clone();
         // What the create names in its parameters is the project's to set: a call cannot be made
         // without it.
-        if let Some(missing) = create_property_params(definition)
-            .into_iter()
-            .find(|name| !desired.iter().any(|(n, _)| n == name))
-        {
+        if let Some(missing) = create_params_unset(definition, &desired).into_iter().next() {
             skip(
                 result,
                 work,
@@ -2176,16 +2282,7 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
         };
         // The values the create's parameters take from the project, beside the kind's context.
         let mut call_context: ContextValues = ctx.values.clone();
-        call_context.extend(
-            create_property_params(definition)
-                .iter()
-                .filter_map(|name| {
-                    desired
-                        .iter()
-                        .find(|(n, _)| n == name)
-                        .map(|(n, value)| property_value(definition, n, value))
-                }),
-        );
+        call_context.extend(create_property_values(definition, &desired));
         let context = ParamContext {
             id: named_id,
             experience_id: Some(self.input.universe),
@@ -2255,7 +2352,12 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
             fail(result, work, message);
             return Ok(());
         }
-        let (outcome, files, identity) = match self.send(&call).await {
+        // An answer that lists failures is judged by what the list shows when the entry's ID is the one
+        // its values give and the kind can read each property back ("A failure inside a success" in
+        // `docs/13`): the entry may have been made with only some of what was sent.
+        let tolerate =
+            call.new_id.is_some() && definition.list.is_some() && reads_back(definition, &call);
+        let (outcome, files, identity) = match self.send_tolerating(&call, tolerate).await {
             Sent::Made(outcome, files, identity) => (outcome, files, identity),
             Sent::NotMade(reason) => {
                 skip(result, work, RESOURCE_CREATE, reason);
@@ -2281,18 +2383,7 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
                     (None, Some(made)) => (Some(made.clone()), "The item would have the ID"),
                     (None, None) => (None, ""),
                 };
-                let adopt = known.map_or_else(String::new, |id| {
-                    match replaces {
-                        None => format!(
-                            " {how} {id}; if the item is there, adopt it with rollout state bind {} {id}.",
-                            rp.address
-                        ),
-                        Some(old) => format!(
-                            " {how} {id}; if the item is there, adopt it with rollout state bind {address} {id} --force: {address} is bound to {old}, the item it would replace, and {old} then stays on Roblox, unmanaged. If it is not, rollout state bind {address} {old} keeps the old item and clears the entry.",
-                            address = rp.address
-                        ),
-                    }
-                });
+                let adopt = adoption_hint(&rp.address, replaces, known.as_deref(), how);
                 fail(
                     result,
                     work,
@@ -2301,6 +2392,7 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
                 return Ok(());
             }
         };
+        let reported = self.reported_failure.take();
         let new_id = if definition.id_is_label() {
             named_id.map(str::to_owned)
         } else if let Some(made) = &call.new_id {
@@ -2356,6 +2448,50 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
                 ),
             );
             return Ok(());
+        }
+
+        // The answer listed failures: the entry is bound when the list shows it, whatever was refused, and
+        // only an entry the list does not show is a failed create.
+        if let Some(said) = reported {
+            let read_context = ReadContext {
+                experience_id: self.input.universe,
+                parent_id: parent_id(definition, self.input.universe),
+            };
+            let own = ctx.for_item(definition, &new_id);
+            let shown = match list_read(
+                self.client,
+                definition,
+                &read_context,
+                &own,
+                &mut self.warnings,
+            )
+            .await
+            {
+                Ok(read) => read.items.iter().any(|item| item.id == new_id),
+                Err(_) => false,
+            };
+            if !shown {
+                self.unknown_outcome.insert(rp.address.clone());
+                let replaces = (rp.action == Action::Replace)
+                    .then_some(rp.id.as_deref())
+                    .flatten();
+                let adopt = adoption_hint(
+                    &rp.address,
+                    replaces,
+                    Some(&new_id),
+                    "The item would have the ID",
+                );
+                fail(
+                    result,
+                    work,
+                    format!(
+                        "{said}, and the table's list does not show the entry.{adopt}{}",
+                        rotated_key_hint(definition, &call)
+                    ),
+                );
+                return Ok(());
+            }
+            work.reported = Some(said);
         }
 
         // Bind and save before anything else can fail, so the new resource is never orphaned.
@@ -2432,6 +2568,48 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
         Ok(())
     }
 
+    /// Keep the old entry of a replacement that is left half done, and say so. For an entry in a table
+    /// (`tabled`) the old entry is recorded under an address of its own, which says which entry the
+    /// replacement made, so that the next plan has something to finish: it removes the old entry once the
+    /// table lists the new one, and says which is left until then. `because` is why, and whether it is that
+    /// the create's answer listed a failure (`refused`): the record then waits as well until the new entry
+    /// holds what the project sets, since what it lacks may be what Roblox refused.
+    fn keep_old_entry(
+        &mut self,
+        tabled: bool,
+        (rp, new_id, old_id): (&ResourcePlan, &str, &str),
+        (because, refused): (&str, bool),
+        result: &mut ResourceResult,
+        work: &mut Work,
+    ) {
+        let address = &rp.address;
+        if !tabled {
+            fail(
+                result,
+                work,
+                format!(
+                    "the replacement is not finished: the new item (ID {new_id}) is recorded and {address} is bound to it, and the old item (ID {old_id}) was kept, because {because}."
+                ),
+            );
+            return;
+        }
+        let leftover = crate::leftover::leftover_address(self.state, address, new_id, refused);
+        self.state.bind(&leftover, old_id);
+        work.unsaved = true;
+        let waits = if refused {
+            "once the table lists the new entry and the new entry holds what the project sets (the plan for the label bound to it has no change and no skip), so a run whose update is refused again keeps the old entry"
+        } else {
+            "once the table lists the new entry, whatever the new entry holds"
+        };
+        fail(
+            result,
+            work,
+            format!(
+                "the replacement is not finished: the new entry (ID {new_id}) is recorded and {address} is bound to it, and the old entry (ID {old_id}) was kept and not removed, because {because}. The old entry is recorded as {leftover}: the next plan removes it {waits}, and says which entry is left until then. To keep the old entry instead, forget the record with rollout state unbind {leftover}: the entry then stays on Roblox, unmanaged."
+            ),
+        );
+    }
+
     /// Replace an item: create the new one, which binds its ID in state at once, and only then
     /// remove the old one, by whatever the definition's `remove` says.
     async fn replace(
@@ -2481,10 +2659,48 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
             );
             return Ok(());
         }
+        // For an entry made of pieces, the old one is removed only once the table lists the new one and the
+        // old one as two rows: a create that Roblox took for an upsert, or matched more loosely than rollout
+        // compares keys, would otherwise be written and then deleted. And it is kept whenever the answer to
+        // the create (or to a call that completed the new entry) listed a failure, whatever the list shows:
+        // the new entry may lack what the project sets, and the old one is the only copy of what it had
+        // ("A failure inside a success" in `docs/13`).
+        let tabled = matches!(&definition.remove, RemoveDef::Call(_))
+            && definition
+                .list
+                .as_ref()
+                .is_some_and(|list| list.pieces && list.scope.is_some());
+        if let Some(said) = work.reported.clone() {
+            let because = format!(
+                "the answer to the create listed a failure ({said}), so the new entry may lack part of what the project sets, and the old entry may be the only place that part is kept"
+            );
+            self.keep_old_entry(
+                tabled,
+                (rp, &new_id, &old_id),
+                (&because, true),
+                result,
+                work,
+            );
+            return Ok(());
+        }
+        let mut shown = false;
+        if tabled {
+            if let Err(why) = self
+                .both_rows_shown(definition, &new_id, &old_id, ctx)
+                .await
+            {
+                self.keep_old_entry(tabled, (rp, &new_id, &old_id), (&why, false), result, work);
+                return Ok(());
+            }
+            shown = true;
+        }
         // The removal reports into its own record, so its failure can say which item it was.
         let mut gone = unchanged(rp);
         gone.id = Some(old_id.clone());
-        let mut gone_work = Work::default();
+        let mut gone_work = Work {
+            shown,
+            ..Work::default()
+        };
         match &definition.remove {
             RemoveDef::None => {}
             RemoveDef::Call(_) => {
@@ -2742,7 +2958,11 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
                 fresh: &fresh,
             };
             let to_send = match self.seal_values(definition, values, &context) {
-                Ok(sealed) => sealed,
+                Ok(mut sealed) => {
+                    // A deletion in a map kept as a list is sent with the text the plan read.
+                    carry_held_text(definition, &mut sealed, known.held);
+                    sealed
+                }
                 Err(Unsealable::Skip { property, reason }) => {
                     skip(result, work, &property, reason);
                     work.blocked = true;
@@ -2774,8 +2994,17 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
                 note_unmade(&mut unmade, &call.properties);
                 continue;
             }
-            match self.send(&call).await {
+            // A call whose answer lists failures is judged by the read that confirms it, when the kind
+            // can read back each property the call carries.
+            let tolerate = !work.removal && reads_back(definition, &call);
+            match self.send_tolerating(&call, tolerate).await {
                 Sent::Made(outcome, files, identity) => {
+                    if let Some(said) = self.reported_failure.take() {
+                        work.reported = Some(match work.reported.take() {
+                            Some(earlier) => format!("{earlier}; {said}"),
+                            None => said,
+                        });
+                    }
                     if let Err(message) = self.follow_up(definition, id, ctx, &call, &outcome).await
                     {
                         fail(result, work, message);
@@ -2911,19 +3140,24 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
             parent_id: parent_id(definition, self.input.universe),
         };
         let mut gone = false;
-        let item = if reads_item(definition, Some(names)) {
-            let listed =
-                match list_read(self.client, definition, &context, ctx, &mut self.warnings).await {
-                    Ok(read) => {
-                        gone = read.shows_absent(id);
-                        Ok(read.items)
-                    }
-                    Err(error) => Err(error.to_string()),
-                };
-            ItemRead::from_list(&listed, id)
-        } else {
-            ItemRead::NotNeeded
-        };
+        // Only the table the item is in, for a list made for each value.
+        let own = ctx.for_item(definition, id);
+        let item =
+            if reads_item(definition, Some(names)) {
+                let listed =
+                    match list_read(self.client, definition, &context, &own, &mut self.warnings)
+                        .await
+                    {
+                        Ok(read) => {
+                            gone = read.shows_absent(id);
+                            Ok(read.items)
+                        }
+                        Err(error) => Err(error.to_string()),
+                    };
+                ItemRead::from_list(&listed, id)
+            } else {
+                ItemRead::NotNeeded
+            };
         let fresh = ContextRead {
             values: ctx.values.clone(),
             ..ContextRead::default()
@@ -3040,6 +3274,84 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
         ))
     }
 
+    /// Read the table the entry `id` is in, and say whether its list shows the entry.
+    async fn entry_shown(&mut self, definition: &Definition, id: &str, ctx: &ContextRead) -> Shown {
+        let context = ReadContext {
+            experience_id: self.input.universe,
+            parent_id: parent_id(definition, self.input.universe),
+        };
+        let own = ctx.for_item(definition, id);
+        // The table was listed in full earlier in this run, and nothing was written since but removals of other
+        // entries: the listing is still the one to trust.
+        let key = definition
+            .list
+            .as_ref()
+            .and_then(|list| list.scope_of_id(id))
+            .map(|table| (definition.kind.clone(), table));
+        let read = match key.as_ref().and_then(|key| self.table_reads.remove(key)) {
+            Some(read) => read,
+            None => {
+                match list_read(self.client, definition, &context, &own, &mut self.warnings).await {
+                    Ok(read) => read,
+                    Err(error) => return Shown::Unknown(error.to_string()),
+                }
+            }
+        };
+        let shown = if read.items.iter().any(|item| item.id == id) {
+            Shown::Yes
+        } else if read.shows_absent(id) {
+            Shown::No
+        } else {
+            Shown::Unknown("the list could not be read in full".to_owned())
+        };
+        if read.complete
+            && let Some(key) = key
+        {
+            self.table_reads.insert(key, read);
+        }
+        shown
+    }
+
+    /// Read the tables of the new and the old entry of a replacement, and say why not, when the list does not
+    /// show them as two rows.
+    async fn both_rows_shown(
+        &mut self,
+        definition: &Definition,
+        new_id: &str,
+        old_id: &str,
+        ctx: &ContextRead,
+    ) -> Result<(), String> {
+        let context = ReadContext {
+            experience_id: self.input.universe,
+            parent_id: parent_id(definition, self.input.universe),
+        };
+        let mut tables: Vec<String> = Vec::new();
+        if let Some(list) = &definition.list {
+            for id in [new_id, old_id] {
+                if let Some(table) = list.scope_of_id(id)
+                    && !tables.contains(&table)
+                {
+                    tables.push(table);
+                }
+            }
+        }
+        let mut own = ctx.clone();
+        own.scope = Some(tables);
+        let read = list_read(self.client, definition, &context, &own, &mut self.warnings)
+            .await
+            .map_err(|error| format!("the list could not be read ({error})"))?;
+        if !read.complete {
+            return Err("the list could not be read in full".to_owned());
+        }
+        let shows = |id: &str| read.items.iter().any(|item| item.id == id);
+        match (shows(new_id), shows(old_id)) {
+            (true, true) if new_id != old_id => Ok(()),
+            (false, _) => Err("the list does not show the new entry".to_owned()),
+            (true, false) => Err("the list shows the new entry and not the old one as a row of its own: Roblox may have matched the new key to the old entry's, and the create overwrote it".to_owned()),
+            (true, true) => Err("the new entry has the ID of the old one".to_owned()),
+        }
+    }
+
     /// Remove a resource by calling the operation its definition names for that. `still_bound` says
     /// that the item is the one state binds the resource's address to, as it is for a removal; the
     /// old item of a replacement is not, its address stands for the new one.
@@ -3058,6 +3370,43 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
             RemoveDef::Call(target) => target.not_found_is_not_gone.as_deref(),
             _ => None,
         };
+        // For an entry whose ID is made of pieces, the removal is built from the pieces, so the table is
+        // read first and the deletion is sent only for an ID the list shows. An ID the complete list does
+        // not show is forgotten, as for any kind; a list that cannot say holds the removal.
+        if !work.shown
+            && matches!(&definition.remove, RemoveDef::Call(_))
+            && definition
+                .list
+                .as_ref()
+                .is_some_and(|list| list.pieces && list.scope.is_some())
+        {
+            match self.entry_shown(definition, id, ctx).await {
+                Shown::Yes => {}
+                Shown::No => {
+                    self.deleted
+                        .insert((definition.kind.clone(), id.to_owned()));
+                    self.changed.insert(definition.kind.clone());
+                    self.warnings.push(Warning {
+                        context: result.address.clone(),
+                        pointer: String::new(),
+                        expected: "the resource to be there to remove".to_owned(),
+                        found: format!("it was already gone ({LIST_LACKS_ITEM})"),
+                    });
+                    return;
+                }
+                Shown::Unknown(why) => {
+                    fail(
+                        result,
+                        work,
+                        format!(
+                            "{id} was not removed: the table could not be read first ({why}), and a removal is sent only for an entry the table lists. If the table is gone for good, forget the entry with rollout state unbind {}.",
+                            result.address
+                        ),
+                    );
+                    return;
+                }
+            }
+        }
         // What the call names of the item with `$property.<name>`, as Roblox has it now.
         let named = item_property_params(definition, "remove");
         let (values, gone) = self.item_properties(definition, id, ctx, &named).await;
@@ -3095,8 +3444,17 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
                 return;
             }
         };
+        // A removal that succeeds leaves the other entries of the tables listed as they were.
+        let listed_before = std::mem::take(&mut self.table_reads);
         match self.send(&call).await {
             Sent::Made(..) => {
+                self.table_reads = listed_before;
+                for ((kind, _), read) in &mut self.table_reads {
+                    if *kind == definition.kind {
+                        read.items.retain(|item| item.id != id);
+                        read.row_ids.retain(|row| row != id);
+                    }
+                }
                 work.made += 1;
                 self.deleted
                     .insert((definition.kind.clone(), id.to_owned()));
@@ -3264,7 +3622,17 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
 
     /// Make one write call, unless a rule says it must not be made.
     async fn send(&mut self, call: &WriteCall) -> Sent {
+        self.send_tolerating(call, false).await
+    }
+
+    /// As [`Applier::send`]. With `tolerate`, an answer that lists a failure ([`WriteCall::failed`]) is
+    /// not a failed call: the call is `Made`, and the sentence that says what was listed is left in
+    /// `reported_failure` for the caller, who decides what was made from the read that confirms it.
+    async fn send_tolerating(&mut self, call: &WriteCall, tolerate: bool) -> Sent {
         self.late_create_id = None;
+        self.reported_failure = None;
+        // A write may change what a table lists, so a listing made before it is no longer the one to trust.
+        self.table_reads.clear();
         let options = &self.input.options;
         if matches!(call.body, WriteBody::Raw { .. }) && !options.publish {
             return Sent::NotMade(PUBLISH_REASON.to_owned());
@@ -3362,14 +3730,14 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
                     && let Some(json) = &outcome.json
                     && let Some(reason) = reported_failure(json, pointer)
                 {
-                    return Sent::Failed(
-                        format!(
-                            "{} answered successfully but reported a failure: {reason}",
-                            call.op
-                        ),
-                        None,
-                        Fate::Unknown,
+                    let said = format!(
+                        "{} answered successfully but reported a failure: {reason}",
+                        call.op
                     );
+                    if !tolerate {
+                        return Sent::Failed(said, None, Fate::Unknown);
+                    }
+                    self.reported_failure = Some(said);
                 }
                 let identity = match (&call.identity_pointer, &outcome.json) {
                     (Some(pointer), Some(json)) => {
@@ -3796,9 +4164,11 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
             experience_id: self.input.universe,
             parent_id: parent_id(definition, self.input.universe),
         };
-        // A kind read from its list is listed again, to see what the write left behind.
+        // A kind read from its list is listed again, to see what the write left behind: for a list made
+        // for each value, the table the item is in.
+        let own = ctx.for_item(definition, id);
         let item = if reads_item(definition, Some(&names)) {
-            let read = list_read(self.client, definition, &context, ctx, &mut self.warnings)
+            let read = list_read(self.client, definition, &context, &own, &mut self.warnings)
                 .await
                 .map_err(|e| e.to_string());
             // A removal made by setting values is confirmed when the list, as Roblox returned it,
@@ -3899,6 +4269,11 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
                         }
                         _ => UNCONFIRMED_REASON.to_owned(),
                     };
+                    // A call whose answer listed failures: the read shows this one not written.
+                    let reason = match &work.reported {
+                        Some(said) => format!("not written; {said}"),
+                        None => reason,
+                    };
                     unconfirmed(result, name, reason);
                 }
                 Difference::Unknown => {
@@ -3998,6 +4373,29 @@ fn text_of(value: &Value) -> String {
     }
 }
 
+/// The values a kind's list is made for, when it is made for each value, as the plan made it: the
+/// value each of the kind's resources has for the scope's property, and the scope of each ID they
+/// carry (a resource that is removed carries the ID of the item it removes, and one that is replaced
+/// that of the old item). `None` for a list that is made once.
+fn plan_scope(definition: &Definition, planned: &Plan) -> Option<Vec<String>> {
+    let list = definition.list.as_ref()?;
+    let scope = list.scope.as_ref()?;
+    let mine = || {
+        planned
+            .resources
+            .iter()
+            .filter(|rp| rp.kind == definition.kind)
+    };
+    let values = mine().filter_map(|rp| {
+        rp.desired
+            .iter()
+            .find(|(name, _)| *name == scope.property)
+            .map(|(_, value)| value)
+    });
+    let ids = mine().filter_map(|rp| rp.id.as_deref());
+    Some(scope_values(list, values, ids))
+}
+
 fn parent_id<'u>(definition: &Definition, universe: &'u str) -> Option<&'u str> {
     match definition.parent.as_deref() {
         Some("experience") => Some(universe),
@@ -4010,6 +4408,39 @@ fn unknown_reason(definition: &Definition, name: &str, sources: &Sources) -> Str
         .property(name)
         .map(|p| unread_reason(p, sources))
         .unwrap_or_else(|| "the live value could not be read".to_owned())
+}
+
+/// What a create that failed tells a person who finds the item there: how to adopt it. `known` is the ID the
+/// item would have, `how` says where that ID came from, and `replaces` is the item a replacement would remove.
+fn adoption_hint(address: &str, replaces: Option<&str>, known: Option<&str>, how: &str) -> String {
+    let Some(id) = known else {
+        return String::new();
+    };
+    match replaces {
+        None => format!(
+            " {how} {id}; if the item is there, adopt it with rollout state bind {address} {id}."
+        ),
+        Some(old) => format!(
+            " {how} {id}; if the item is there, adopt it with rollout state bind {address} {id} --force: {address} is bound to {old}, the item it would replace, and {old} then stays on Roblox, unmanaged. If it is not, rollout state bind {address} {old} keeps the old item and clears the entry."
+        ),
+    }
+}
+
+/// Whether an answer that lists failures is judged by the read that confirms the call ("A failure inside a
+/// success" in `docs/13`): the target says `judged-by-read`, the call carries a property, and each one has a
+/// read.
+fn reads_back(definition: &Definition, call: &WriteCall) -> bool {
+    call.judged_by_read
+        && !call.properties.is_empty()
+        && call.properties.iter().all(|name| {
+            definition.property(name).is_some_and(|p| {
+                !p.read.is_empty()
+                    && !matches!(
+                        p.kind,
+                        PropertyKind::File { .. } | PropertyKind::Sealed { .. }
+                    )
+            })
+        })
 }
 
 fn note_written(result: &mut ResourceResult, call: &WriteCall) {

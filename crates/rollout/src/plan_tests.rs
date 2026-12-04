@@ -1727,3 +1727,157 @@ fn what_can_be_judged_or_commits_no_money_is_as_clean_for_detailed_exitcode_as_i
     assert_eq!(pause.code, 2, "{}\n{}", pause.out, pause.err);
     assert!(!pause.out.contains("could not be judged"), "{}", pause.out);
 }
+
+/// A localization entry as the plan prints it: a create, a change to the translations (one changed, one
+/// added, one taken away) and a removal. The plan reads the table the project names once, and the
+/// entry that state holds in a table nothing else names is removed from its ID alone.
+#[test]
+fn a_plan_of_localization_entries_prints_the_translations_and_what_roblox_keeps() {
+    let table = "3f2c0a52-5b0f-4d6a-9c1e-7a5b8e2d4f10";
+    let other = "9a8b7c6d-1111-2222-3333-444455556666";
+    // Each environment has a table of its own, as the guide says: staging's is given as an override, so
+    // production's entries are not held for a table both name.
+    let staging_table = "bbbbbbbb-0000-4000-8000-000000000002";
+    let base = BASE.replace(
+        "    branches: [no-such-branch-abc]\n",
+        &format!(
+            "    branches: [no-such-branch-abc]\n    overrides:\n      localizationEntries:\n        play: {{ table: \"{staging_table}\" }}\n        fresh: {{ table: \"{staging_table}\" }}\n"
+        ),
+    );
+    let project = Project::with_yml(&format!(
+        "{base}localizationEntries:
+  play:
+    table: \"{table}\"
+    key: Play
+    context: Menu
+    source: Play
+    translations:
+      es: Juega
+      de: Spielen
+      fr: null
+  fresh:
+    table: \"{table}\"
+    key: Fresh
+    source: A new text
+    translations:
+      es: Texto nuevo
+"
+    ));
+    project.write_state(
+        "production",
+        &[
+            (
+                "localizationEntries.play",
+                &format!("{table}/Play/Menu/Play"),
+            ),
+            ("localizationEntries.old", &format!("{other}/Old//Old")),
+        ],
+    );
+    let transport = FakeTransport::new();
+    let listing = |entries: Value| json!({"previousPageCursor": null, "nextPageCursor": null, "data": entries});
+    let entry = |key: &str, context: &str, source: &str, translations: Value| {
+        json!({
+            "identifier": {"key": key, "context": context, "source": source, "entryFormat": "Legacy"},
+            "metadata": {"example": "", "gameLocations": [], "entryFormat": "Legacy"},
+            "translations": translations,
+            "createdTime": "2026-12-01T00:00:00Z"
+        })
+    };
+    let translation = |locale: &str, text: &str| json!({"locale": locale, "translationText": text, "translator": {"id": 1, "agentType": "User"}, "updatedTime": "2026-12-01T00:00:00Z", "feedbackCount": 0});
+    // The project's table first, then the table state's entry is in.
+    transport.push_json(
+        200,
+        listing(json!([entry(
+            "Play",
+            "Menu",
+            "Play",
+            json!([
+                translation("es", "Jugar"),
+                translation("fr", "Jouer"),
+                translation("it", "Giocare")
+            ])
+        )])),
+    );
+    transport.push_json(200, listing(json!([entry("Old", "", "Old", json!([]))])));
+    let outcome = project.plan(&["--env", "production"], transport);
+    assert_eq!(outcome.code, 0, "{}{}", outcome.out, outcome.err);
+    let requests = outcome.requests();
+    assert_eq!(requests.len(), 2, "{requests:?}");
+    assert!(requests[0].url.contains(table) && requests[1].url.contains(other));
+    // Only the reads: the plan sends nothing.
+    assert!(
+        requests
+            .iter()
+            .all(|r| r.method == rollout_http::Method::Get)
+    );
+    for line in [
+        "~ localizationEntries.play\n",
+        "    translations: {\"es\":\"Jugar\",\"fr\":\"Jouer\"} → {\"es\":\"Juega\",\"de\":\"Spielen\",\"fr\":null}  (sets these entries on Roblox and takes away the ones set to null; it keeps every other entry)\n",
+        "    note: translations: 1 on Roblox not in the project; Roblox keeps them\n",
+        "+ localizationEntries.fresh (create)\n",
+        "    table: 3f2c0a52-5b0f-4d6a-9c1e-7a5b8e2d4f10\n",
+        "    source: \"A new text\"\n",
+        "- localizationEntries.old (remove)\n",
+        "    caution: Roblox's document does not say whether a deleted entry can be recovered, or whether its translations go with it.\n",
+        "Plan: 1 to create, 1 to update, 1 to remove.\n",
+    ] {
+        assert!(outcome.out.contains(line), "{line}: {}", outcome.out);
+    }
+    // The context the project leaves out is not a change and not shown, and every property that is in
+    // doubt says so under its line.
+    assert!(!outcome.out.contains("context:"), "{}", outcome.out);
+    assert!(
+        outcome
+            .out
+            .contains("in doubt: Roblox's document says that creating a table")
+    );
+}
+
+// ---------------------------------------------------------- one environment's table
+
+const SHARED_TABLE: &str = "aaaaaaaa-0000-4000-8000-000000000001";
+
+fn entry_page() -> Value {
+    json!({"previousPageCursor": null, "nextPageCursor": null, "data": [{
+        "identifier": {"key": "Play", "context": "", "source": "Play", "entryFormat": "Legacy"},
+        "metadata": {"example": "", "gameLocations": [], "entryFormat": "Legacy"},
+        "translations": [{"locale": "es", "translationText": "Jugar", "translator": {"id": 1, "agentType": "User"}, "updatedTime": "2026-12-01T00:00:00Z", "feedbackCount": 0}],
+        "createdTime": "2026-12-01T00:00:00Z"
+    }]})
+}
+
+/// A table that the shared section names is every environment's: a plan holds the entries in it in each of them,
+/// the first environment in the file included, and says each needs a table of its own.
+#[test]
+fn an_environment_does_not_plan_changes_in_a_table_another_environment_names() {
+    let project = Project::with_yml(&project_text(&format!(
+        "localizationEntries:\n  play:\n    table: {SHARED_TABLE}\n    key: Play\n    source: Play\n    translations: {{ es: Jugar ya }}\n"
+    )));
+    let id = format!("{SHARED_TABLE}/Play//Play");
+    project.write_state("production", &[("localizationEntries.play", &id)]);
+    project.write_state("staging", &[("localizationEntries.play", &id)]);
+
+    for (environment, other) in [("staging", "production"), ("production", "staging")] {
+        let transport = FakeTransport::new();
+        transport.push_json(200, entry_page());
+        let held = project.plan(&["--env", environment, "--detailed-exitcode"], transport);
+        assert_eq!(held.code, 0, "{environment}: {}{}", held.out, held.err);
+        assert!(
+            held.out
+                .contains("a table that is named by the environments production and staging"),
+            "{environment} ({other}): {}",
+            held.out
+        );
+        assert!(
+            held.out
+                .contains("Each environment needs a table of its own"),
+            "{environment}: {}",
+            held.out
+        );
+        assert!(
+            !held.out.contains("Jugar ya"),
+            "{environment}: {}",
+            held.out
+        );
+    }
+}

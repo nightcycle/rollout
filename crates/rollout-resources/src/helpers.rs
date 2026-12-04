@@ -6,7 +6,9 @@ use std::collections::BTreeSet;
 use rollout_lenient::{Lookup, Presence, Reader, Warning, Warnings};
 use serde_json::{Map, Value};
 
-use crate::definition::{Definition, ParamValue, PropertyDef, PropertyKind, ReadRef, context_name};
+use crate::definition::{
+    Definition, ListDef, ParamValue, PropertyDef, PropertyKind, ReadRef, context_name,
+};
 use crate::desired::value_eq;
 use crate::member::split_id_segment;
 use crate::observe::Sources;
@@ -47,6 +49,17 @@ pub fn resolve_params(
         let resolved = match param {
             ParamValue::Literal(v) => v.clone(),
             ParamValue::Id => text(context.id, "$id", name)?,
+            ParamValue::IdPiece(index) => {
+                let id = context.id.ok_or_else(|| {
+                    format!(
+                        "`$id.{index}` needs the item's ID, and the item has none yet (parameter `{name}`)"
+                    )
+                })?;
+                Value::String(
+                    crate::id_pieces::id_piece(id, *index)
+                        .map_err(|e| format!("{e} (parameter `{name}`)"))?,
+                )
+            }
             ParamValue::ExperienceId => text(context.experience_id, "$experience.id", name)?,
             ParamValue::ParentId => text(context.parent_id, "$parent.id", name)?,
             ParamValue::Value => context
@@ -201,16 +214,7 @@ pub fn new_item_id(
         .create
         .as_ref()
         .filter(|create| !create.id_from.is_empty())?;
-    let held: ContextValues = create
-        .id_from
-        .iter()
-        .filter_map(|name| {
-            desired
-                .iter()
-                .find(|(n, _)| n == name)
-                .map(|(n, value)| property_value(definition, n, value))
-        })
-        .collect();
+    let held = create_property_values(definition, desired);
     let mut pieces = Vec::with_capacity(create.id_from.len());
     for name in &create.id_from {
         match property_text(&held, name) {
@@ -218,7 +222,100 @@ pub fn new_item_id(
             Err(reason) => return Some(Err(reason)),
         }
     }
-    Some(Ok(pieces.join("/")))
+    Some(Ok(crate::id_pieces::join_pieces(
+        &pieces,
+        definition.id_is_pieces(),
+    )))
+}
+
+/// What a create takes of the project for each property it names, in its parameters or in the pieces of
+/// the ID it makes (`$context` entries `property.<name>`, see [`property_value`]): the project's value;
+/// and, for a piece of the ID of a kind with `id: pieces` that the project leaves out, the property's
+/// default (an entry with no context has an empty one). A property the project does not set and that
+/// nothing stands in for has no entry.
+pub fn create_property_values(
+    definition: &Definition,
+    desired: &[(String, Value)],
+) -> ContextValues {
+    create_property_params(definition)
+        .iter()
+        .filter_map(|name| {
+            desired
+                .iter()
+                .find(|(n, _)| n == name)
+                .map(|(n, value)| property_value(definition, n, value))
+                .or_else(|| piece_stand_in(definition, name))
+        })
+        .collect()
+}
+
+/// The properties a create names that the project does not set and nothing stands in for: the call
+/// cannot be made without them ([`create_property_values`]).
+pub fn create_params_unset(definition: &Definition, desired: &[(String, Value)]) -> Vec<String> {
+    create_property_params(definition)
+        .into_iter()
+        .filter(|name| {
+            !desired.iter().any(|(n, _)| n == name) && piece_stand_in(definition, name).is_none()
+        })
+        .collect()
+}
+
+/// The value that stands in for a piece of the ID that the project does not set: the property's default,
+/// for a kind with `id: pieces` (an entry with no context has an empty one). A property the create takes in
+/// a parameter is the project's to set, and nothing stands in for it.
+fn piece_stand_in(definition: &Definition, name: &str) -> Option<(String, Result<String, String>)> {
+    if !definition.id_is_pieces() {
+        return None;
+    }
+    let create = definition.create.as_ref()?;
+    if !create.id_from.iter().any(|n| n == name) || create_names_in_params(definition, name) {
+        return None;
+    }
+    let default = definition.property(name)?.default.as_ref()?;
+    Some(property_value(definition, name, default))
+}
+
+/// The values a list made for each value is made for ("A list made for each value" in `docs/13`): the
+/// value the project gives the scope's property for each item that sets it (`values`), then the scope
+/// each ID state holds carries (`ids`, each taken apart as the kind's `id: pieces` says), each value
+/// once, in that order. A value that is not text, and an empty one, is left out: no call is made for it.
+/// Empty for a list that has no scope.
+pub fn scope_values<'a>(
+    list: &ListDef,
+    values: impl IntoIterator<Item = &'a Value>,
+    ids: impl IntoIterator<Item = &'a str>,
+) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    if list.scope.is_none() {
+        return out;
+    }
+    // A `uuid` scope is kept in one form (lower case) wherever its values come from, the project's included:
+    // a table the project writes in capitals is the table state holds in small letters.
+    let uuid = list.scope.as_ref().is_some_and(|scope| scope.uuid);
+    let one_form = |value: String| {
+        if uuid {
+            crate::desired::canonical_uuid(&value).unwrap_or(value)
+        } else {
+            value
+        }
+    };
+    let from_project = values
+        .into_iter()
+        .filter_map(|value| match value {
+            Value::String(text) => Some(text.clone()),
+            _ => None,
+        })
+        .map(one_form);
+    let from_state = ids
+        .into_iter()
+        .filter_map(|id| list.scope_of_id(id))
+        .map(one_form);
+    for value in from_project.chain(from_state) {
+        if !value.is_empty() && !out.contains(&value) {
+            out.push(value);
+        }
+    }
+    out
 }
 
 /// Whether the create takes the property's value in a parameter, as opposed to only making the new
@@ -697,4 +794,71 @@ fn read_value(sources: &Sources, reference: &ReadRef) -> Option<Value> {
         Lookup::Known(v) => Some(v.clone()),
         _ => None,
     }
+}
+
+/// A property of a kind whose items sit in groups that names the group an item is in, and that the calls address
+/// the item by ("A list in groups" in `docs/13`): a scoring configuration's ID, say, which a custom signal's calls
+/// name in their paths.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GroupPlace {
+    /// The property that holds the group's value.
+    pub property: String,
+    /// The position of the group's value among the pieces of an item's ID.
+    pub index: usize,
+    /// The name the group's value is kept under (`list.keep`), which each group the list returned has.
+    pub member: String,
+    /// How many pieces an item's ID has, and whether they are escaped (`id: pieces`) or only joined by `/`.
+    pieces: usize,
+    escaped: bool,
+}
+
+impl GroupPlace {
+    /// The group's value in an item's ID. `None` when the ID does not split into the kind's number of pieces:
+    /// with pieces that are only joined, a piece that holds `/` cannot be told from two.
+    pub fn value_in(&self, id: &str) -> Option<String> {
+        let found: Vec<String> = if self.escaped {
+            crate::id_pieces::split_pieces(id)
+        } else {
+            id.split('/').map(str::to_owned).collect()
+        };
+        (found.len() == self.pieces)
+            .then(|| found.into_iter().nth(self.index))
+            .flatten()
+    }
+}
+
+/// The properties of the kind that say which group of its list an item is in, as [`GroupPlace`]s: a piece of the
+/// ID the create makes that is a member the list keeps from its group (not the key of a member), where the
+/// create names the property in its parameters. Empty for a kind whose list is not in groups or whose create does
+/// not name the group.
+pub fn group_places(definition: &Definition) -> Vec<GroupPlace> {
+    let (Some(list), Some(create)) = (&definition.list, &definition.create) else {
+        return Vec::new();
+    };
+    if list.groups.is_none() {
+        return Vec::new();
+    }
+    let parts = list.id.parts();
+    parts
+        .iter()
+        .zip(&create.id_from)
+        .enumerate()
+        .filter_map(|(index, (part, property))| {
+            let crate::definition::IdPart::Pointer(pointer) = part else {
+                return None;
+            };
+            let member = pointer.trim_start_matches('/');
+            let kept = list
+                .keep
+                .iter()
+                .any(|(kept, from)| kept == member && from != crate::definition::KEY_ID);
+            (kept && create_names_in_params(definition, property)).then(|| GroupPlace {
+                property: property.clone(),
+                index,
+                member: member.to_owned(),
+                pieces: parts.len(),
+                escaped: list.pieces,
+            })
+        })
+        .collect()
 }

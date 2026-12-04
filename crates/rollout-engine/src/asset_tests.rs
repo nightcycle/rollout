@@ -251,6 +251,8 @@ async fn run_apply(env: &Env, definition: Definition, project: Value, state: Sta
         sections: &sections,
         universe: "100",
         project_dir: &env.dir,
+        other_tables: &[],
+        unknown_tables: &[],
         options: ApplyOptions {
             allow_purchases: false,
             allow_spending: false,
@@ -292,6 +294,8 @@ async fn run_plan(env: &Env, definition: Definition, project: Value, state: &Sta
             state,
             universe: "100",
             project_dir: &env.dir,
+            other_tables: &[],
+            unknown_tables: &[],
         },
     )
     .await
@@ -734,6 +738,8 @@ fn import_input<'a>(
         definitions,
         universe: "100",
         project_dir: &env.dir,
+        other_tables: &[],
+        unknown_tables: &[],
         state,
         options: ImportOptions {
             download_files,
@@ -1150,6 +1156,8 @@ async fn a_file_that_changed_since_its_upload_and_is_not_in_the_call_keeps_its_o
         sections: &sections,
         universe: "100",
         project_dir: &env.dir,
+        other_tables: &[],
+        unknown_tables: &[],
         options: ApplyOptions {
             allow_purchases: false,
             allow_spending: false,

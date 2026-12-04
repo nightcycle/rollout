@@ -244,6 +244,8 @@ async fn run_apply(env: &Env, definition: Definition, project: Value, state: Sta
         sections: &sections,
         universe: "100",
         project_dir: &env.dir,
+        other_tables: &[],
+        unknown_tables: &[],
         options: ApplyOptions {
             allow_purchases: false,
             allow_spending: false,

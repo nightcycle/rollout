@@ -127,6 +127,12 @@ fn unresolved_built_in_doubts_carry_their_sentences_after_the_live_writes() {
     // the weight), and tried neither assigning over a configuration the place has nor a change of type.
     let assign = "Roblox's document gives the assign call a summary and no list of errors, marks the configuration's ID nullable without saying what null does, and does not say whether it replaces a configuration the place already has; rollout takes a configuration away with the unassign call, and never sends null.";
     let signal_type = "Roblox's document gives these calls a summary and no description, lists no error for them, lists Invalid among the types, and does not say what an update does to a field it leaves out, whether a type can be changed, or whether the configuration of another type than the signal's may be sent; seen live on 2026-12-02 only for a player-numerical signal, whose update took the whole signal, so a change of type and the fields of the other types have not been written, and neither has an update that leaves out a weight the scoring configuration set (rollout never sends the weight).";
+    // The four of a localization entry are from the document alone: nothing about it has been run
+    // against Roblox.
+    let table = "Roblox's document says that creating a table does not give any experience access to it and that more setup is needed, lists errors 3 (the table ID is invalid), 4 (the table does not exist) and 14 (the game ID is invalid) for the calls that name one, and a refusal for a caller without permission, and has no call that reads which tables an experience uses, so whether this experience may use this table is known only when a call is made. Seen live on 2026-12-03: the sandbox's automatic table, found with the autolocalization call, took every call; a table made by another means was not tried, and Roblox's call that makes a table answered 503 Feature is disabled.";
+    let entry_key = "Roblox's document does not say whether an entry may have an empty key, context or source, whether an entry whose context is empty is the one that has none, which rollout sends as \"\" in a create, an update and a removal alike (an entry with a context and a source ran live on 2026-12-03; one with either empty has not), or whether the list shows entries of every format: every call says the format Legacy, which the list takes as its default. Seen live on 2026-12-03: the list gave the format as `null` in an entry's identifier, and the calls that named the entry with Legacy found it all the same; whether an entry in another format is listed, or is named by a call that says Legacy, is not known. It does not say whether Roblox compares the parts of an identifier without case, so a create whose ID differs from a listed entry's only in case (`play` beside `Play`) is held until a live run shows how Roblox compares keys.";
+    let example = "Roblox's document does not say what an empty example does, or whether it clears one. A new example and a changed one ran live on 2026-12-03.";
+    let translations = "Roblox's document does not say what an update does to a translation it leaves out, what the deletion flag does to a translation the entry does not have (rollout sends none: a locale the entry lacks is no change), or whether a translation's text may be empty. Seen live on 2026-12-03: a translation was made, changed and taken away through rollout and read back; a deletion sent with no text was refused (HTTP 500, An unknown error occurred) and the same deletion with the translation's text took it away, so rollout sends the text Roblox has beside the flag; an update that took a translation away and set the entry's example in one call did not write the example, so the translations to take away go in a call of their own, after the call that carries the other changes; and a create with a translation whose locale was not one of the experience's languages was answered 200 with the entry listed in failedEntriesAndTranslations (errorCode 0, LocalizationTargetNotSupported) while the entry was made with no translations, so a translation's locale must be one of the experience's languages (languages.<locale> in the project). The answer lists the entries and translations that failed, each with an error code and a message; rollout reads the entry back to see what was made, binds an entry the list shows, confirms each property the read shows written, and reports each it does not show as not written, with that error.";
     let expected = [
         ("asset", "file", file),
         ("scoringConfiguration", "customSignalWeights", custom),
@@ -155,6 +161,10 @@ fn unresolved_built_in_doubts_carry_their_sentences_after_the_live_writes() {
         ("localizedThumbnail", "altText", alt),
         ("place", "scoringConfiguration", assign),
         ("customSignal", "type", signal_type),
+        ("localizationEntry", "table", table),
+        ("localizationEntry", "key", entry_key),
+        ("localizationEntry", "example", example),
+        ("localizationEntry", "translations", translations),
     ];
     for (kind, property, sentence) in expected {
         let definition = builtin_definition(kind).unwrap().unwrap();
@@ -198,11 +208,13 @@ fn unresolved_built_in_doubts_carry_their_sentences_after_the_live_writes() {
     // configuration (assigning over one it has was not tried) and a custom signal's type (a change of
     // type was not tried). A custom signal's configuration and weight have none: the first was settled,
     // and the second has no write. A secret's domain has a caution instead: it is sent with the value.
+    // And four that the document alone puts in doubt for a localization entry: its table, its key (which
+    // stands for the three parts of its identifier), its example and its translations.
     let count: usize = builtin()
         .unwrap()
         .iter()
         .flat_map(|d| &d.properties)
         .filter(|(_, p)| p.doubt.is_some())
         .count();
-    assert_eq!(count, 19);
+    assert_eq!(count, 23);
 }

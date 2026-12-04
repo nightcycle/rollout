@@ -319,3 +319,36 @@ async fn the_same_rows_returned_again_are_listed_once() {
     .unwrap();
     assert_eq!(read.items.len(), 1);
 }
+
+/// A list in groups says which groups the response had, each with what it keeps of itself, whether or not an
+/// item is in it: the places an environment has (round 26: an additional import never takes a label for an item of
+/// another place when the label's own place is one of them).
+#[tokio::test]
+async fn a_list_in_groups_says_every_group_it_had_an_empty_one_included() {
+    let (read, _) = read_whole(
+        &grouped(""),
+        ALL,
+        all(vec![
+            configuration("cfg-empty", json!({})),
+            configuration("cfg-full", json!({"skill": {"weight": 1.0}})),
+        ]),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        read.groups,
+        [
+            vec![("scoringConfiguration".to_owned(), json!("cfg-empty"))],
+            vec![("scoringConfiguration".to_owned(), json!("cfg-full"))]
+        ]
+    );
+    assert_eq!(read.items.len(), 1);
+}
+
+#[tokio::test]
+async fn a_list_that_is_not_in_groups_has_no_groups() {
+    let (read, _) = read_whole(&signals(""), ONE, one(json!({"skill": {"weight": 1.0}})))
+        .await
+        .unwrap();
+    assert!(read.groups.is_empty());
+}

@@ -5,8 +5,11 @@
 pub mod apply;
 pub mod companions;
 pub mod doctor;
+mod groups;
 mod idempotency;
 pub mod import;
+mod leftover;
+mod other_tables;
 pub mod plan;
 pub mod project;
 pub mod reader;
@@ -58,6 +61,8 @@ mod list_group_tests;
 #[cfg(test)]
 mod list_members_tests;
 #[cfg(test)]
+mod localization_entry_tests;
+#[cfg(test)]
 mod localized_thumbnail_tests;
 #[cfg(test)]
 mod matchmaking_tests;
@@ -84,7 +89,15 @@ mod resume_tests;
 #[cfg(test)]
 mod review_tests;
 #[cfg(test)]
+mod round26_tests;
+#[cfg(test)]
+mod round27_tests;
+#[cfg(test)]
+mod round28_tests;
+#[cfg(test)]
 mod scheduled_tests;
+#[cfg(test)]
+mod second_environment_tests;
 #[cfg(test)]
 mod secret_tests;
 #[cfg(test)]
@@ -124,7 +137,10 @@ pub use doctor::{
 pub use import::{
     Binding, ImportInput, ImportNote, ImportOptions, ImportResult, ImportedFile, LeftAlone, Merged,
     SkippedImport, apply_to_state, import, import_in_project, import_staged, merge_into_sections,
-    merge_into_sections_for, merge_into_written_for,
+    merge_into_sections_for, merge_into_written_for, unnamed_scope_reason,
+};
+pub use other_tables::{
+    OtherTables, tables_of_other_environments, tables_of_other_environments_from,
 };
 pub use plan::{
     Action, LiveFile, LockSeen, MoneyChange, Note, OrderPlan, Plan, PlanInput, PlannedUpload,
@@ -140,7 +156,8 @@ pub use project::{
 pub use reader::{
     ContextCache, ContextRead, EngineError, Gap, ItemRead, ListRead, Listing, LiveItem,
     ReadContext, SharedSources, list_items, list_items_noted, list_items_whole, list_read,
-    read_context, read_context_full, read_fresh, read_sources, read_sources_status,
+    list_read_per_scope, read_context, read_context_full, read_fresh, read_sources,
+    read_sources_status,
 };
 pub use seal::{SealError, Sealing, Secret, seal};
 pub use staging::{

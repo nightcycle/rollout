@@ -10,7 +10,7 @@ use rollout_lenient::Warnings;
 use serde_json::{Value, json};
 
 use crate::{
-    Definition, Observed, PropertyDef, PropertyKind, ReadRef, Sources, builtin, observe,
+    Definition, IdPart, Observed, PropertyDef, PropertyKind, ReadRef, Sources, builtin, observe,
     resolve_context, suggest_label, to_label,
 };
 
@@ -125,6 +125,7 @@ fn sample(kind: &PropertyKind) -> Value {
     match kind {
         PropertyKind::String => json!("Sweep Name"),
         PropertyKind::Time => json!("2026-12-20T18:00:00Z"),
+        PropertyKind::Uuid => json!("3f2c0a52-5b0f-4d6a-9c1e-7a5b8e2d4f10"),
         PropertyKind::Integer => json!(7),
         PropertyKind::Number => json!(2.5),
         PropertyKind::Boolean => json!(true),
@@ -254,16 +255,21 @@ fn fixture(definition: &Definition) -> Fixture {
         }
     }
     if let Some(list) = &definition.list {
-        // The ID of a member of a map is its key, which is no field of the item to seed.
+        // The ID of a member of a map is its key, which is no field of the item to seed. An ID of several
+        // pieces has a field for each piece that is a pointer.
         if !list.over_members() {
-            seed(
-                &mut sources,
-                &ReadRef {
-                    source: "item".into(),
-                    pointer: list.id.to_string(),
-                },
-                json!("4242"),
-            );
+            for part in list.id.parts() {
+                if let IdPart::Pointer(pointer) = part {
+                    seed(
+                        &mut sources,
+                        &ReadRef {
+                            source: "item".into(),
+                            pointer: pointer.clone(),
+                        },
+                        json!("4242"),
+                    );
+                }
+            }
         }
         for (path, value) in &list.filters {
             seed(
@@ -394,7 +400,10 @@ fn replacements(kind: &PropertyKind, original: &Value) -> Vec<(&'static str, Val
         ("empty-object", json!({})),
     ];
     match kind {
-        PropertyKind::String | PropertyKind::Time | PropertyKind::Enum { .. } => {
+        PropertyKind::String
+        | PropertyKind::Time
+        | PropertyKind::Uuid
+        | PropertyKind::Enum { .. } => {
             table.extend([
                 ("long-string", json!("x".repeat(LONG_TEXT))),
                 (
@@ -660,6 +669,8 @@ fn coerce(kind: &PropertyKind, value: &Value) -> Option<Value> {
         PropertyKind::Time => scalar_text(value)
             .filter(|text| crate::instant::parse_instant(text).is_some())
             .map(Value::String),
+        PropertyKind::Uuid => scalar_text(value)
+            .map(|text| Value::String(crate::canonical_uuid(&text).unwrap_or(text))),
         PropertyKind::Integer => whole(value)
             .and_then(|n| i64::try_from(n).ok())
             .map(Value::from),
@@ -998,7 +1009,7 @@ fn check_case(
 // silently must fail this floor. Every target has 10 leaf + 3 parent cases.
 fn implied_cases(kind: &PropertyKind, path: &[Step]) -> usize {
     let typed = match kind {
-        PropertyKind::String | PropertyKind::Time => 3,
+        PropertyKind::String | PropertyKind::Time | PropertyKind::Uuid => 3,
         PropertyKind::Enum { values } => {
             4 + usize::from(values.iter().any(|v| v.number.is_some())) * 2
         }
@@ -1091,11 +1102,14 @@ fn every_builtin_survives_forgiveness_sweep_with_definition_derived_counts() {
     // The sweep puts a sample list in every `json` property, which an `each` pointer cannot read
     // entry by entry, and which holds a map and a number that a list of text cannot read; what
     // `each` does is tested in `each_tests` and what `text-elements` does in `text_elements_tests`,
-    // and the sweep treats the read as the whole value it would be without either.
+    // and the sweep treats the read as the whole value it would be without either. A map kept as a
+    // list reads a list of objects with a key and a text, which the sample is not: what `as-list`
+    // does is tested in `as_list_tests`, and the sweep reads the list whole, as for the others.
     for definition in &mut definitions {
         for (_, property) in &mut definition.properties {
             property.each = None;
             property.text_elements = false;
+            property.as_list = None;
         }
     }
     let mut total = 0;

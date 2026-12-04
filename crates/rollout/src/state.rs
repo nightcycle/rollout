@@ -10,6 +10,7 @@ use clap::{Args, Subcommand};
 use rollout_engine::project::StateBackend;
 use rollout_engine::{Environment, Project, select_environment};
 use rollout_http::{Clock, Transport};
+use rollout_resources::Definition;
 use rollout_state::{
     BindError, MoveError, RollbackError, RollbackOptions, State, StateStore, StoreError,
 };
@@ -281,6 +282,11 @@ async fn run_command<T: Transport, C: Clock>(
         StateCommand::Mv(_) | StateCommand::Bind(_) => named_sections(&target.project),
         _ => Vec::new(),
     };
+    // The kinds whose ID is made of pieces: `bind` takes only an ID with the number of pieces the kind's has.
+    let pieced = match &args.command {
+        StateCommand::Bind(_) => piece_definitions(&target.project),
+        _ => Vec::new(),
+    };
     // Whether the label a bind is for is in `rollout.yml` still: a refusal that says to clear the
     // record of a create that was started has to say, when it is, to take the label out first.
     let in_project = match (&args.command, &resolved) {
@@ -300,9 +306,17 @@ async fn run_command<T: Transport, C: Clock>(
             Ok(run_restore(copy, env, &store, &project_dir, now, out, err).await)
         }
         StateCommand::Mv(args) => Ok(run_mv(args, env, &store, now, &named, out, err).await),
-        StateCommand::Bind(args) => {
-            Ok(run_bind(args, env, &store, now, &named, in_project, out, err).await)
-        }
+        StateCommand::Bind(args) => Ok(run_bind(
+            args,
+            env,
+            &store,
+            now,
+            (&named, &pieced),
+            in_project,
+            out,
+            err,
+        )
+        .await),
         StateCommand::Unbind(args) => Ok(run_unbind(args, env, &store, now, out, err).await),
         StateCommand::Pull(_) => Err("expected a state command".to_owned()),
     };
@@ -1032,6 +1046,33 @@ fn named_sections(dir: &Path) -> Vec<String> {
         .collect()
 }
 
+/// The definitions whose item's ID is made of pieces (`id: pieces`), from the definitions with the project's
+/// patches. Empty when the definitions cannot be loaded: the check is then skipped.
+fn piece_definitions(dir: &Path) -> Vec<Definition> {
+    let patches = dir.join("patches");
+    let Ok(loaded) = rollout_overlay::load_spec(patches.is_dir().then_some(patches.as_path()))
+    else {
+        return Vec::new();
+    };
+    let Ok(definitions) = crate::context::definitions(&loaded.overlays) else {
+        return Vec::new();
+    };
+    definitions
+        .into_iter()
+        .filter(|definition| definition.id_is_pieces() && !definition.singleton)
+        .collect()
+}
+
+/// The definition whose section an address is in, among those with an ID made of pieces.
+fn piece_definition<'a>(pieced: &'a [Definition], address: &str) -> Option<&'a Definition> {
+    pieced.iter().find(|definition| {
+        let section = definition.section.as_deref().unwrap_or(&definition.kind);
+        address
+            .strip_prefix(section)
+            .is_some_and(|rest| rest.starts_with('.'))
+    })
+}
+
 /// The label of an address in one of the named sections, when it is in one.
 fn named_label<'a>(named: &[String], address: &'a str) -> Option<&'a str> {
     named.iter().find_map(|section| {
@@ -1165,11 +1206,22 @@ async fn run_bind(
     env: &str,
     store: &impl StateStore,
     now: u64,
-    named: &[String],
+    (named, pieced): (&[String], &[Definition]),
     in_project: bool,
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> i32 {
+    let mut id = args.id.clone();
+    if let Some(definition) = piece_definition(pieced, &args.address) {
+        if let Some(problem) = rollout_resources::id_pieces_problem(definition, &id) {
+            let _ = writeln!(err, "error: {problem}.");
+            return 1;
+        }
+        // The table in the one form the project and the plan use, whatever case it was typed in.
+        if let Some(canonical) = rollout_resources::canonical_id(definition, &id) {
+            id = canonical;
+        }
+    }
     if let Some(label) = named_label(named, &args.address)
         && args.id != label
     {
@@ -1187,9 +1239,9 @@ async fn run_bind(
     // Binding over a binding is replacing it, and the old item stays on Roblox with nothing to
     // remember it by: only `--force` does it.
     let result = if args.force {
-        rollout_state::rebind_binding(store, &args.address, &args.id, &options).await
+        rollout_state::rebind_binding(store, &args.address, &id, &options).await
     } else {
-        rollout_state::bind_binding(store, &args.address, &args.id, &options).await
+        rollout_state::bind_binding(store, &args.address, &id, &options).await
     };
     match result {
         Ok(bound) => {

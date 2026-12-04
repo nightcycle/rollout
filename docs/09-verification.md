@@ -587,6 +587,80 @@ While checking `.env`, three of its binary runs started in scratch folders insid
 
 The director checked the new `.env` reading against the sandbox at 05:02, with a binary built from `b7ef08f`: from a folder inside the repository's `target/`, with no credential in the shell, `rollout plan` found the repository's `.env` two folders up, read the key and the cookie from it, and planned the sandbox with no changes.
 
+**The twentieth reading** (received by 16:05 on 2026-12-03), of localization table entries (`5c1559f`), by a thirteenth Claude Opus agent new to the code (stopped once by a restart of the session, and resumed). It found no change to what an older kind reads, plans or sends, and, for `localizationEntries`, each reproduced but the third:
+
+| # | Finding |
+|---|---|
+| 1 | Import gives a found entry a label the project already uses (only state's labels count as taken), so the guide's stand-in `seed` can be bound to a real entry and taking it out deletes that entry; an unbound label of the project can be bound to another entry, which the next plan replaces. Custom signals share the second case. |
+| 2 | An ID bound by hand with an unescaped `/` has more pieces than the list's, so the removal built from its pieces names another entry, and is sent with nothing read first. |
+| 3 | A create sends only the parts of the identifier the project sets, while an update and a removal send all three, empty ones as `""`; no call names the entry's format. If Roblox takes a missing part and `""` apart, updates and removals miss. |
+| 4 | A replacement deletes the old entry before it reads back the new one; if Roblox matched keys more loosely than rollout, a key change would write the entry and then delete it. |
+| 5 | The guide's stand-in, left in the project, is created as an empty request, reported created, and bound to an ID no entry has. |
+| 6 | A table written in two cases is two tables to the list, and import gives each entry two labels. |
+| 7 | One table that cannot be read stops every entry of every table, with no word of why for an entry still in the project. |
+
+Its judgement: **the engine is still fit for projects that do not use `localizationEntries`**; the kind is **not yet fit for unattended use** (findings 1, 2 and 5), and **fit for a supervised live run on the sandbox**, with a throwaway table, a hand-written project and bindings rollout made, settling findings 3 and 4 there. All seven are in round 23.
+
+Round 23, committed at 16:29 after the gate (3,752 tests), fixed all seven, each with a test seen to fail first where the code it tests existed: import gives a found item a project label only when that label's values make its ID (custom signals too); an ID with another number of pieces than the list's is refused, by `state bind`, the plan and apply, and a removal of such a kind reads its table first and is sent only for an entry the table lists; a create sends every part of the identifier, `""` for an empty one, and every call and the list say `entryFormat: Legacy`; a replacement removes the old entry only once the table lists the new and the old as two rows; a create with no part of the identifier is a skip; a table is a `uuid`, a new general type kept in lower case; one table that cannot be listed holds only its own entries. Not run live; not read by another reviewer.
+
+**The twenty-first reading** (received by 16:52 on 2026-12-03), of round 23 (`025e16c`) alone, by a fourteenth Claude Opus agent new to the code. It ran the twentieth reading's repros against round 23 (each harmful behaviour gone) and found, each reproduced but the third (which only shows the create is sent):
+
+| # | Finding |
+|---|---|
+| 1 | **A regression in custom signals:** a second environment's import no longer matches the shared labels (their values make the first environment's ID), so the signal found there gets a new label, the shared label stays unbound, and that environment's apply sends a create to the first environment's configuration. |
+| 2 | In a second environment, an entry can be bound to the first environment's table (inherited from the shared section), and once that environment gets its own table, its apply replaces each entry, deleting it from the first environment's table. Present since `5c1559f`. |
+| 3 | A create whose key differs only in case from a listed entry is sent; if Roblox matches keys without case, it overwrites that entry. |
+| 4 | Import does not put the project's table in lower case, so a table written in capitals is listed apart from state's, and every entry can be bound under two labels. |
+| 5 | A replacement left half done (the new entry not yet listed) is never finished, and its advice goes in a circle. |
+| 6 | A removal's read lists every page of its table, not "one request" as the decision row says. |
+
+Its judgement: `localizationEntries` **fit for a supervised live run on the sandbox** (one environment, a throwaway table in small letters, a hand-written project); **not yet for unattended use** (findings 3 and 4, and 2 in a project with two environments); **the engine fit for everything else, except** a second environment's import of custom signals at this commit. All six are in round 24.
+
+Round 24, committed at 17:59 after the gate (3,773 tests), fixed all six, each with a test seen to fail first where the code it tests existed: an additional import matches a shared label whose values make the found item's ID once the item's own place (its table, its configuration) is put in, so a second environment's import of custom signals plans no change again; an entry in a table an earlier environment names is held for every action, and import lists no such table; a create whose key differs only in case from a listed entry is held until a live run shows how Roblox compares keys; the project's table is put in lower case wherever it is gathered; a replacement left half done records the old entry as `<address>~old`, which the next plan removes once the table lists the new entry; removals in one table share one listing. Not read by a reviewer; not run live.
+
+**The twenty-second reading** (received by 18:58 on 2026-12-03), of rounds 24 and 25 (`45a188c`, `118544e`), by a fifteenth Claude Opus agent new to the code. The twenty-first reading's seven repros are all closed. It found, each reproduced:
+
+| # | Finding |
+|---|---|
+| 1 | A replacement whose create Roblox answers with a listed failure (a refused translation) still deletes the old entry, with its translations; before round 25 the old entry stood. |
+| 2 | The owner of a table shared by two environments is the first in file order, so with `staging` above `production` (the guide's own layout) staging can bind, and later delete, production's entries, and production is told to move. |
+| 3 | An additional import takes a label by substituting the found item's place before a label that matches exactly, crosses two labels of one name in two configurations, and also applies to a re-import of the first environment. |
+| 4 | Two creates in one plan whose keys differ only in case are both sent. |
+| 5 | A `~old` record whose label was renamed or unbound is removed at once, before the new entry is listed. |
+| 6 | A record can take a label the project uses, and a project label ending in `~old` is taken for a record. |
+| 7 | Misleading text: `docs/13` still says the live findings are not in the code; finding 1's and 2's messages. |
+
+Its judgement: `localizationEntries` **not fit for unattended use** (finding 1 in one environment; 2 and 3 in several); **the engine fit for every other kind except custom signals in a project with more than one environment** (finding 3); **these commits not to go into a release as they stand**. All, with the second live run's two items, are in round 26.
+
+Round 26, committed at 19:40 after the gate (3,813 tests; 75 verified), fixed all of them, each code fix with a test seen to fail first where the code it tests existed: a replacement whose create listed a failure keeps the old entry; a table that two environments resolve is held in both, whatever their order; an additional import takes an exact match first, substitutes only for a label whose place this environment does not list, and gives a new label when more than one could take an item; two creates that differ only in case are both held; `~` is reserved in labels, and a leftover record carries the new entry's ID and waits for it; an entry's translation deletions go in a call of their own after its other changes (`delete-in`); `translations` is verified. Not run live since; not read by a reviewer.
+
+**The twenty-third reading** (received by 20:00 on 2026-12-03), of round 26 (`8cd53d8`) alone, by a sixteenth Claude Opus agent new to the code. The twenty-first and twenty-second readings' repros are all closed, and it found no regression in older kinds. It found, each reproduced but the fifth:
+
+| # | Finding |
+|---|---|
+| 1 | When an import cannot decide, or a shared custom signal has no override, a second environment's apply creates the signal in the first environment's scoring configuration and binds its ID: nothing holds a call into a configuration this environment's list does not return. Partly so since 0.2.0. |
+| 2 | A record kept because a replacement's create listed a failure is removed on the next run, as soon as the table lists the new entry, though the new entry still lacks what Roblox refused. |
+| 3 | After `state mv`, a held record's first way out names the old label, and following it deletes the entry it means to keep. |
+| 4 | The `~` refusal does not say to rename with `rollout state mv`. |
+| 5 | Other environments' tables are worked out under this run's fragment variables, which can hold every entry in every environment (nothing is sent). |
+
+Its judgement: **`dev` not to be released as it stands** (findings 1 to 3, each small); `localizationEntries` fit for unattended creates, updates and removals in one environment, not for replacements until finding 2 is fixed; the engine fit for everything else **except custom signals in a project with more than one environment** (finding 1). All five are in round 27.
+
+Round 27, committed at 20:31 after the gate (3,834 tests), fixed all five, each code fix with a test seen to fail first where the code it tests existed: a create, update, replacement or removal of a kind in groups (custom signals) whose group this environment's list does not return is held, with the override to give; a record kept because a replacement's create listed a failure (`~refused`) waits until the new entry holds what the project sets; a hold's first way out names the label state binds to the new entry; the `~` refusal gives the `rollout state mv` that renames safely; other environments' tables are worked out only from what no variable chooses, with a note for what cannot be told. Not run live.
+
+**The twenty-fourth reading** (received by 20:50 on 2026-12-03), of round 27 (`49c0e20`) alone, by a seventeenth Claude Opus agent new to the code. All twenty repros of the three readings before it are closed, and it found no regression in a project with one environment and no fragments. It found, each reproduced:
+
+| # | Finding |
+|---|---|
+| 1 | A `~refused` record is removed whenever any planned resource with the new entry's ID has no change, and a skipped or held label counts, so in some runs (a key changed twice with a translation refused both times, or a key reverted) the old entry is deleted while the label's change is still refused. |
+| 2 | A table every environment reads through a fragment a variable chooses (with a default no run sets) is held in none of them, so a second environment can bind and later delete the first's entries; a note is printed on every such run. |
+| 3 | The group hold's advice is wrong for a removal and for a label state already binds to another environment's signal: the way out is `rollout state unbind`, which it does not name. |
+| 4 | A `~refused` record whose new entry a later replacement removed waits forever (nothing lost). |
+
+Its judgement: **release `dev` as 0.3.0 once finding 1 is fixed, with a test**; custom signals fit for unattended use in one environment and in several (each shared label given its own `scoringConfiguration` as an override, or bound); localization entries fit for creates, updates and removals, and for replacements once finding 1 is fixed; with several environments each `table` set as an override in `rollout.yml` and the job stopping on a plan with a note. All four are in round 28.
+
+Round 28, committed at 21:26 after the gate (3,844 tests), fixed all four, each with a test seen to fail first but one (a direct test of the group hold's advice for a bound update, which a plan cannot reach): a `~refused` record is judged by the label it was made for, as state binds it now, and removed only when that label's entry is listed and its plan has no change and no skip; a label reverted to the old entry is told to take it back; while other environments' tables cannot all be told, a removal or replacement in a section that has tables is held and import binds nothing there; the group hold names `rollout state unbind` for a binding to another environment's item.
+
 ### First live writes on 2026-12-01
 
 With the owner's go-ahead, given the same day. Run by the director through the real binary, built from the commit the reviewer judged fit for it (`27dedcf`, with only documents after it), against the sandbox experience alone, one step at a time with a plan read before each apply. State was kept in a data store in the sandbox throughout. The steps are those of `docs/15-first-live-writes.md`. Steps 16 to 18 were run on a binary built from `6e7dcfa`, which reads with the cookie when the key is refused. Step 20 (a translator) was run later the same day, once the owner had named a second account; it is recorded further down. Step 21 (a plugin) has not been run: it needs the ID of a plugin the test account owns.
@@ -909,6 +983,55 @@ With a binary built from `1b42531`, against the sandbox, reads only: a throwaway
 | F3 | 02:04 | `rollout plan --detailed-exitcode` | `Plan: no changes`, exit 0, with the note. |
 
 The throwaway project, its local state and its downloads were deleted afterwards.
+
+### Localization table entries, on 2026-12-03
+
+With a binary built from `fab4e62` (round 23), against the sandbox, one step at a time, each plan read before it was applied; state was local, in a throwaway project. Making a table on the test account was first refused by the session's permission check, then asked for by the owner ("create a test table").
+
+| Step | When | What was run | What it showed |
+|---|---|---|---|
+| T1 | 17:21 | `POST localization-table/tables`, by hand, to make a table | **`HTTP 503: Feature is disabled`**: Roblox does not let this call make a table. |
+| T2 | 17:22 | `POST .../autolocalization/games/{gameId}/autolocalizationtable`, by hand, with the API key | Answered the sandbox's automatic table: its ID, its asset ID and settings (automatic localization off). A read of the table by ID then gave its name and owner. This call is the one way found to learn an experience's table, and it makes the table when there is none. |
+| E1 | 17:23 | An entry `Hello` (context `Greeting`, source `Hello`) with `es: Hola`: the create | **The entry was made but its translation refused** (`LocalizationTargetNotSupported`: Spanish was not a language of the sandbox). rollout reported the whole create as failed and kept a started create; the list showed the entry with no translations, and `entryFormat` as `null` in its identifier. Bound by hand with `rollout state bind`, as the message said. |
+| E2 | 17:24 | Spanish added (`languages.es`), then the entry's update with `es: Hola` | Both made and confirmed; no changes after. |
+| E3 | 17:24 | `example: A greeting` and `es: Buenas` | One update, both confirmed; no changes after. |
+| E4 | 17:24 | `es: null`, taking the translation away: rollout sends `{"locale":"es","delete":true}` | **Refused: `HTTP 500: An unknown error occurred`**, and the translation stayed. By hand, the same deletion with the translation's text (`{"locale":"es","translationText":"Buenas","delete":true}`) took it away, and the answer listed no failure and no modification. So **a translation's deletion needs its text.** |
+| E5 | 17:27 | The entry taken out of the project | One read of the table, then the deletion; removed, and the table was empty after. Spanish removed after it; no changes after. |
+
+So a localization entry is made, read back, changed (its example and a translation) and removed through rollout, and the sandbox's automatic table can be found with a documented call. Not working yet: taking a translation away (the deletion needs the translation's text), and a create whose translation is refused (the entry is made, and rollout should bind it and report the translation). Both, and marking what passed as `verified`, are for the round after round 24. The automatic table stays on the sandbox, empty.
+
+### Localization table entries again, on 2026-12-03
+
+With a binary built from `118544e` (round 25), against the sandbox's automatic table (found again with the same call), one step at a time; state local, in the throwaway project.
+
+| Step | When | What was planned and sent | What it showed |
+|---|---|---|---|
+| F1 | 18:40 | Spanish added, and an entry `Hello` made with `es: Hola` | Both made and confirmed; the list showed the translation. |
+| F2 | 18:40 | `es: null` and `example: A greeting` in one update; the deletion now carries the translation's text | **The translation was taken away.** The example was not written (`unconfirmed: example - written, but the live value did not change`): **an update that deletes a translation did not write the entry's example with it.** The next apply, with the example alone, wrote it and confirmed it. |
+| F3 | 18:41 | The entry and Spanish removed in one apply, then the entry made again with `es: Hola` while Spanish was not a language | Removed, the entry first (removals run children first). The create was answered with the translation refused (`LocalizationTargetNotSupported`): **the entry was bound** (`the item was made and is bound`) and the translation reported not written, as round 25 says. |
+| F4 | 18:41 | Spanish added again | One update wrote the translation, confirmed; then the entry and Spanish were removed in one apply, and nothing was left after. |
+
+So a translation is made, changed and taken away through rollout, and a refused translation leaves the entry bound: `translations` can be marked `verified`. Found: an update that takes a translation away does not write the example sent with it; rollout reported it unconfirmed and the next run wrote it, but such an update should send the deletions apart from the rest.
+
+### An entry's deletions in a call of their own, on 2026-12-03
+
+With a binary built from `8cd53d8` (round 26), against the sandbox's automatic table, state local in the throwaway project.
+
+| Step | When | What was planned and sent | What it showed |
+|---|---|---|---|
+| G1 | 19:41 | Spanish added, and the entry `Hello` made with `es: Hola` | Both made and confirmed. |
+| G2 | 19:41 | `example: A greeting` and `es: null` in one apply: the update in two calls, the example first, the deletion (with its text) after | **Both written and confirmed** (`wrote: example, translations`); the list showed no translation, and the next plan had no changes. In F2 the same change in one call lost the example. |
+| G3 | 19:42 | The entry and Spanish taken out | Removed in one apply, the entry first; no changes after. |
+
+### Custom signals through round 27's group hold, on 2026-12-03
+
+With a binary built from `49c0e20` (round 27), against the sandbox, state in its data store.
+
+| Step | When | What was planned and sent | What it showed |
+|---|---|---|---|
+| H1 | 20:32 | A player attribute and two scoring configurations, then a signal named `skill` in each | All made and confirmed; each signal in its own configuration; no changes after. |
+| H2 | 20:33 | A third signal naming a scoring configuration the sandbox does not have | **Held at plan time**, with the configurations this experience lists and what to do; nothing sent. |
+| H3 | 20:33 | Everything taken out | Five removals in one apply, children first, no warning; no changes after, nothing left. |
 
 ## Tests
 

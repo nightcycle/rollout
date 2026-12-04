@@ -5,7 +5,7 @@ use serde_json::{Value, json};
 
 use super::*;
 
-fn kinds() -> [&'static str; 32] {
+fn kinds() -> [&'static str; 33] {
     [
         "experience",
         "place",
@@ -39,6 +39,7 @@ fn kinds() -> [&'static str; 32] {
         "homepagePersonalization",
         "creatorStoreProduct",
         "localizedThumbnail",
+        "localizationEntry",
     ]
 }
 
@@ -282,6 +283,19 @@ fn first_live_writes_verify_exactly_the_properties_that_round_tripped() {
         ),
         // The configuration's own write of a custom weight, and its removal, ran live on 2026-12-02.
         ("scoringConfiguration", vec!["customSignalWeights"]),
+        // A localization entry was made, read back, changed and removed live on 2026-12-03, and so were its
+        // translations: made, changed and taken away.
+        (
+            "localizationEntry",
+            vec![
+                "table",
+                "key",
+                "context",
+                "source",
+                "example",
+                "translations",
+            ],
+        ),
     ];
     let expected: BTreeSet<_> = expected
         .into_iter()
@@ -302,7 +316,7 @@ fn first_live_writes_verify_exactly_the_properties_that_round_tripped() {
                 .map(move |(name, _)| format!("{}.{name}", definition.kind))
         })
         .collect();
-    assert_eq!(expected.len(), 69);
+    assert_eq!(expected.len(), 75);
     assert_eq!(actual, expected);
 }
 

@@ -57,6 +57,26 @@ impl Definition {
         self.id.as_deref() == Some("label")
     }
 
+    /// Whether an item's ID is made of pieces that can be taken apart again (`id: pieces`, "An ID made
+    /// of pieces" in `docs/13`): escaped and joined by `/`, a piece may be empty, and `$id.<n>` is the
+    /// n-th piece.
+    pub fn id_is_pieces(&self) -> bool {
+        self.id.as_deref() == Some(PIECES_ID)
+    }
+
+    /// How many pieces an item's ID has, for a kind with `id: pieces`: those of the list's `id`, or, with no
+    /// list, of the ID the create makes. `None` for a kind whose ID is not made of pieces.
+    pub fn id_piece_count(&self) -> Option<usize> {
+        if !self.id_is_pieces() {
+            return None;
+        }
+        match (&self.list, &self.create) {
+            (Some(list), _) => Some(list.id.parts().len()),
+            (None, Some(create)) if !create.id_from.is_empty() => Some(create.id_from.len()),
+            _ => None,
+        }
+    }
+
     pub fn property(&self, name: &str) -> Option<&PropertyDef> {
         self.properties
             .iter()
@@ -109,9 +129,52 @@ pub struct ListDef {
     /// Pointer within an item to a value that leaves the item out, in file order (`except`), as
     /// `filters` are written. An item that matches any entry is not an item of the kind.
     pub except: Vec<(String, Value)>,
+    /// The list is made once for each value of a property, not once ("A list made for each value" in
+    /// `docs/13`).
+    pub scope: Option<ScopeDef>,
+    /// The kind's `id` is `pieces`: the ID is the pieces escaped and joined, a piece may be empty, and
+    /// the ID can be taken apart again. Set when the definition is loaded, from the top-level key.
+    pub pieces: bool,
+}
+
+/// What `list.scope` says ("A list made for each value" in `docs/13`): the list is made once for each
+/// value the project gives a property, and for each value the IDs state holds carry.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ScopeDef {
+    /// The request parameter that takes the value, in the path or the query of the list's operation.
+    pub param: String,
+    /// The property of the kind whose values the list is made for. Each item a call lists keeps the
+    /// value as a member of the item, named like the property, so that `read: item:/<name>` and a
+    /// piece of `id` can use it.
+    pub property: String,
+    /// The property is a `uuid`: the values are kept in one form (lower case), wherever they come from, so
+    /// that a table written two ways is one table. Set when the definition is loaded.
+    pub uuid: bool,
 }
 
 impl ListDef {
+    /// The piece of an item's ID that is its scope: the one whose pointer is the member the list keeps
+    /// the scope in, taken out of the ID and unescaped. `None` when the list has no scope, its ID is
+    /// not made of pieces, or the ID has no piece there.
+    pub fn scope_of_id(&self, id: &str) -> Option<String> {
+        let index = self.scope_index()?;
+        crate::id_pieces::split_pieces(id).into_iter().nth(index)
+    }
+
+    /// The position of the scope's value among the pieces of an ID. `None` when the list has no scope or
+    /// its ID is not made of pieces.
+    pub fn scope_index(&self) -> Option<usize> {
+        let scope = self.scope.as_ref()?;
+        if !self.pieces {
+            return None;
+        }
+        let member = format!("/{}", scope.property);
+        self.id
+            .parts()
+            .iter()
+            .position(|part| matches!(part, IdPart::Pointer(pointer) if *pointer == member))
+    }
+
     /// Whether the items are the members of an object, each with its key (`$key` in `id`, "A list over
     /// a map's members" in `docs/13`), and not the elements of an array.
     pub fn over_members(&self) -> bool {
@@ -121,6 +184,9 @@ impl ListDef {
 
 /// What `list.id` and `list.keep` say for the key of the member an item is.
 pub(crate) const KEY_ID: &str = "$key";
+
+/// What the top-level `id` says when an item's ID is made of pieces that can be taken apart again.
+pub(crate) const PIECES_ID: &str = "pieces";
 
 /// One piece of an item's ID.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -249,6 +315,9 @@ pub enum ParamValue {
     Literal(Value),
     /// `$id`
     Id,
+    /// `$id.<n>`, in a call on an existing item of a kind with `id: pieces`: the n-th piece of the
+    /// item's ID, from 0, unescaped ("An ID made of pieces" in `docs/13`).
+    IdPiece(usize),
     /// `$experience.id`
     ExperienceId,
     /// `$parent.id`
@@ -284,7 +353,13 @@ pub(crate) struct Expressions {
     /// `remove`), and in the `fixed` of an update target ("A property's value in a parameter" in
     /// `docs/13`).
     pub(crate) property: bool,
+    /// `$id.<n>`: in the `params` and `fixed` of a call on an existing item ("An ID made of pieces" in
+    /// `docs/13`). The contract check says that a create is not one.
+    pub(crate) id_piece: bool,
 }
+
+/// What a refusal of `$id.<n>` says of where it is allowed.
+pub(crate) const ID_PIECE_PLACES: &str = "`$id.<n>` is only allowed in the `params` and `fixed` of a call on an existing item: an update target and `remove`";
 
 /// What a refusal of `$property.<name>` says of where it is allowed.
 pub(crate) const PROPERTY_PLACES: &str = "`$property.<name>` is only allowed in the `params` of `create`, an update target and `remove`, and in the `fixed` of an update target";
@@ -368,6 +443,34 @@ pub struct PropertyDef {
     pub scheduled: Option<ReadRef>,
     /// Where Roblox reports the time that queued change takes effect, read as text.
     pub scheduled_at: Option<ReadRef>,
+    /// The map is kept by Roblox as a list of objects, one for each entry ("A map kept as a list" in
+    /// `docs/13`): what it reads is turned into a map, and what it writes into a list.
+    pub as_list: Option<AsList>,
+}
+
+/// What a property's `as-list` says ("A map kept as a list" in `docs/13`): where each object of the
+/// list holds the key and the value of the entry it stands for, and where a flag goes that takes an
+/// entry away.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AsList {
+    /// Pointer, inside one object of the list, to the entry's key.
+    pub key: String,
+    /// Pointer, inside one object, to the entry's value, which is text.
+    pub value: String,
+    /// Pointer, inside one object, to the flag that takes the entry away when it is `true`. A project's
+    /// `null` for an entry is written as an object with the key and this flag. Without it an entry
+    /// cannot be taken away, and a `null` is refused.
+    pub delete: Option<String>,
+    /// The update target whose call takes the entries away, apart from the call that sets the others
+    /// ("Taking entries away in a call of their own" in `docs/13`). Without it one call carries both.
+    pub delete_in: Option<String>,
+}
+
+impl AsList {
+    /// Whether the property takes an entry away when the project sets it to `null`.
+    pub fn deletes(&self) -> bool {
+        self.delete.is_some()
+    }
 }
 
 /// What a property's `money` key says ("A guard on spending" in `docs/13`).
@@ -400,6 +503,9 @@ pub enum PropertyKind {
     Boolean,
     /// An RFC 3339 date and time, written as the project wrote it and compared as an instant.
     Time,
+    /// A UUID (`3f2c0a52-5b0f-4d6a-9c1e-7a5b8e2d4f10`), kept in lower case: text that is not one is an error
+    /// where the project writes it, and two spellings of one UUID are one value.
+    Uuid,
     /// A whole JSON value, with no schema for its contents.
     Json,
     /// A value Roblox takes only encrypted, such as a secret's. The project names the environment
@@ -724,6 +830,162 @@ pub(crate) fn create_id_problems(
         problems.push(CreateIdProblem { location, message });
     }
     problems
+}
+
+/// What is wrong with how a kind makes an ID of pieces ("An ID made of pieces" and "A list made for each
+/// value" in `docs/13`), as `(location, message)`: `id: pieces` and what depends on it, the list's
+/// `scope` and the `$id.<n>` expressions of a call on an existing item.
+///
+/// The contract check says each of these of a definition built another way, and loading a definition
+/// says the first of them, patch files applied: a scope whose value is no piece of the ID could not be
+/// taken back out of an ID state holds, and a `$id.<n>` beyond the ID's pieces would make a call fail
+/// only when it was made.
+pub(crate) fn pieces_problems(definition: &Definition) -> Vec<CreateIdProblem> {
+    let mut out = Vec::new();
+    let mut say = |location: &str, message: String| {
+        out.push(CreateIdProblem {
+            location: location.to_owned(),
+            message,
+        });
+    };
+    let pieces = definition.id_is_pieces();
+    let joined = definition
+        .list
+        .as_ref()
+        .map_or(0, |list| list.id.parts().len());
+    if pieces {
+        if definition.singleton {
+            say(
+                "id",
+                "a singleton has no ID to be made of pieces".to_owned(),
+            );
+        } else if definition.list.is_none() {
+            say(
+                "id",
+                "`id: pieces` makes the ID of the pieces the list's `id` names, so the kind needs a `list`"
+                    .to_owned(),
+            );
+        } else if joined < 2 {
+            say(
+                "list.id",
+                "with `id: pieces` the list's `id` is two or more pieces, such as [/table, /key]"
+                    .to_owned(),
+            );
+        }
+        if let Some(create) = &definition.create
+            && create.id_from.is_empty()
+        {
+            say(
+                "create.id",
+                "with `id: pieces` the new item's ID is made of its pieces, so the create's `id` names them: `id: [$property.<name>, ...]`"
+                    .to_owned(),
+            );
+        }
+    }
+    if let Some(list) = &definition.list
+        && let Some(scope) = &list.scope
+    {
+        let member = format!("/{}", scope.property);
+        let at = "list.scope.property";
+        if !pieces {
+            say(
+                "list.scope",
+                "a list made for each value takes the value back out of the IDs state holds, so the kind has `id: pieces`"
+                    .to_owned(),
+            );
+        } else if !list
+            .id
+            .parts()
+            .iter()
+            .any(|part| matches!(part, IdPart::Pointer(pointer) if *pointer == member))
+        {
+            say(
+                at,
+                format!(
+                    "`{member}`, the member each item keeps the value in, is not a piece of the list's `id`, so the value could not be taken out of an ID"
+                ),
+            );
+        }
+        match definition.property(&scope.property) {
+            None => say(at, format!("there is no property `{}`", scope.property)),
+            Some(property) => {
+                if !property
+                    .read
+                    .iter()
+                    .any(|r| r.source == "item" && r.pointer == member)
+                {
+                    say(
+                        at,
+                        format!(
+                            "`{}` does not read `{member}` from the item, which is where the list keeps the value, so the value of an item and the value the list was made for could differ",
+                            scope.property
+                        ),
+                    );
+                }
+                if !matches!(property.kind, PropertyKind::String | PropertyKind::Uuid) {
+                    say(
+                        at,
+                        format!(
+                            "a list is made for each value of `{}`, which is text, as a parameter takes it",
+                            scope.property
+                        ),
+                    );
+                }
+            }
+        }
+    }
+    let calls = definition
+        .create
+        .iter()
+        .map(|target| ("create".to_owned(), target))
+        .chain(
+            definition
+                .update
+                .iter()
+                .map(|(name, target)| (format!("update.{name}"), target)),
+        )
+        .chain(match &definition.remove {
+            RemoveDef::Call(target) => Some(("remove".to_owned(), &**target)),
+            _ => None,
+        });
+    for (place, target) in calls {
+        let params = target
+            .params
+            .iter()
+            .map(|(name, value)| (format!("{place}.params.{name}"), value));
+        let fixed = target
+            .fixed
+            .iter()
+            .map(|(pointer, fixed)| (format!("{place}.fixed.{pointer}"), &fixed.value));
+        for (here, value) in params.chain(fixed) {
+            let ParamValue::IdPiece(index) = value else {
+                continue;
+            };
+            if place == "create" {
+                say(
+                    &here,
+                    format!(
+                        "`$id.{index}` is a piece of the item's ID, and a create has no ID yet: the pieces it makes the ID of are the properties its `id` names"
+                    ),
+                );
+            } else if !pieces {
+                say(
+                    &here,
+                    format!(
+                        "`$id.{index}` is a piece of an ID, and the kind's ID is not made of pieces: it needs `id: pieces`"
+                    ),
+                );
+            } else if *index >= joined && joined > 0 {
+                say(
+                    &here,
+                    format!(
+                        "`$id.{index}` is the piece at position {index}, and the ID has {joined} pieces (the first is `$id.0`)"
+                    ),
+                );
+            }
+        }
+    }
+    out
 }
 
 /// What is wrong with the names a property's `money` list gives, one message for each wrong name,
@@ -1062,6 +1324,25 @@ pub(crate) fn parse_param_value_with(
                     && valid_context_name(name)
                 {
                     ParamValue::Context(name.to_owned())
+                } else if let Some(digits) = other.strip_prefix("$id.") {
+                    if !allow.id_piece {
+                        return invalid(loc, ID_PIECE_PLACES);
+                    }
+                    // A position is digits with no sign and no leading zero, as in a body.
+                    let valid = !digits.is_empty()
+                        && digits.bytes().all(|b| b.is_ascii_digit())
+                        && (digits.len() == 1 || !digits.starts_with('0'));
+                    match digits.parse::<usize>() {
+                        Ok(index) if valid => ParamValue::IdPiece(index),
+                        _ => {
+                            return invalid(
+                                loc,
+                                format!(
+                                    "`{other}` is not a piece of an ID: write $id.0 for the first piece, $id.1 for the second, and so on"
+                                ),
+                            );
+                        }
+                    }
                 } else if allow.response && other.starts_with("$response") {
                     parse_response(other, loc)?
                 } else if allow.read && other.starts_with("$read") {
@@ -1279,8 +1560,19 @@ fn parse_definition(value: &Value) -> Parsed<Definition> {
         Value::String(s) => s.clone(),
         other => describe(other),
     });
+    // The list's pieces are escaped when the kind's ID is made of pieces: it is the top-level key that
+    // says so, and the list does not see it.
+    let mut list = list;
+    if let Some(list) = &mut list {
+        list.pieces = id.as_deref() == Some(PIECES_ID);
+        if let Some(scope) = &mut list.scope {
+            scope.uuid = properties
+                .iter()
+                .any(|(name, p)| *name == scope.property && matches!(p.kind, PropertyKind::Uuid));
+        }
+    }
 
-    Ok(Definition {
+    let definition = Definition {
         kind,
         section,
         singleton,
@@ -1296,7 +1588,13 @@ fn parse_definition(value: &Value) -> Parsed<Definition> {
         order,
         id,
         example_label,
-    })
+    };
+    // An ID of pieces, a list made for each value and `$id.<n>` agree with each other, or a call would
+    // be made with a piece that is not there.
+    if let Some(problem) = pieces_problems(&definition).into_iter().next() {
+        return invalid(problem.location, problem.message);
+    }
+    Ok(definition)
 }
 
 fn parse_context(value: &Value) -> Parsed<Vec<(String, ReadRef)>> {
@@ -1386,7 +1684,8 @@ fn parse_label(value: &Value) -> Parsed<LabelRule> {
 fn parse_list(value: &Value) -> Parsed<ListDef> {
     let mut o = Obj::new(value, "list")?;
     let op = o.required_string("op")?;
-    let params = parse_params(o.raw("params"), &o.at("params"))?;
+    let params_loc = o.at("params");
+    let params = parse_params(o.raw("params"), &params_loc)?;
     let anonymous = o.boolean("anonymous")?.unwrap_or(false);
     let groups_loc = o.at("groups");
     let groups = o.pointer_selecting("groups")?;
@@ -1432,7 +1731,26 @@ fn parse_list(value: &Value) -> Parsed<ListDef> {
     let where_value = o.raw("where");
     let except_loc = o.at("except");
     let except_value = o.raw("except");
+    let scope_loc = o.at("scope");
+    let scope_value = o.raw("scope");
     o.finish()?;
+    let scope = scope_value
+        .map(|v| parse_scope(v, &scope_loc))
+        .transpose()?;
+    if let Some(scope) = &scope {
+        if groups.is_some() {
+            return invalid(
+                scope_loc,
+                "`scope` and `groups` cannot be used together: a list made for each value has no groups in its response",
+            );
+        }
+        if let Some((name, _)) = params.iter().find(|(name, _)| *name == scope.param) {
+            return invalid(
+                join(&params_loc, name),
+                "the parameter is the scope's: `scope` gives it a value for each call, so `params` does not",
+            );
+        }
+    }
     let filters = match where_value {
         None => Vec::new(),
         Some(v) => parse_where(v, &where_loc)?,
@@ -1475,6 +1793,29 @@ fn parse_list(value: &Value) -> Parsed<ListDef> {
         page,
         filters,
         except,
+        scope,
+        // The definition sets it from its top-level `id`, which the list does not know.
+        pieces: false,
+    })
+}
+
+/// `list.scope`: `{ param: tableId, property: table }` ("A list made for each value" in `docs/13`).
+fn parse_scope(value: &Value, loc: &str) -> Parsed<ScopeDef> {
+    let mut o = Obj::new(value, loc)?;
+    let param = o.required_string("param")?;
+    let property_loc = o.at("property");
+    let property = o.required_string("property")?;
+    o.finish()?;
+    if !valid_context_name(&property) {
+        return invalid(
+            property_loc,
+            "the property a list is made for has letters, digits, `_` and `-`, and starts with a letter: each item keeps its value as a member of that name",
+        );
+    }
+    Ok(ScopeDef {
+        param,
+        property,
+        uuid: false,
     })
 }
 
@@ -1973,6 +2314,8 @@ fn parse_property(
     let text_elements = o.boolean("text-elements")?.unwrap_or(false);
     let merge_loc = o.at("merge");
     let merge = o.boolean("merge")?.unwrap_or(false);
+    let as_list_loc = o.at("as-list");
+    let as_list_value = o.raw("as-list");
     let scheduled_loc = o.at("scheduled");
     let scheduled_value = o.raw("scheduled");
     let scheduled_at_loc = o.at("scheduled-at");
@@ -1986,6 +2329,7 @@ fn parse_property(
         "number" => PropertyKind::Number,
         "boolean" => PropertyKind::Boolean,
         "time" => PropertyKind::Time,
+        "uuid" => PropertyKind::Uuid,
         "json" => {
             each = o.pointer("each")?;
             PropertyKind::Json
@@ -2280,6 +2624,57 @@ fn parse_property(
             );
         }
     }
+    let as_list = as_list_value
+        .map(|v| parse_as_list(v, &as_list_loc))
+        .transpose()?;
+    if as_list.is_some() {
+        if !matches!(kind, PropertyKind::Json) {
+            return invalid(
+                as_list_loc,
+                "`as-list` is only allowed on a `json` property",
+            );
+        }
+        if !merge {
+            return invalid(
+                as_list_loc,
+                "`as-list` keeps a map that Roblox merges into, as a list of objects: write `merge: true` too, or a list that left an entry out would be compared as different from the map Roblox has",
+            );
+        }
+        if each.is_some() {
+            return invalid(
+                as_list_loc,
+                "`as-list` takes the value of each entry at its own pointer, so the property has no `each`",
+            );
+        }
+        if let Some(target) = as_list.as_ref().and_then(|form| form.delete_in.as_deref()) {
+            let delete_in_loc = join(&as_list_loc, "delete-in");
+            if targets.update_target(target).is_none() {
+                return invalid(
+                    delete_in_loc,
+                    format!("there is no update target `{target}`"),
+                );
+            }
+            if !write.iter().any(|reference| reference.target == target) {
+                return invalid(
+                    delete_in_loc,
+                    format!(
+                        "`{target}` takes the entries away, so the property must be written to it: add `{target}:/<pointer>` to `write`"
+                    ),
+                );
+            }
+            if !write
+                .iter()
+                .any(|reference| reference.target != target && reference.target != "create")
+            {
+                return invalid(
+                    delete_in_loc,
+                    format!(
+                        "the entries with a text go to another update target than `{target}`: write the property to one"
+                    ),
+                );
+            }
+        }
+    }
     if add_only {
         if !matches!(kind, PropertyKind::Json) {
             return invalid(
@@ -2376,6 +2771,7 @@ fn parse_property(
         merge,
         scheduled,
         scheduled_at,
+        as_list,
     };
     if let Some(default) = default {
         let default_loc = join(loc, "default");
@@ -2405,6 +2801,78 @@ fn parse_property(
         }
     }
     Ok(property)
+}
+
+/// `as-list`: `{ key: /locale, value: /translationText, delete: /delete }` ("A map kept as a list" in
+/// `docs/13`). The pointers are inside one object of the list, and no two are the same field.
+fn parse_as_list(value: &Value, loc: &str) -> Parsed<AsList> {
+    let mut o = Obj::new(value, loc)?;
+    let key_loc = o.at("key");
+    let value_loc = o.at("value");
+    let delete_loc = o.at("delete");
+    let key = o.required_pointer("key")?;
+    let item = o.required_pointer("value")?;
+    let delete = o.pointer("delete")?;
+    let delete_in_loc = o.at("delete-in");
+    let delete_in = o.string("delete-in")?;
+    o.finish()?;
+    for (pointer, here) in [
+        (Some(&key), &key_loc),
+        (Some(&item), &value_loc),
+        (delete.as_ref(), &delete_loc),
+    ] {
+        if let Some(pointer) = pointer
+            && pointer.is_empty()
+        {
+            return invalid(
+                here.clone(),
+                "a pointer here must name a field of one object of the list",
+            );
+        }
+    }
+    // The key, the value and the flag are three fields of an object: no two are the same.
+    let named: Vec<(&String, &String)> = [
+        (&key, &key_loc),
+        (&item, &value_loc),
+        (delete.as_ref().unwrap_or(&key), &delete_loc),
+    ]
+    .into_iter()
+    .take(if delete.is_some() { 3 } else { 2 })
+    .collect();
+    for (index, (pointer, here)) in named.iter().enumerate() {
+        if let Some((earlier, _)) = named[..index].iter().find(|(earlier, _)| {
+            earlier == pointer
+                || pointer.starts_with(&format!("{earlier}/"))
+                || earlier.starts_with(&format!("{pointer}/"))
+        }) {
+            return invalid(
+                (*here).clone(),
+                format!(
+                    "`{pointer}` is the same field as `{earlier}`, or one inside it: the key, the value and the flag are three fields of an object, none inside another"
+                ),
+            );
+        }
+    }
+    if let Some(target) = &delete_in {
+        if delete.is_none() {
+            return invalid(
+                delete_in_loc,
+                "`delete-in` says which call takes the entries away, and this `as-list` has no `delete` flag that takes one away",
+            );
+        }
+        if target.is_empty() || target == "create" {
+            return invalid(
+                delete_in_loc,
+                "`delete-in` names an update target, not `create`: a new item has nothing to take away",
+            );
+        }
+    }
+    Ok(AsList {
+        key,
+        value: item,
+        delete,
+        delete_in,
+    })
 }
 
 /// What `unset` needs ("Taking a value away with another call" in `docs/13`): a property whose value

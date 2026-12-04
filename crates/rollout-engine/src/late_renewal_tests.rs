@@ -213,6 +213,8 @@ impl Run {
                 sections: self.project.as_object().unwrap(),
                 universe: "100",
                 project_dir: &dir,
+                other_tables: &[],
+                unknown_tables: &[],
                 options: ApplyOptions {
                     allow_purchases: self.allow_purchases,
                     allow_spending: false,

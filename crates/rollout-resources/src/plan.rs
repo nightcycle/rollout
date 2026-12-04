@@ -3,7 +3,7 @@
 use rollout_lenient::{Lookup, Reader, Warnings};
 use serde_json::{Map, Value};
 
-use crate::definition::{Definition, ParamValue, PropertyDef, PropertyKind, ReadRef};
+use crate::definition::{AsList, Definition, ParamValue, PropertyDef, PropertyKind, ReadRef};
 use crate::helpers::{FreshValue, ParamContext, fresh_value, resolve_params};
 use crate::writes::{
     BodyKind, FixedValue, RemoveDef, TargetDef, ThenDef, WHOLE_BODY, WaitDef, WriteRef,
@@ -45,6 +45,8 @@ pub struct WriteCall {
     /// Roblox requires (see `missing_required`).
     pub masked: bool,
     pub failed: Option<String>,
+    /// As `TargetDef::judged_by_read`.
+    pub judged_by_read: bool,
 }
 
 impl WriteCall {
@@ -153,6 +155,133 @@ pub fn wire_value(property: &PropertyDef, canonical: &Value) -> Value {
         return Value::String(found.wire.clone());
     }
     canonical.clone()
+}
+
+/// Which entries of a map kept as a list a call carries ("Taking entries away in a call of their own" in
+/// `docs/13`): all of them, only the ones that set a text, or only the ones taken away.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Carried {
+    All,
+    Sets,
+    Deletions,
+}
+
+/// The value as a body takes it: `wire_value`, and a map that Roblox keeps as a list of objects
+/// (`as-list`, "A map kept as a list" in `docs/13`) written as that list. `create` says the call makes
+/// a new item, which has nothing to take away: an entry set to `null` is left out of it. `target` is the
+/// call: when the property's `as-list` names a call for the entries it takes away (`delete-in`), that call
+/// carries only those, and the others carry only the entries that set a text. `None` when the call has
+/// nothing of this property to carry then.
+fn body_value(
+    property: &PropertyDef,
+    canonical: &Value,
+    create: bool,
+    target: &str,
+) -> Option<Value> {
+    if let (Some(form), Value::Object(map)) = (&property.as_list, canonical) {
+        let carried = match form.delete_in.as_deref() {
+            Some(apart) if !create && apart == target => Carried::Deletions,
+            Some(_) if !create && form.deletes() => Carried::Sets,
+            _ => Carried::All,
+        };
+        let list = list_of_entries(form, map, create, carried);
+        return match (carried, &list) {
+            (Carried::All, _) => Some(list),
+            (_, Value::Array(items)) if items.is_empty() => None,
+            _ => Some(list),
+        };
+    }
+    Some(wire_value(property, canonical))
+}
+
+/// A map as a list of objects: for each entry an object with the key and the text at the pointers
+/// `form` gives, in the order of the map. An entry set to `null` is an object with the key and the flag
+/// that takes the entry away, and is left out when the call is a create or the property has no flag.
+/// `carried` leaves out the entries the call does not carry.
+fn list_of_entries(
+    form: &AsList,
+    map: &Map<String, Value>,
+    create: bool,
+    carried: Carried,
+) -> Value {
+    let mut items = Vec::with_capacity(map.len());
+    for (key, entry) in map {
+        let taken_away = matches!(entry, Value::Null)
+            || matches!(entry, Value::Object(held) if held_text(held).is_some());
+        match carried {
+            Carried::Sets if taken_away => continue,
+            Carried::Deletions if !taken_away => continue,
+            _ => {}
+        }
+        let mut object = Doc::new();
+        let put = |object: &mut Doc, pointer: &str, value: Value| object.set_named(pointer, value);
+        let written = match (entry, &form.delete) {
+            (Value::Null, _) if create => continue,
+            (Value::Null, None) => continue,
+            (Value::Null, Some(flag)) => put(&mut object, &form.key, Value::String(key.clone()))
+                .and_then(|()| put(&mut object, flag, Value::Bool(true))),
+            // A deletion that carries the text Roblox has: the flag goes beside the text.
+            (Value::Object(held), Some(flag)) if held_text(held).is_some() => {
+                let text = held_text(held).unwrap_or_default();
+                put(&mut object, &form.key, Value::String(key.clone()))
+                    .and_then(|()| put(&mut object, &form.value, Value::String(text.to_owned())))
+                    .and_then(|()| put(&mut object, flag, Value::Bool(true)))
+            }
+            (Value::Object(_), _) => continue,
+            (text, _) => put(&mut object, &form.key, Value::String(key.clone()))
+                .and_then(|()| put(&mut object, &form.value, text.clone())),
+        };
+        // The pointers were checked when the definition was loaded, so they do not clash.
+        if written.is_ok()
+            && let Ok(done) = object.finish()
+        {
+            items.push(done);
+        }
+    }
+    Value::Array(items)
+}
+
+/// The member that marks an entry of a map kept as a list as a deletion that carries the text Roblox has
+/// ("A map kept as a list" in `docs/13`). It exists only between `carry_held_text` and the body: what the
+/// project writes, and what a plan shows, is `null`.
+const HELD_MEMBER: &str = "delete";
+
+fn held_text(held: &Map<String, Value>) -> Option<&str> {
+    match (held.len(), held.get(HELD_MEMBER)) {
+        (1, Some(Value::String(text))) => Some(text),
+        _ => None,
+    }
+}
+
+/// Give each deletion in a map kept as a list the text Roblox has for its key, as the plan read it
+/// (`held` is the live map of each property, by name), so that the body sends the text beside the flag:
+/// Roblox refused a translation's deletion without it (`docs/09-verification.md`, 2026-12-03). An entry
+/// Roblox has no text for stays a plain deletion. Only a property whose `as-list` has a flag is changed.
+pub fn carry_held_text(
+    definition: &Definition,
+    values: &mut [(String, Value)],
+    held: &[(String, Value)],
+) {
+    for (name, value) in values.iter_mut() {
+        let Some(property) = definition.property(name) else {
+            continue;
+        };
+        if !property.as_list.as_ref().is_some_and(AsList::deletes) {
+            continue;
+        }
+        let (Value::Object(map), Some((_, Value::Object(live)))) =
+            (&mut *value, held.iter().find(|(n, _)| n == name))
+        else {
+            continue;
+        };
+        for (key, entry) in map.iter_mut() {
+            if let (Value::Null, Some(Value::String(text))) = (&*entry, live.get(key)) {
+                let mut marked = Map::new();
+                marked.insert(HELD_MEMBER.to_owned(), Value::String(text.clone()));
+                *entry = Value::Object(marked);
+            }
+        }
+    }
 }
 
 /// One value to put in a body.
@@ -642,11 +771,16 @@ fn entries_for<'a>(
         let taken_away = name != "create" && is_taken_away(property, desired);
         for reference in &property.write {
             if reference.target == name && !taken_away {
+                // A call that has nothing of this property to carry (the call that takes entries away, when
+                // none is) is not made for it.
+                let Some(value) = body_value(property, desired, name == "create", name) else {
+                    continue;
+                };
                 out.push(Entry {
                     property: property_name,
                     definition: property,
                     pointer: &reference.pointer,
-                    value: wire_value(property, desired),
+                    value,
                     commits_money: property.commits_money(desired),
                 });
             }
@@ -715,6 +849,7 @@ fn build_call(
     target: &TargetDef,
     (entries, writers): (&[Entry<'_>], &[Vec<String>]),
     context: &ParamContext<'_>,
+    escape_id: bool,
 ) -> Result<WriteCall, String> {
     let mut params =
         resolve_params(&target.params, context).map_err(|e| format!("target `{name}`: {e}"))?;
@@ -937,7 +1072,7 @@ fn build_call(
                     .map_err(|e| format!("target `{name}`: the new item's ID: {e}"))?,
             );
         }
-        Some(pieces.join("/"))
+        Some(crate::id_pieces::join_pieces(&pieces, escape_id))
     };
     Ok(WriteCall {
         target: name.to_owned(),
@@ -961,6 +1096,7 @@ fn build_call(
             None => None,
         },
         failed: target.failed.clone(),
+        judged_by_read: target.judged_by_read,
         masked: target.mask.is_some(),
     })
 }
@@ -1155,6 +1291,7 @@ pub fn finish_then(
         wait: None,
         then: None,
         failed: then.failed.clone(),
+        judged_by_read: false,
         masked: false,
     })
 }
@@ -1313,9 +1450,16 @@ pub fn plan_create(
         return Err(format!("`{}` has no `create`", definition.kind));
     };
     check_names(definition, desired)?;
-    let entries = entries_for(definition, desired, "create");
+    let carried = with_piece_stand_ins(definition, desired);
+    let entries = entries_for(definition, &carried, "create");
     let writers = writer_paths(definition, "create");
-    let mut call = build_call("create", create, (&entries, &writers), context)?;
+    let mut call = build_call(
+        "create",
+        create,
+        (&entries, &writers),
+        context,
+        definition.id_is_pieces(),
+    )?;
     // A property the create takes only in a parameter (a language, in its path) is carried by it as
     // much as one in its body, money included: a create that carries a property marked `money` is
     // held without `--allow-spending` whichever way the value reaches the call ("A guard on
@@ -1347,6 +1491,44 @@ pub fn plan_create(
         .map(|(name, _)| name.clone())
         .collect();
     Ok((call, left))
+}
+
+/// The values a create carries: the project's, and, for a kind with `id: pieces`, the default of each piece of
+/// the new item's ID that the project leaves out and the create writes into its body (an entry with no context
+/// has an empty one). An update and a removal name the item by every piece of its ID, so a create names it by
+/// every piece too, and the three calls name one item alike ("An ID made of pieces" in `docs/13`).
+fn with_piece_stand_ins<'a>(
+    definition: &Definition,
+    desired: &'a [(String, Value)],
+) -> std::borrow::Cow<'a, [(String, Value)]> {
+    let Some(create) = definition
+        .create
+        .as_ref()
+        .filter(|_| definition.id_is_pieces())
+    else {
+        return std::borrow::Cow::Borrowed(desired);
+    };
+    let mut values: Option<Vec<(String, Value)>> = None;
+    for name in &create.id_from {
+        if desired.iter().any(|(n, _)| n == name) {
+            continue;
+        }
+        let Some(property) = definition.property(name) else {
+            continue;
+        };
+        let Some(default) = &property.default else {
+            continue;
+        };
+        if property.write.iter().any(|r| r.target == "create") {
+            values
+                .get_or_insert_with(|| desired.to_vec())
+                .push((name.clone(), default.clone()));
+        }
+    }
+    match values {
+        Some(values) => std::borrow::Cow::Owned(values),
+        None => std::borrow::Cow::Borrowed(desired),
+    }
 }
 
 /// Whether the create of an item named by the project has nothing to carry: its body is JSON,
@@ -1382,7 +1564,14 @@ pub fn plan_remove(
     context: &ParamContext<'_>,
 ) -> Result<Option<WriteCall>, String> {
     match &definition.remove {
-        RemoveDef::Call(target) => build_call("remove", target, (&[], &[]), context).map(Some),
+        RemoveDef::Call(target) => build_call(
+            "remove",
+            target,
+            (&[], &[]),
+            context,
+            definition.id_is_pieces(),
+        )
+        .map(Some),
         RemoveDef::None | RemoveDef::Set(_) => Ok(None),
     }
 }
@@ -1444,6 +1633,7 @@ pub fn plan_order(
         wait: None,
         then: None,
         failed: order.failed.clone(),
+        judged_by_read: false,
         masked: false,
     }))
 }
@@ -1613,7 +1803,13 @@ pub fn plan_update_target(
         ..*context
     };
     let writers = writer_paths(definition, name);
-    let mut call = build_call(name, target, (&entries, &writers), &call_context)?;
+    let mut call = build_call(
+        name,
+        target,
+        (&entries, &writers),
+        &call_context,
+        definition.id_is_pieces(),
+    )?;
     for (property_name, property) in &definition.properties {
         let Some((_, desired)) = changed.iter().find(|(n, _)| n == property_name) else {
             continue;

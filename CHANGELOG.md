@@ -1,5 +1,39 @@
 # Changelog
 
+## 0.3.0 (2026-12-03)
+
+Update with `rokit update nightcycle/rollout`.
+
+### Before you update
+
+- **A label may not hold `~`** any more: rollout keeps it for its own records. A project with such a label is refused, with its location; rename it with `rollout state mv <section>.<old> <section>.<new> --env <name>` as well as in the file, or the next plan removes the old item and makes a new one.
+
+### Added
+
+- **Localization table entries** (`localizationEntries`): the text a game shows and its translations, from `rollout.yml`:
+
+  ```yaml
+  localizationEntries:
+    playButton:
+      table: "<the table's ID>"
+      key: Menu.Play
+      source: Play
+      translations: { es: Jugar, fr: Jouer, de: null }   # null takes a translation away
+  ```
+
+  Each entry names its table by ID; the guide says how to find an experience's table with a documented call (Roblox does not let a table be made any other way today: its call answers `503 Feature is disabled`). A locale the project leaves out is kept as Roblox has it. A translation's locale must be one of the experience's languages (`languages.<locale>`); when Roblox refuses one, the entry is still made and the translation reported. Made, changed, translated and removed against Roblox on 2026-12-03: every property is `verified`. See [Localization table entries](docs/guide/project-file.md#localization-table-entries).
+- Definition format: an ID made of escaped pieces (`id: pieces`), a list made for each value the project names (`list.scope`), a merged map Roblox keeps as a list (`as-list`, with `delete-in`), a call whose reported failures the confirming read judges (`judged-by-read`), and a `uuid` property type. See `docs/13-resource-definitions.md`.
+
+### Changed
+
+- **Projects with several environments are safer.** A second environment's import matches a shared label exactly first and never guesses; a custom signal is never created in, changed in or removed from a scoring configuration that environment's experience does not list; a localization table that two environments name is held in both, whatever their order. Give each environment its own `scoringConfiguration` and `table` as overrides.
+- **Replacements of entries are careful.** The old entry is removed only once the table lists the new one as its own row, and is kept, as a record of its own, while the new entry still lacks what Roblox refused.
+
+### Known limits
+
+- A localization entry whose key differs only in case from another is held until it is known how Roblox compares keys.
+- An unattended job for a project with several environments, or split into files, should stop on a plan that has a note (`rollout plan --json`, `notes`), as the example deploy job in [Continuous deployment](docs/guide/continuous-deployment.md) does.
+
 ## 0.2.0 (2026-12-03)
 
 Update with `rokit update nightcycle/rollout` (or `rokit add nightcycle/rollout` in a new project).

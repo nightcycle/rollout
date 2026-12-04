@@ -1267,7 +1267,7 @@ impl Reader<'_> {
         let folder = folder_of(path);
         match held {
             Held::Kind => {
-                let label = label_from_name(&name, path, &definition.kind)
+                let label = label_from_name(&name, path, (&definition.kind, key))
                     .map_err(|message| invalid(&include.location, message))?;
                 let mut value = Value::Object(body);
                 rebase_files(definition, &mut value, folder);
@@ -1284,6 +1284,15 @@ impl Reader<'_> {
                         return Err(invalid(
                             &include.location,
                             format!("{path}: a label cannot be empty"),
+                        ));
+                    }
+                    if label.contains(crate::leftover::RESERVED) {
+                        return Err(invalid(
+                            &include.location,
+                            format!(
+                                "{path}: {}",
+                                crate::leftover::reserved_label_message(key, &label)
+                            ),
                         ));
                     }
                     rebase_files(definition, &mut value, folder);
@@ -1747,7 +1756,11 @@ fn held_by(
 
 /// The label a file of one resource adds under a section: the part of its name before
 /// `.<kind>.yml`, which must be a label the project could write.
-fn label_from_name(name: &str, path: &str, kind: &str) -> Result<String, String> {
+fn label_from_name(
+    name: &str,
+    path: &str,
+    (kind, section): (&str, &str),
+) -> Result<String, String> {
     if name.is_empty() {
         return Err(format!(
             "{path}: the name has nothing before .{kind}.yml, and that part is the label"
@@ -1756,6 +1769,12 @@ fn label_from_name(name: &str, path: &str, kind: &str) -> Result<String, String>
     if name.contains('.') {
         return Err(format!(
             "{path}: the part of the name before .{kind}.yml is the label, and `{name}` has a dot in it; a label has none"
+        ));
+    }
+    if name.contains(crate::leftover::RESERVED) {
+        return Err(format!(
+            "{path}: {}",
+            crate::leftover::reserved_label_message(section, name)
         ));
     }
     if name == INCLUDE_KEY {

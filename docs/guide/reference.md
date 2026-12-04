@@ -1116,6 +1116,37 @@ localizedThumbnails:
 | `altText` | string |  | `""` | needs a cookie to read; in doubt: Roblox's document lists errors 19 (New name is null or whitespaces or new name/description is too long) and 20 (New name or description is moderated) for this call, and does not say what an empty text does or how long the text may be. |
 | `moderation` | enum | `approved`, `pendingReview`, `unavailable`, `rejected`, `error` |  | read-only; needs a cookie to read |
 
+## `localizationEntries`
+
+An entry of a localization table: a piece of text the game shows, with its translations.
+
+The label is your choice. `rollout import` derives a label from `item` at `/identifier/key`, in lower camel case.
+
+Roblox lists these a table at a time and has no list of the tables, so `rollout import` reads the items of each table the project names, and of each one state's items are in.
+rollout can create one.
+Removing one from the project calls Roblox to remove it (`PATCH localizationtables/v1/localization-table/tables/{tableId}`), then drops it from state. Roblox's document does not say whether a deleted entry can be recovered, or whether its translations go with it.
+rollout does not manage the order of items.
+
+```yaml
+localizationEntries:
+  example:
+    table: "3f2c0a52-5b0f-4d6a-9c1e-7a5b8e2d4f10"
+    key: "..."
+    context: "..."
+    source: "..."
+    example: "..."
+    translations: {}
+```
+
+| Property | Type | Values | Default | Notes |
+|---|---|---|---|---|
+| `table` | uuid |  |  | set at creation only; changing it replaces the item; in doubt: Roblox's document says that creating a table does not give any experience access to it and that more setup is needed, lists errors 3 (the table ID is invalid), 4 (the table does not exist) and 14 (the game ID is invalid) for the calls that name one, and a refusal for a caller without permission, and has no call that reads which tables an experience uses, so whether this experience may use this table is known only when a call is made. Seen live on 2026-12-03: the sandbox's automatic table, found with the autolocalization call, took every call; a table made by another means was not tried, and Roblox's call that makes a table answered 503 Feature is disabled. |
+| `key` | string |  | `""` | set at creation only; changing it replaces the item; Roblox leaves it out while unset; in doubt: Roblox's document does not say whether an entry may have an empty key, context or source, whether an entry whose context is empty is the one that has none, which rollout sends as "" in a create, an update and a removal alike (an entry with a context and a source ran live on 2026-12-03; one with either empty has not), or whether the list shows entries of every format: every call says the format Legacy, which the list takes as its default. Seen live on 2026-12-03: the list gave the format as `null` in an entry's identifier, and the calls that named the entry with Legacy found it all the same; whether an entry in another format is listed, or is named by a call that says Legacy, is not known. It does not say whether Roblox compares the parts of an identifier without case, so a create whose ID differs from a listed entry's only in case (`play` beside `Play`) is held until a live run shows how Roblox compares keys. |
+| `context` | string |  | `""` | set at creation only; changing it replaces the item; Roblox leaves it out while unset |
+| `source` | string |  | `""` | set at creation only; changing it replaces the item; Roblox leaves it out while unset |
+| `example` | string |  | `""` | Roblox leaves it out while unset; in doubt: Roblox's document does not say what an empty example does, or whether it clears one. A new example and a changed one ran live on 2026-12-03. |
+| `translations` | json |  | `{}` | a map that Roblox keeps as a list: rollout sets the entries the project lists, leaves every other entry as Roblox has it, and takes away an entry the project sets to `null`; Roblox leaves it out while unset; in doubt: Roblox's document does not say what an update does to a translation it leaves out, what the deletion flag does to a translation the entry does not have (rollout sends none: a locale the entry lacks is no change), or whether a translation's text may be empty. Seen live on 2026-12-03: a translation was made, changed and taken away through rollout and read back; a deletion sent with no text was refused (HTTP 500, An unknown error occurred) and the same deletion with the translation's text took it away, so rollout sends the text Roblox has beside the flag; an update that took a translation away and set the entry's example in one call did not write the example, so the translations to take away go in a call of their own, after the call that carries the other changes; and a create with a translation whose locale was not one of the experience's languages was answered 200 with the entry listed in failedEntriesAndTranslations (errorCode 0, LocalizationTargetNotSupported) while the entry was made with no translations, so a translation's locale must be one of the experience's languages (languages.<locale> in the project). The answer lists the entries and translations that failed, each with an error code and a message; rollout reads the entry back to see what was made, binds an entry the list shows, confirms each property the read shows written, and reports each it does not show as not written, with that error. |
+
 ## Not in this page
 
 What has been proven live is in the [README coverage table](../../README.md#what-rollout-implements-today).

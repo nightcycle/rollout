@@ -981,6 +981,45 @@ fn builtins_generate_in_order_every_example_parses_and_repository_page_is_curren
 }
 
 #[test]
+fn a_list_made_for_each_value_and_a_map_kept_as_a_list_say_so_in_the_reference() {
+    let (page, _) = builtin_page().unwrap();
+    let section = page
+        .split("## `localizationEntries`")
+        .nth(1)
+        .unwrap()
+        .split("\n## ")
+        .next()
+        .unwrap();
+    // Import reads the tables the project names, since Roblox has no list of them.
+    assert!(section.contains("Roblox lists these a table at a time and has no list of the tables, so `rollout import` reads the items of each table the project names, and of each one state's items are in."), "{section}");
+    // Every other kind still says what it said of its list.
+    assert!(
+        !section.contains("`rollout import` can discover items of this kind."),
+        "{section}"
+    );
+    assert!(page.contains("`rollout import` can discover items of this kind."));
+    // The translations are a map kept as a list: a `null` takes one away, unlike a map merged into.
+    assert!(section.contains("a map that Roblox keeps as a list: rollout sets the entries the project lists, leaves every other entry as Roblox has it, and takes away an entry the project sets to `null`"), "{section}");
+    assert!(
+        !section.contains("so an update cannot take an entry away"),
+        "{section}"
+    );
+    assert!(page.contains("so an update cannot take an entry away"));
+    // The table and the identifier are set at creation, and changing one replaces the entry.
+    for name in ["table", "key", "context", "source"] {
+        let row = section
+            .lines()
+            .find(|line| line.starts_with(&format!("| `{name}` |")))
+            .unwrap_or_else(|| panic!("no row for {name}"));
+        assert!(
+            row.contains("set at creation only; changing it replaces the item"),
+            "{row}"
+        );
+    }
+    assert!(!section.contains("needs a cookie"), "{section}");
+}
+
+#[test]
 fn a_property_in_doubt_has_its_sentence_in_the_notes() {
     let mut definition = Definition::from_yaml_str(LABELLED).unwrap();
     for (name, property) in &mut definition.properties {

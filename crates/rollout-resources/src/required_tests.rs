@@ -125,6 +125,7 @@ fn call_with(op: &str, body: WriteBody, masked: bool) -> WriteCall {
         wait: None,
         then: None,
         failed: None,
+        judged_by_read: false,
         masked,
     }
 }

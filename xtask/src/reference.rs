@@ -235,7 +235,17 @@ fn naming(definition: &Definition, comments: &Comments) -> String {
 }
 
 fn lifecycle(definition: &Definition, comments: &Comments) -> Result<String, String> {
-    let mut lines = vec![if definition.list.is_some() {
+    let mut lines = vec![if let Some(scope) = definition
+        .list
+        .as_ref()
+        .and_then(|list| list.scope.as_ref())
+    {
+        // Roblox has no list of the values to discover, so import reads the ones the project names.
+        format!(
+            "Roblox lists these a {property} at a time and has no list of the {property}s, so `rollout import` reads the items of each {property} the project names, and of each one state's items are in.",
+            property = scope.property
+        )
+    } else if definition.list.is_some() {
         "`rollout import` can discover items of this kind.".to_owned()
     } else if definition.singleton {
         "`rollout import` does not list this singleton.".to_owned()
@@ -432,7 +442,11 @@ fn notes(
         notes.push("can only be added to: rollout adds the elements the project lists that Roblox lacks, and never removes one".to_owned());
     }
     if property.merge {
-        notes.push("a map that Roblox merges into: rollout sets the entries the project lists and leaves every other entry as Roblox has it, so an update cannot take an entry away".to_owned());
+        if property.as_list.as_ref().is_some_and(|form| form.deletes()) {
+            notes.push("a map that Roblox keeps as a list: rollout sets the entries the project lists, leaves every other entry as Roblox has it, and takes away an entry the project sets to `null`".to_owned());
+        } else {
+            notes.push("a map that Roblox merges into: rollout sets the entries the project lists and leaves every other entry as Roblox has it, so an update cannot take an entry away".to_owned());
+        }
     }
     if property.text_elements {
         notes.push("a list of text: a whole number in it is written as its digits".to_owned());
@@ -551,6 +565,7 @@ fn sample(property: &PropertyDef) -> Result<Value, String> {
         PropertyKind::Number => json!(1.5),
         PropertyKind::Boolean => json!(true),
         PropertyKind::Time => json!("2026-01-01T00:00:00Z"),
+        PropertyKind::Uuid => json!("3f2c0a52-5b0f-4d6a-9c1e-7a5b8e2d4f10"),
         PropertyKind::Enum { values } => json!(values.first().ok_or("An enum has no values")?.name),
         PropertyKind::Flags { members } => {
             json!([members.first().ok_or("A flags property has no members")?.0])

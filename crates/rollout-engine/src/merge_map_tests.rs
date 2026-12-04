@@ -97,6 +97,8 @@ async fn planned(env: &Env, sections: &Map<String, Value>) -> Plan {
             state: &state(),
             universe: "100",
             project_dir: Path::new(env!("CARGO_MANIFEST_DIR")),
+            other_tables: &[],
+            unknown_tables: &[],
         },
     )
     .await
@@ -113,6 +115,8 @@ async fn applied(env: &Env, sections: &Map<String, Value>) -> ApplyReport {
             sections,
             universe: "100",
             project_dir: Path::new(env!("CARGO_MANIFEST_DIR")),
+            other_tables: &[],
+            unknown_tables: &[],
             options: ApplyOptions {
                 allow_purchases: false,
                 allow_spending: false,
@@ -369,6 +373,8 @@ async fn an_import_writes_the_weights_roblox_has_and_leaves_out_an_empty_map() {
                 definitions: &[definition("scoringConfiguration")],
                 universe: "100",
                 project_dir: Path::new(env!("CARGO_MANIFEST_DIR")),
+                other_tables: &[],
+                unknown_tables: &[],
                 state: &State::new(),
                 options: ImportOptions {
                     download_files: false,

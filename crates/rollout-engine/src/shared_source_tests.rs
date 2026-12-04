@@ -206,6 +206,8 @@ async fn run_plan(env: &Env, project: Value) -> Plan {
             state: &State::new(),
             universe: "100",
             project_dir: &env.dir,
+            other_tables: &[],
+            unknown_tables: &[],
         },
     )
     .await
@@ -220,6 +222,8 @@ async fn run_import(env: &Env) -> ImportResult {
             definitions: &definitions,
             universe: "100",
             project_dir: &env.dir,
+            other_tables: &[],
+            unknown_tables: &[],
             state: &State::new(),
             options: ImportOptions {
                 download_files: false,
@@ -409,6 +413,8 @@ async fn the_read_that_confirms_a_write_calls_the_shared_source_again() {
             sections: &sections,
             universe: "100",
             project_dir: &env.dir,
+            other_tables: &[],
+            unknown_tables: &[],
             options: ApplyOptions {
                 allow_purchases: false,
                 allow_spending: false,
