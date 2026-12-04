@@ -1117,6 +1117,21 @@ With a binary built from `212fa23`, against the sandbox, state local in a throwa
 
 So matching a found thumbnail to a project label by the bytes of its file (round 30) and recording a file already at the import's path whose bytes match (round 29) never succeed for a homepage thumbnail: an import after state is lost binds by place, and a label whose file was uploaded is planned as a create. The plan shows it before anything is sent.
 
+### Adopting a homepage thumbnail after round 31, on 2026-12-04
+
+With a binary built from `1619275`, against the sandbox, state local in a throwaway project; one plain 1920 by 1080 PNG made for the run.
+
+| Step | When | What was planned and sent | What it showed |
+|---|---|---|---|
+| X1 | 01:42 | `homepageThumbnails.hero` created | Made, no changes after. |
+| X2 | 01:43 | State set aside; `rollout import` | Bound the thumbnail as `homepageThumbnail` and **printed the note for `hero.image`**: no item bound, the next plan uploads, Roblox re-encodes, and the commands that adopt. The plan was `+ hero (create)`. |
+| X3 | 01:43 | `state mv` to `hero`, `state bind … --file-is-current`, the imported label taken out | The bind said what it recorded. |
+| X4 | 01:44 | `rollout import` a second time (to restore downloads the director had deleted) | **Import replaced the adopted file record** with one for its own download (`assets/homepageThumbnails/hero/image.png`), though `rollout.yml` still names `art/hero.png`; the next plan was `-/+ hero (replace)`, "the local file changed". Not applied. |
+| X5 | 01:44 | `state bind … --file-is-current` again; plan; apply | Plan: no changes, with the `(file identity)` note. **The apply changed nothing on Roblox and recorded the identity**; no `unread` left; the next plan had no changes and no note. |
+| X6 | 01:45 | The label taken out | Removed (the plan named only it); the list empty after. |
+
+So adoption works and uploads nothing; a second import over an adopted label undoes it (X4). Told to the twenty-eighth reading.
+
 ## Tests
 
 ### Unit tests
