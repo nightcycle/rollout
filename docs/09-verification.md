@@ -634,6 +634,18 @@ Its judgement: `localizationEntries` **not fit for unattended use** (finding 1 i
 
 Round 26, committed at 19:40 after the gate (3,813 tests; 75 verified), fixed all of them, each code fix with a test seen to fail first where the code it tests existed: a replacement whose create listed a failure keeps the old entry; a table that two environments resolve is held in both, whatever their order; an additional import takes an exact match first, substitutes only for a label whose place this environment does not list, and gives a new label when more than one could take an item; two creates that differ only in case are both held; `~` is reserved in labels, and a leftover record carries the new entry's ID and waits for it; an entry's translation deletions go in a call of their own after its other changes (`delete-in`); `translations` is verified. Not run live since; not read by a reviewer.
 
+**The twenty-third reading** (received by 20:00 on 2026-12-03), of round 26 (`8cd53d8`) alone, by a sixteenth Claude Opus agent new to the code. The twenty-first and twenty-second readings' repros are all closed, and it found no regression in older kinds. It found, each reproduced but the fifth:
+
+| # | Finding |
+|---|---|
+| 1 | When an import cannot decide, or a shared custom signal has no override, a second environment's apply creates the signal in the first environment's scoring configuration and binds its ID: nothing holds a call into a configuration this environment's list does not return. Partly so since 0.2.0. |
+| 2 | A record kept because a replacement's create listed a failure is removed on the next run, as soon as the table lists the new entry, though the new entry still lacks what Roblox refused. |
+| 3 | After `state mv`, a held record's first way out names the old label, and following it deletes the entry it means to keep. |
+| 4 | The `~` refusal does not say to rename with `rollout state mv`. |
+| 5 | Other environments' tables are worked out under this run's fragment variables, which can hold every entry in every environment (nothing is sent). |
+
+Its judgement: **`dev` not to be released as it stands** (findings 1 to 3, each small); `localizationEntries` fit for unattended creates, updates and removals in one environment, not for replacements until finding 2 is fixed; the engine fit for everything else **except custom signals in a project with more than one environment** (finding 1). All five are in round 27.
+
 ### First live writes on 2026-12-01
 
 With the owner's go-ahead, given the same day. Run by the director through the real binary, built from the commit the reviewer judged fit for it (`27dedcf`, with only documents after it), against the sandbox experience alone, one step at a time with a plan read before each apply. State was kept in a data store in the sandbox throughout. The steps are those of `docs/15-first-live-writes.md`. Steps 16 to 18 were run on a binary built from `6e7dcfa`, which reads with the cookie when the key is refused. Step 20 (a translator) was run later the same day, once the owner had named a second account; it is recorded further down. Step 21 (a plugin) has not been run: it needs the ID of a plugin the test account owns.
