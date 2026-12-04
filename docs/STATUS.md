@@ -1,6 +1,6 @@
 # Status
 
-Last updated: 2026-12-03 20:33
+Last updated: 2026-12-03 20:51
 
 ## Progress
 
@@ -51,7 +51,7 @@ The live results are in `docs/09-verification.md`.
 
 | Work | Implementer | Milestone | Started |
 |---|---|---|---|
-| The twenty-fourth reading, of round 27, before 0.3.0 | Claude Opus | M8 | 20:31 |
+| Round 28, the twenty-fourth reading's findings, the last before 0.3.0: a `~refused` record judged by its label's entry; a table shared through a variable-chosen fragment; the group hold's advice | Claude Sonnet | M8 | 20:51 |
 
 ## Next
 
@@ -81,7 +81,7 @@ The API key, the cookie and a sandbox experience are in `.env` as of 2026-12-01.
 
 ## Known problems
 
-- **`dev` is not to be released until the twenty-fourth reading** has read round 27 (2026-12-03).
+- **`dev` is to be released as 0.3.0 once round 28 is in** (the twenty-fourth reading's condition: its finding 1 fixed, with a test).
 - **`localizationEntries` has not run live**, and round 23 (which fixed the twentieth reading's findings) has not been read by a reviewer yet: do not use the kind unattended.
 - **A project split into files** is fit to run unattended, by the nineteenth reading, on the earlier conditions and two more: the job stops on a plan that has a note (the deploy example does), and import is run with CI's values of the variables and its change read.
 - **Fit for unattended use in one arrangement, by the eighth, ninth and tenth reviews: state in a data store, and one job at a time.** The CI system must run one rollout job at a time for an environment, with every writer in that one group (the deploy job, `rollout import`, the `state` commands, a person's own apply), and the machines' clocks must agree to within a minute. The tenth review (received by 22:47) found nothing that makes the engine send a write wrongly or twice on its own, and four things a person's action can turn into harm; the one to know until round 11 lands: **settle a create a run left pending (`rollout state bind` or `unbind`) before renaming or removing its label**, or the next apply can create it a second time. A killed job's lock holds the next job off for up to eleven minutes: queue jobs rather than cancel them. **Not fit for jobs that overlap**: no lease can recall a request Roblox has already been sent. **Local state** only on one machine with a state directory that persists.
@@ -119,6 +119,7 @@ Newest first. One line per handoff.
 
 | Date | Agent | What changed | For the next agent |
 |---|---|---|---|
+| 2026-12-03 20:51 | Claude (director) | The twenty-fourth reading recorded (`docs/09`): every earlier repro closed; release as 0.3.0 once its finding 1 is fixed; four findings, all in round 28. | After round 28: the gate, CI, the version 0.3.0, `CHANGELOG.md`, pull request to `main`, merge, tag, publish. |
 | 2026-12-03 20:33 | Claude (director) | Round 27's group hold run live (`docs/09`, "Custom signals through round 27's group hold"): signals made in the sandbox's own configurations; one naming a configuration the sandbox lacks held at plan time; everything removed in one apply. | |
 | 2026-12-03 20:31 | Claude (director) | Round 27 committed after the gate (3,834 tests), by a Claude Sonnet worker: the twenty-third reading's five findings (`docs/09`). The twenty-fourth reading started. | A plan that only removes custom signals now reads their list once more. A signal whose configuration was deleted by hand needs `rollout state unbind`. |
 | 2026-12-03 20:00 | Claude (director) | The twenty-third reading recorded (`docs/09`): earlier repros closed, no regression; five findings, three to fix before a release. Round 27 started. | After round 27, release 0.3.0 if a short reading of it finds nothing that writes wrongly. |

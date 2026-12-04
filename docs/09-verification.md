@@ -648,6 +648,17 @@ Its judgement: **`dev` not to be released as it stands** (findings 1 to 3, each 
 
 Round 27, committed at 20:31 after the gate (3,834 tests), fixed all five, each code fix with a test seen to fail first where the code it tests existed: a create, update, replacement or removal of a kind in groups (custom signals) whose group this environment's list does not return is held, with the override to give; a record kept because a replacement's create listed a failure (`~refused`) waits until the new entry holds what the project sets; a hold's first way out names the label state binds to the new entry; the `~` refusal gives the `rollout state mv` that renames safely; other environments' tables are worked out only from what no variable chooses, with a note for what cannot be told. Not run live.
 
+**The twenty-fourth reading** (received by 20:50 on 2026-12-03), of round 27 (`49c0e20`) alone, by a seventeenth Claude Opus agent new to the code. All twenty repros of the three readings before it are closed, and it found no regression in a project with one environment and no fragments. It found, each reproduced:
+
+| # | Finding |
+|---|---|
+| 1 | A `~refused` record is removed whenever any planned resource with the new entry's ID has no change, and a skipped or held label counts, so in some runs (a key changed twice with a translation refused both times, or a key reverted) the old entry is deleted while the label's change is still refused. |
+| 2 | A table every environment reads through a fragment a variable chooses (with a default no run sets) is held in none of them, so a second environment can bind and later delete the first's entries; a note is printed on every such run. |
+| 3 | The group hold's advice is wrong for a removal and for a label state already binds to another environment's signal: the way out is `rollout state unbind`, which it does not name. |
+| 4 | A `~refused` record whose new entry a later replacement removed waits forever (nothing lost). |
+
+Its judgement: **release `dev` as 0.3.0 once finding 1 is fixed, with a test**; custom signals fit for unattended use in one environment and in several (each shared label given its own `scoringConfiguration` as an override, or bound); localization entries fit for creates, updates and removals, and for replacements once finding 1 is fixed; with several environments each `table` set as an override in `rollout.yml` and the job stopping on a plan with a note. All four are in round 28.
+
 ### First live writes on 2026-12-01
 
 With the owner's go-ahead, given the same day. Run by the director through the real binary, built from the commit the reviewer judged fit for it (`27dedcf`, with only documents after it), against the sandbox experience alone, one step at a time with a plan read before each apply. State was kept in a data store in the sandbox throughout. The steps are those of `docs/15-first-live-writes.md`. Steps 16 to 18 were run on a binary built from `6e7dcfa`, which reads with the cookie when the key is refused. Step 20 (a translator) was run later the same day, once the owner had named a second account; it is recorded further down. Step 21 (a plugin) has not been run: it needs the ID of a plugin the test account owns.
