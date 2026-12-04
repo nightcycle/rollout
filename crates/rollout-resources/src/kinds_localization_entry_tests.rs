@@ -194,9 +194,15 @@ fn the_properties_are_the_table_the_identifier_the_example_and_the_translations(
     // The table has no default: the project names it.
     assert_eq!(definition.property("table").unwrap().default, None);
     assert!(definition.property("table").unwrap().in_create_params);
-    // Nothing here has run against Roblox.
+    // The entry was made, read back, changed and removed live on 2026-12-03, except a translation's
+    // deletion, which has not run since its fix: `translations` is the one property still documented.
     for (name, property) in &definition.properties {
-        assert_eq!(property.verified, Verified::Documented, "{name}");
+        let expected = if name == "translations" {
+            Verified::Documented
+        } else {
+            Verified::Verified
+        };
+        assert_eq!(property.verified, expected, "{name}");
     }
 }
 

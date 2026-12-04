@@ -199,8 +199,15 @@ fn the_key_the_value_and_the_flag_are_three_fields_of_an_object() {
 #[test]
 fn as_list_is_only_for_a_json_property_that_is_merged_into_and_has_no_each() {
     let (location, message) = parse_err(&with(
-        "  example:\n    type: string\n",
-        "  example:\n    type: string\n    as-list: { key: /a, value: /b }\n",
+        "  example:
+    verified: verified
+    type: string
+",
+        "  example:
+    verified: verified
+    type: string
+    as-list: { key: /a, value: /b }
+",
     ));
     assert_eq!(location, "properties.example.as-list");
     assert_eq!(message, "`as-list` is only allowed on a `json` property");
@@ -671,4 +678,65 @@ fn a_map_merged_into_that_is_not_kept_as_a_list_is_still_a_map_on_the_wire() {
             .as_list
             .is_none()
     );
+}
+
+// ---------------------------------------------- a deletion carries the text Roblox has (round 25)
+
+fn held(map: Value, live: Value) -> Value {
+    let definition = entries();
+    let mut values = vec![("translations".to_owned(), map)];
+    carry_held_text(
+        &definition,
+        &mut values,
+        &[("translations".to_owned(), live)],
+    );
+    values.remove(0).1
+}
+
+/// The live run of 2026-12-03 (E4): a deletion needs the translation's text. A `null` for a locale that
+/// Roblox has becomes a deletion that carries the text; one for a locale it has no text for stays plain.
+#[test]
+fn a_deletion_takes_the_text_roblox_has_and_only_that() {
+    let marked = held(
+        json!({"es": null, "fr": null, "de": "Hallo"}),
+        json!({"es": "Buenas", "de": "Hallo"}),
+    );
+    assert_eq!(
+        marked,
+        json!({"es": {"delete": "Buenas"}, "fr": null, "de": "Hallo"})
+    );
+}
+
+/// A property whose `as-list` has no deletion flag is left alone, and so is a value that is not a map.
+#[test]
+fn a_map_without_a_deletion_flag_is_not_changed() {
+    let text = with(
+        "as-list: { key: /locale, value: /translationText, delete: /delete }",
+        "as-list: { key: /locale, value: /translationText }",
+    );
+    let definition = Definition::from_yaml_str(&text).unwrap();
+    let mut values = vec![("translations".to_owned(), json!({"es": "Hola"}))];
+    carry_held_text(
+        &definition,
+        &mut values,
+        &[("translations".to_owned(), json!({"es": "Hola"}))],
+    );
+    assert_eq!(values[0].1, json!({"es": "Hola"}));
+}
+
+/// `judged-by-read` is read on create and update targets, and needs `failed`; a removal refuses it.
+#[test]
+fn judged_by_read_is_read_and_refused_where_it_means_nothing() {
+    let definition = entries();
+    assert!(definition.create.as_ref().unwrap().judged_by_read);
+    assert!(definition.update[0].1.judged_by_read);
+    assert!(matches!(&definition.remove, RemoveDef::Call(c) if !c.judged_by_read));
+    let (location, message) = parse_err(&with(
+        "  failed: /failedEntriesAndTranslations\n  judged-by-read: true\n  fixed:\n    /entries/0/identifier/entryFormat: Legacy\n",
+        "  judged-by-read: true\n  fixed:\n    /entries/0/identifier/entryFormat: Legacy\n",
+    ));
+    assert!(location.ends_with("judged-by-read"), "{location}");
+    assert!(message.contains("needs `failed`"), "{message}");
+    let (location, _) = parse_err(&with("  caution:", "  judged-by-read: true\n  caution:"));
+    assert!(location.ends_with("judged-by-read"), "{location}");
 }

@@ -491,7 +491,7 @@ fn without_doubts_there_is_no_count_no_list_and_no_status_suffix() {
 fn the_built_in_readme_block_lists_the_remaining_doubts_in_table_order() {
     let block = builtin_block().unwrap();
     assert!(block.contains(
-        "33 kinds, 270 properties: 177 documented, 24 probed, 69 verified, 23 in doubt."
+        "33 kinds, 270 properties: 172 documented, 24 probed, 74 verified, 23 in doubt."
     ));
     let list = block.split("**In doubt.**").nth(1).unwrap();
     let names: Vec<_> = list
@@ -596,14 +596,15 @@ fn localization_entries_are_read_for_the_tables_the_project_names_and_need_no_co
         table.contains("Can be listed, created and updated. Roblox lists these a table at a time, so rollout reads the ones the project names. Removing one calls Roblox, then drops it from state."),
         "{table}"
     );
-    // Nothing has run against Roblox, and every write takes a key: no property needs the cookie. The
-    // table and the identifier are set when an entry is made, since Roblox has no call that changes them.
+    // The entry ran live on 2026-12-03 but its translations, whose deletion has not run since the fix, and
+    // every write takes a key: no property needs the cookie. The table and the identifier are set when an
+    // entry is made, since Roblox has no call that changes them.
     for line in [
-        "| `table` | uuid | ✅ | ✅ | ✅ (at creation) | documented, in doubt |",
-        "| `key` | string | ✅ | ✅ | ✅ (at creation) | documented, in doubt |",
-        "| `context` | string | ✅ | ✅ | ✅ (at creation) | documented |",
-        "| `source` | string | ✅ | ✅ | ✅ (at creation) | documented |",
-        "| `example` | string | ✅ | ✅ | ✅ | documented, in doubt |",
+        "| `table` | uuid | ✅ | ✅ | ✅ (at creation) | verified, in doubt |",
+        "| `key` | string | ✅ | ✅ | ✅ (at creation) | verified, in doubt |",
+        "| `context` | string | ✅ | ✅ | ✅ (at creation) | verified |",
+        "| `source` | string | ✅ | ✅ | ✅ (at creation) | verified |",
+        "| `example` | string | ✅ | ✅ | ✅ | verified, in doubt |",
         "| `translations` | json | ✅ | ✅ | ✅ | documented, in doubt |",
     ] {
         assert!(table.contains(line), "{line}: {table}");

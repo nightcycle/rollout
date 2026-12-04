@@ -166,8 +166,8 @@ fn a_piece_of_an_id_the_item_does_not_have_is_an_error_that_names_the_parameter(
 #[test]
 fn a_piece_is_written_as_digits_with_no_sign_and_no_leading_zero() {
     let text = with(
-        "params: { tableId: $id.0, gameId: $experience.id }\n    body: json\n    failed: /failedEntriesAndTranslations\n    fixed:",
-        "params: { tableId: $id.0, gameId: $experience.id }\n    body: json\n    failed: /failedEntriesAndTranslations\n    fixed:",
+        "params: { tableId: $id.0, gameId: $experience.id }\n    body: json\n    failed: /failedEntriesAndTranslations\n    judged-by-read: true\n    fixed:",
+        "params: { tableId: $id.0, gameId: $experience.id }\n    body: json\n    failed: /failedEntriesAndTranslations\n    judged-by-read: true\n    fixed:",
     );
     assert!(Definition::from_yaml_str(&text).is_ok());
     for bad in ["$id.", "$id.01", "$id.-1", "$id.x", "$id.1.2", "$id. 1"] {
@@ -760,15 +760,15 @@ fn the_projects_table_written_in_capitals_is_the_table_in_small_letters() {
 #[test]
 fn a_scope_that_is_text_may_be_a_string_or_a_uuid_and_nothing_else() {
     let (location, message) = parse_err(&with(
-        "  table:\n    type: uuid",
-        "  table:\n    type: integer",
+        "  table:\n    verified: verified\n    type: uuid",
+        "  table:\n    verified: verified\n    type: integer",
     ));
     assert_eq!(location, "list.scope.property");
     assert!(message.contains("which is text"), "{message}");
     // A string stays allowed, and then the value is not changed.
     let plain = Definition::from_yaml_str(&with(
-        "  table:\n    type: uuid",
-        "  table:\n    type: string",
+        "  table:\n    verified: verified\n    type: uuid",
+        "  table:\n    verified: verified\n    type: string",
     ))
     .unwrap();
     assert!(!plain.list.as_ref().unwrap().scope.as_ref().unwrap().uuid);

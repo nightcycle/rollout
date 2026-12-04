@@ -46,10 +46,10 @@ pub use observe::{
     observe_scheduled,
 };
 pub use plan::{
-    FilePart, ThenCall, ThenField, WaitCall, WriteBody, WriteCall, create_carries_nothing,
-    finish_then, fresh_reads, goes_out_unsaved, plan_create, plan_order, plan_remove, plan_update,
-    plan_update_target, reported_failure, sent_with, then_reads, update_targets, wire_value,
-    written_together,
+    FilePart, ThenCall, ThenField, WaitCall, WriteBody, WriteCall, carry_held_text,
+    create_carries_nothing, finish_then, fresh_reads, goes_out_unsaved, plan_create, plan_order,
+    plan_remove, plan_update, plan_update_target, reported_failure, sent_with, then_reads,
+    update_targets, wire_value, written_together,
 };
 pub use required::{MissingField, missing_required};
 pub use writes::{

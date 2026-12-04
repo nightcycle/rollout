@@ -53,7 +53,7 @@ Three phrases recur in the notes:
 
 These tables are generated from the definitions in `resources/`. The marks follow the legend above: ✅ works with an API key or with no credential, 🍪 needs a `.ROBLOSECURITY` cookie, and ❌ is not available. **Checked** says how far each property has been proven: `documented` means it matches Roblox's document and has not been run, `probed` means the read has been run against Roblox, and `verified` means a full round trip has been run. A level followed by `in doubt` marks a write that Roblox's document, or a read of the live API, gives a reason to think will be refused, and that no live write has settled; the list at the end of the tables says why.
 
-33 kinds, 270 properties: 177 documented, 24 probed, 69 verified, 23 in doubt.
+33 kinds, 270 properties: 172 documented, 24 probed, 74 verified, 23 in doubt.
 
 #### `experience`
 
@@ -549,11 +549,11 @@ Can be listed, created and updated. Roblox lists these a table at a time, so rol
 
 | Property | Type | Import | Read | Write | Checked |
 |---|---|---|---|---|---|
-| `table` | uuid | ✅ | ✅ | ✅ (at creation) | documented, in doubt |
-| `key` | string | ✅ | ✅ | ✅ (at creation) | documented, in doubt |
-| `context` | string | ✅ | ✅ | ✅ (at creation) | documented |
-| `source` | string | ✅ | ✅ | ✅ (at creation) | documented |
-| `example` | string | ✅ | ✅ | ✅ | documented, in doubt |
+| `table` | uuid | ✅ | ✅ | ✅ (at creation) | verified, in doubt |
+| `key` | string | ✅ | ✅ | ✅ (at creation) | verified, in doubt |
+| `context` | string | ✅ | ✅ | ✅ (at creation) | verified |
+| `source` | string | ✅ | ✅ | ✅ (at creation) | verified |
+| `example` | string | ✅ | ✅ | ✅ | verified, in doubt |
 | `translations` | json | ✅ | ✅ | ✅ | documented, in doubt |
 
 **Write-only.** `secrets.value` is sealed: Roblox never returns the value, so it is never read, compared or imported. It is encrypted with the experience's public key and sent when the item is created, and afterwards only when `--rewrite` names it.
@@ -579,10 +579,10 @@ Can be listed, created and updated. Roblox lists these a table at a time, so rol
 - `creatorStoreProducts.basePrice.quantity.exponent`: Roblox's document says the exponent must be -9, but its example of a free product uses an exponent of 0.
 - `localizedThumbnails.language`: Roblox's document lists error 53, Language is not supported for the game, for each call that names a language, and does not say what makes a language supported, or that a thumbnail's ID is unique across languages, which the list needs to tell which language a thumbnail is in.
 - `localizedThumbnails.altText`: Roblox's document lists errors 19 (New name is null or whitespaces or new name/description is too long) and 20 (New name or description is moderated) for this call, and does not say what an empty text does or how long the text may be.
-- `localizationEntries.table`: Roblox's document says that creating a table does not give any experience access to it and that more setup is needed, lists errors 3 (the table ID is invalid), 4 (the table does not exist) and 14 (the game ID is invalid) for the calls that name one, and a refusal for a caller without permission, and has no call that reads which tables an experience uses, so whether this experience may use this table is known only when a call is made.
-- `localizationEntries.key`: Roblox's document does not say whether an entry may have an empty key, context or source, whether an entry whose context is empty is the one that has none, which rollout sends as "" in a create, an update and a removal alike (none has run), or whether the list shows entries of every format: every call says the format Legacy, which the list takes as its default, and none has been run, so whether an entry in another format is listed, or is named by a call that says Legacy, is not known. It does not say whether Roblox compares the parts of an identifier without case, so a create whose ID differs from a listed entry's only in case (`play` beside `Play`) is held until a live run shows how Roblox compares keys.
-- `localizationEntries.example`: Roblox's document does not say what an empty example does, or whether it clears one.
-- `localizationEntries.translations`: Roblox's document does not say what an update does to a translation it leaves out, what the deletion flag does to a translation the entry does not have, or whether a translation's text may be empty. Its answer lists the entries and translations that failed, each with an error code and a message, and rollout reports any as a failure of the entry.
+- `localizationEntries.table`: Roblox's document says that creating a table does not give any experience access to it and that more setup is needed, lists errors 3 (the table ID is invalid), 4 (the table does not exist) and 14 (the game ID is invalid) for the calls that name one, and a refusal for a caller without permission, and has no call that reads which tables an experience uses, so whether this experience may use this table is known only when a call is made. Seen live on 2026-12-03: the sandbox's automatic table, found with the autolocalization call, took every call; a table made by another means was not tried, and Roblox's call that makes a table answered 503 Feature is disabled.
+- `localizationEntries.key`: Roblox's document does not say whether an entry may have an empty key, context or source, whether an entry whose context is empty is the one that has none, which rollout sends as "" in a create, an update and a removal alike (an entry with a context and a source ran live on 2026-12-03; one with either empty has not), or whether the list shows entries of every format: every call says the format Legacy, which the list takes as its default. Seen live on 2026-12-03: the list gave the format as `null` in an entry's identifier, and the calls that named the entry with Legacy found it all the same; whether an entry in another format is listed, or is named by a call that says Legacy, is not known. It does not say whether Roblox compares the parts of an identifier without case, so a create whose ID differs from a listed entry's only in case (`play` beside `Play`) is held until a live run shows how Roblox compares keys.
+- `localizationEntries.example`: Roblox's document does not say what an empty example does, or whether it clears one. A new example and a changed one ran live on 2026-12-03.
+- `localizationEntries.translations`: Roblox's document does not say what an update does to a translation it leaves out, what the deletion flag does to a translation the entry does not have, or whether a translation's text may be empty. Seen live on 2026-12-03: a translation added and one changed were written and read back; a translation's deletion sent with no text was refused (HTTP 500, An unknown error occurred) and the same deletion with the translation's text took it away, so rollout sends the text Roblox has beside the flag, which has not run live since and is why this property is not verified; and a create with a translation whose locale was not one of the experience's languages was answered 200 with the entry listed in failedEntriesAndTranslations (errorCode 0, LocalizationTargetNotSupported) while the entry was made with no translations, so a translation's locale must be one of the experience's languages (languages.<locale> in the project). The answer lists the entries and translations that failed, each with an error code and a message; rollout reads the entry back to see what was made, binds an entry the list shows, confirms each property the read shows written, and reports each it does not show as not written, with that error.
 
 <!-- coverage:end -->
 

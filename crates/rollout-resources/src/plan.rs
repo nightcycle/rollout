@@ -45,6 +45,8 @@ pub struct WriteCall {
     /// Roblox requires (see `missing_required`).
     pub masked: bool,
     pub failed: Option<String>,
+    /// As `TargetDef::judged_by_read`.
+    pub judged_by_read: bool,
 }
 
 impl WriteCall {
@@ -178,6 +180,14 @@ fn list_of_entries(form: &AsList, map: &Map<String, Value>, create: bool) -> Val
             (Value::Null, None) => continue,
             (Value::Null, Some(flag)) => put(&mut object, &form.key, Value::String(key.clone()))
                 .and_then(|()| put(&mut object, flag, Value::Bool(true))),
+            // A deletion that carries the text Roblox has: the flag goes beside the text.
+            (Value::Object(held), Some(flag)) if held_text(held).is_some() => {
+                let text = held_text(held).unwrap_or_default();
+                put(&mut object, &form.key, Value::String(key.clone()))
+                    .and_then(|()| put(&mut object, &form.value, Value::String(text.to_owned())))
+                    .and_then(|()| put(&mut object, flag, Value::Bool(true)))
+            }
+            (Value::Object(_), _) => continue,
             (text, _) => put(&mut object, &form.key, Value::String(key.clone()))
                 .and_then(|()| put(&mut object, &form.value, text.clone())),
         };
@@ -189,6 +199,49 @@ fn list_of_entries(form: &AsList, map: &Map<String, Value>, create: bool) -> Val
         }
     }
     Value::Array(items)
+}
+
+/// The member that marks an entry of a map kept as a list as a deletion that carries the text Roblox has
+/// ("A map kept as a list" in `docs/13`). It exists only between `carry_held_text` and the body: what the
+/// project writes, and what a plan shows, is `null`.
+const HELD_MEMBER: &str = "delete";
+
+fn held_text(held: &Map<String, Value>) -> Option<&str> {
+    match (held.len(), held.get(HELD_MEMBER)) {
+        (1, Some(Value::String(text))) => Some(text),
+        _ => None,
+    }
+}
+
+/// Give each deletion in a map kept as a list the text Roblox has for its key, as the plan read it
+/// (`held` is the live map of each property, by name), so that the body sends the text beside the flag:
+/// Roblox refused a translation's deletion without it (`docs/09-verification.md`, 2026-12-03). An entry
+/// Roblox has no text for stays a plain deletion. Only a property whose `as-list` has a flag is changed.
+pub fn carry_held_text(
+    definition: &Definition,
+    values: &mut [(String, Value)],
+    held: &[(String, Value)],
+) {
+    for (name, value) in values.iter_mut() {
+        let Some(property) = definition.property(name) else {
+            continue;
+        };
+        if !property.as_list.as_ref().is_some_and(AsList::deletes) {
+            continue;
+        }
+        let (Value::Object(map), Some((_, Value::Object(live)))) =
+            (&mut *value, held.iter().find(|(n, _)| n == name))
+        else {
+            continue;
+        };
+        for (key, entry) in map.iter_mut() {
+            if let (Value::Null, Some(Value::String(text))) = (&*entry, live.get(key)) {
+                let mut marked = Map::new();
+                marked.insert(HELD_MEMBER.to_owned(), Value::String(text.clone()));
+                *entry = Value::Object(marked);
+            }
+        }
+    }
 }
 
 /// One value to put in a body.
@@ -998,6 +1051,7 @@ fn build_call(
             None => None,
         },
         failed: target.failed.clone(),
+        judged_by_read: target.judged_by_read,
         masked: target.mask.is_some(),
     })
 }
@@ -1192,6 +1246,7 @@ pub fn finish_then(
         wait: None,
         then: None,
         failed: then.failed.clone(),
+        judged_by_read: false,
         masked: false,
     })
 }
@@ -1533,6 +1588,7 @@ pub fn plan_order(
         wait: None,
         then: None,
         failed: order.failed.clone(),
+        judged_by_read: false,
         masked: false,
     }))
 }

@@ -14,13 +14,13 @@ use rollout_http::{Clock, Transport};
 use rollout_lenient::{Presence, Reader, Warning, Warnings};
 use rollout_resources::{
     ContextValues, Definition, Difference, FreshValue, Observed, ParamContext, PropertyKind,
-    ReadRef, RemoveDef, Sources, WaitCall, WriteBody, WriteCall, compare, create_carries_nothing,
-    create_params_unset, create_property_values, filters_the_project_sets, finish_then,
-    fresh_reads, goes_out_unsaved, item_property_params, listing_uses_context, missing_required,
-    observe_property, observe_scheduled, plan_create, plan_order, plan_remove, plan_update_target,
-    property_unavailable, property_value, reading_uses_context, reads_item, reported_failure,
-    resolve_params, scope_values, sealed_variable, sent_with, sources_needed, then_reads,
-    unlisted_values, update_targets, writing_uses_context,
+    ReadRef, RemoveDef, Sources, WaitCall, WriteBody, WriteCall, carry_held_text, compare,
+    create_carries_nothing, create_params_unset, create_property_values, filters_the_project_sets,
+    finish_then, fresh_reads, goes_out_unsaved, item_property_params, listing_uses_context,
+    missing_required, observe_property, observe_scheduled, plan_create, plan_order, plan_remove,
+    plan_update_target, property_unavailable, property_value, reading_uses_context, reads_item,
+    reported_failure, resolve_params, scope_values, sealed_variable, sent_with, sources_needed,
+    then_reads, unlisted_values, update_targets, writing_uses_context,
 };
 use rollout_state::{
     FileBinding, SeenLock, SendLimit, State, StateStore, StoreError, acquire_lock_over,
@@ -565,6 +565,7 @@ pub async fn apply_plan_with<T: Transport, C: Clock, S: StateStore>(
         renewed_late: false,
         renewal_unknown: false,
         late_create_id: None,
+        reported_failure: None,
         out_of_time: false,
         unknown_save: None,
         hand: Hand {
@@ -956,6 +957,9 @@ struct Work {
     /// A read of the kind's list has just shown the item, so a removal of it need not read it again (a
     /// replacement reads both rows before it removes the old one).
     shown: bool,
+    /// What a call's answer listed as failed, for a call whose kind's read can say what was made ("A failure
+    /// inside a success" in `docs/13`): the read that confirms the writes then decides, property by property.
+    reported: Option<String>,
 }
 
 /// What reading an item's table before a removal says of the item, for a kind whose ID is made of pieces.
@@ -1025,6 +1029,9 @@ struct Applier<'a, 'i, T: Transport, C: Clock, S: StateStore> {
     /// The ID a create's answer carried when the answer came back after the lease had ended: it is
     /// not trusted and not bound, but whoever adopts the item is told it, by the create's message.
     late_create_id: Option<String>,
+    /// What the last call's answer listed as failed, when the call was sent tolerating it
+    /// ([`Applier::send_tolerating`]): the sentence that says so. Taken by the caller right after the call.
+    reported_failure: Option<String>,
     /// A call ran out of the time the lease allowed (`SendError::TooLate`), and the lease itself
     /// had not ended. Nothing more is sent to Roblox, but the lock is still held, so state is
     /// still saved and the lock released.
@@ -1961,11 +1968,17 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
                             .map(|c| (c.name.clone(), c.to.clone()))
                             .collect();
                         let unread = unread_names(&rp.skipped);
+                        let held: Vec<(String, Value)> = rp
+                            .changes
+                            .iter()
+                            .filter_map(|c| c.from.clone().map(|from| (c.name.clone(), from)))
+                            .collect();
                         let known = Known {
                             desired: &rp.desired,
                             live: &rp.live,
                             unread: &unread,
                             address: &rp.address,
+                            held: &held,
                         };
                         self.update_calls(
                             definition,
@@ -2043,6 +2056,7 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
             self.finish_files(definition, &mut result, &mut work);
             self.confirm(definition, &id, ctx, &mut result, &mut work)
                 .await;
+            self.judge_reported(&mut result, &mut work);
         }
 
         // A change that commits money and could not be judged was not written, and is not passed
@@ -2082,6 +2096,37 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
             Outcome::Skipped
         };
         Ok(result)
+    }
+
+    /// What a call's answer listed as failed, once the read that confirms the writes has been made
+    /// ("A failure inside a success" in `docs/13`). The read decides: when every property the call
+    /// carried is shown written, the list is only said in a note; when some are not, the resource fails,
+    /// and says which, while the ones that are shown stay confirmed.
+    fn judge_reported(&self, result: &mut ResourceResult, work: &mut Work) {
+        let Some(said) = work.reported.take() else {
+            return;
+        };
+        if result.unconfirmed.is_empty() {
+            result.notes.push(Note {
+                name: "(answer)".to_owned(),
+                text: format!("{said}, but reading it back shows every value written"),
+            });
+            return;
+        }
+        let names: Vec<&str> = result.unconfirmed.iter().map(|u| u.name.as_str()).collect();
+        let made = if work.created {
+            "the item was made and is bound; "
+        } else {
+            ""
+        };
+        fail_also(
+            result,
+            work,
+            format!(
+                "{said}; {made}reading it back does not show {} written",
+                names.join(", ")
+            ),
+        );
     }
 
     /// The values a call is built from, with each sealed value's `{ env: NAME }` replaced by the
@@ -2304,7 +2349,12 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
             fail(result, work, message);
             return Ok(());
         }
-        let (outcome, files, identity) = match self.send(&call).await {
+        // An answer that lists failures is judged by what the list shows when the entry's ID is the one
+        // its values give and the kind can read each property back ("A failure inside a success" in
+        // `docs/13`): the entry may have been made with only some of what was sent.
+        let tolerate =
+            call.new_id.is_some() && definition.list.is_some() && reads_back(definition, &call);
+        let (outcome, files, identity) = match self.send_tolerating(&call, tolerate).await {
             Sent::Made(outcome, files, identity) => (outcome, files, identity),
             Sent::NotMade(reason) => {
                 skip(result, work, RESOURCE_CREATE, reason);
@@ -2330,18 +2380,7 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
                     (None, Some(made)) => (Some(made.clone()), "The item would have the ID"),
                     (None, None) => (None, ""),
                 };
-                let adopt = known.map_or_else(String::new, |id| {
-                    match replaces {
-                        None => format!(
-                            " {how} {id}; if the item is there, adopt it with rollout state bind {} {id}.",
-                            rp.address
-                        ),
-                        Some(old) => format!(
-                            " {how} {id}; if the item is there, adopt it with rollout state bind {address} {id} --force: {address} is bound to {old}, the item it would replace, and {old} then stays on Roblox, unmanaged. If it is not, rollout state bind {address} {old} keeps the old item and clears the entry.",
-                            address = rp.address
-                        ),
-                    }
-                });
+                let adopt = adoption_hint(&rp.address, replaces, known.as_deref(), how);
                 fail(
                     result,
                     work,
@@ -2350,6 +2389,7 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
                 return Ok(());
             }
         };
+        let reported = self.reported_failure.take();
         let new_id = if definition.id_is_label() {
             named_id.map(str::to_owned)
         } else if let Some(made) = &call.new_id {
@@ -2405,6 +2445,50 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
                 ),
             );
             return Ok(());
+        }
+
+        // The answer listed failures: the entry is bound when the list shows it, whatever was refused, and
+        // only an entry the list does not show is a failed create.
+        if let Some(said) = reported {
+            let read_context = ReadContext {
+                experience_id: self.input.universe,
+                parent_id: parent_id(definition, self.input.universe),
+            };
+            let own = ctx.for_item(definition, &new_id);
+            let shown = match list_read(
+                self.client,
+                definition,
+                &read_context,
+                &own,
+                &mut self.warnings,
+            )
+            .await
+            {
+                Ok(read) => read.items.iter().any(|item| item.id == new_id),
+                Err(_) => false,
+            };
+            if !shown {
+                self.unknown_outcome.insert(rp.address.clone());
+                let replaces = (rp.action == Action::Replace)
+                    .then_some(rp.id.as_deref())
+                    .flatten();
+                let adopt = adoption_hint(
+                    &rp.address,
+                    replaces,
+                    Some(&new_id),
+                    "The item would have the ID",
+                );
+                fail(
+                    result,
+                    work,
+                    format!(
+                        "{said}, and the table's list does not show the entry.{adopt}{}",
+                        rotated_key_hint(definition, &call)
+                    ),
+                );
+                return Ok(());
+            }
+            work.reported = Some(said);
         }
 
         // Bind and save before anything else can fail, so the new resource is never orphaned.
@@ -2825,7 +2909,11 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
                 fresh: &fresh,
             };
             let to_send = match self.seal_values(definition, values, &context) {
-                Ok(sealed) => sealed,
+                Ok(mut sealed) => {
+                    // A deletion in a map kept as a list is sent with the text the plan read.
+                    carry_held_text(definition, &mut sealed, known.held);
+                    sealed
+                }
                 Err(Unsealable::Skip { property, reason }) => {
                     skip(result, work, &property, reason);
                     work.blocked = true;
@@ -2857,8 +2945,17 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
                 note_unmade(&mut unmade, &call.properties);
                 continue;
             }
-            match self.send(&call).await {
+            // A call whose answer lists failures is judged by the read that confirms it, when the kind
+            // can read back each property the call carries.
+            let tolerate = !work.removal && reads_back(definition, &call);
+            match self.send_tolerating(&call, tolerate).await {
                 Sent::Made(outcome, files, identity) => {
+                    if let Some(said) = self.reported_failure.take() {
+                        work.reported = Some(match work.reported.take() {
+                            Some(earlier) => format!("{earlier}; {said}"),
+                            None => said,
+                        });
+                    }
                     if let Err(message) = self.follow_up(definition, id, ctx, &call, &outcome).await
                     {
                         fail(result, work, message);
@@ -3476,7 +3573,15 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
 
     /// Make one write call, unless a rule says it must not be made.
     async fn send(&mut self, call: &WriteCall) -> Sent {
+        self.send_tolerating(call, false).await
+    }
+
+    /// As [`Applier::send`]. With `tolerate`, an answer that lists a failure ([`WriteCall::failed`]) is
+    /// not a failed call: the call is `Made`, and the sentence that says what was listed is left in
+    /// `reported_failure` for the caller, who decides what was made from the read that confirms it.
+    async fn send_tolerating(&mut self, call: &WriteCall, tolerate: bool) -> Sent {
         self.late_create_id = None;
+        self.reported_failure = None;
         // A write may change what a table lists, so a listing made before it is no longer the one to trust.
         self.table_reads.clear();
         let options = &self.input.options;
@@ -3576,14 +3681,14 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
                     && let Some(json) = &outcome.json
                     && let Some(reason) = reported_failure(json, pointer)
                 {
-                    return Sent::Failed(
-                        format!(
-                            "{} answered successfully but reported a failure: {reason}",
-                            call.op
-                        ),
-                        None,
-                        Fate::Unknown,
+                    let said = format!(
+                        "{} answered successfully but reported a failure: {reason}",
+                        call.op
                     );
+                    if !tolerate {
+                        return Sent::Failed(said, None, Fate::Unknown);
+                    }
+                    self.reported_failure = Some(said);
                 }
                 let identity = match (&call.identity_pointer, &outcome.json) {
                     (Some(pointer), Some(json)) => {
@@ -4115,6 +4220,11 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
                         }
                         _ => UNCONFIRMED_REASON.to_owned(),
                     };
+                    // A call whose answer listed failures: the read shows this one not written.
+                    let reason = match &work.reported {
+                        Some(said) => format!("not written; {said}"),
+                        None => reason,
+                    };
                     unconfirmed(result, name, reason);
                 }
                 Difference::Unknown => {
@@ -4249,6 +4359,39 @@ fn unknown_reason(definition: &Definition, name: &str, sources: &Sources) -> Str
         .property(name)
         .map(|p| unread_reason(p, sources))
         .unwrap_or_else(|| "the live value could not be read".to_owned())
+}
+
+/// What a create that failed tells a person who finds the item there: how to adopt it. `known` is the ID the
+/// item would have, `how` says where that ID came from, and `replaces` is the item a replacement would remove.
+fn adoption_hint(address: &str, replaces: Option<&str>, known: Option<&str>, how: &str) -> String {
+    let Some(id) = known else {
+        return String::new();
+    };
+    match replaces {
+        None => format!(
+            " {how} {id}; if the item is there, adopt it with rollout state bind {address} {id}."
+        ),
+        Some(old) => format!(
+            " {how} {id}; if the item is there, adopt it with rollout state bind {address} {id} --force: {address} is bound to {old}, the item it would replace, and {old} then stays on Roblox, unmanaged. If it is not, rollout state bind {address} {old} keeps the old item and clears the entry."
+        ),
+    }
+}
+
+/// Whether an answer that lists failures is judged by the read that confirms the call ("A failure inside a
+/// success" in `docs/13`): the target says `judged-by-read`, the call carries a property, and each one has a
+/// read.
+fn reads_back(definition: &Definition, call: &WriteCall) -> bool {
+    call.judged_by_read
+        && !call.properties.is_empty()
+        && call.properties.iter().all(|name| {
+            definition.property(name).is_some_and(|p| {
+                !p.read.is_empty()
+                    && !matches!(
+                        p.kind,
+                        PropertyKind::File { .. } | PropertyKind::Sealed { .. }
+                    )
+            })
+        })
 }
 
 fn note_written(result: &mut ResourceResult, call: &WriteCall) {

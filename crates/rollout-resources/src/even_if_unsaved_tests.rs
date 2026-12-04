@@ -105,6 +105,7 @@ fn by_hand_create() -> TargetDef {
         after_all: None,
         even_if_unsaved: false,
         failed: None,
+        judged_by_read: false,
         caution: None,
         not_found_is_not_gone: None,
     }

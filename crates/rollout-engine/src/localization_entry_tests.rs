@@ -1027,7 +1027,7 @@ async fn an_update_sends_the_translations_that_changed_and_the_flag_for_the_one_
             "translations": [
                 {"locale": "es", "translationText": "Juega"},
                 {"locale": "de", "translationText": "Spielen"},
-                {"locale": "fr", "delete": true}
+                {"locale": "fr", "translationText": "Jouer", "delete": true}
             ]
         }]})
     );
@@ -1041,6 +1041,44 @@ async fn an_update_sends_the_translations_that_changed_and_the_flag_for_the_one_
             .map(|r| r.id.as_str()),
         Some(format!("{TABLE}/Play/Menu/Play").as_str())
     );
+}
+
+/// `a3b`: the live run of 2026-12-03 (E4): a translation's deletion sent with no text was refused (`HTTP 500`),
+/// and the same deletion with the translation's text took it away. The deletion carries the text Roblox has,
+/// read by the plan, beside the flag; a translation the project changes carries its own new text, and one
+/// Roblox does not have is not sent at all.
+#[tokio::test]
+async fn a_translation_taken_away_is_sent_with_the_text_roblox_has() {
+    let env = Env::new();
+    env.list_then(
+        TABLE,
+        1,
+        vec![entry("Hello", "Greeting", "Hello", &[("es", "Buenas")])],
+        vec![entry("Hello", "Greeting", "Hello", &[])],
+    );
+    env.accepts(TABLE);
+    let project = json!({"localizationEntries": {
+        "hello": project_entry("Hello", "Greeting", "Hello", json!({"es": null, "fr": null}))
+    }});
+    let state = state_with(&[(
+        "localizationEntries.hello",
+        &format!("{TABLE}/Hello/Greeting/Hello"),
+    )]);
+    let applied = run_apply(&env, project, state).await;
+    let writes = env.writes();
+    assert_eq!(writes.len(), 1, "{:?}", env.lines());
+    assert_eq!(
+        body(&writes[0]),
+        &json!({"entries": [{
+            "identifier": {"key": "Hello", "context": "Greeting", "source": "Hello", "entryFormat": "Legacy"},
+            "translations": [
+                {"locale": "es", "translationText": "Buenas", "delete": true}
+            ]
+        }]})
+    );
+    let hello = result(&applied, "localizationEntries.hello");
+    assert_eq!(hello.outcome, Outcome::Updated, "{hello:?}");
+    assert!(hello.unconfirmed.is_empty(), "{:?}", hello.unconfirmed);
 }
 
 /// `a4`: the example changes and no translation does: the body has the example and no translations, which
@@ -1174,6 +1212,184 @@ async fn an_entry_the_answer_lists_as_failed_fails_the_resource_and_binds_nothin
     );
     assert!(message.contains("\"errorCode\":7"), "{message}");
     assert!(applied.state.resource("localizationEntries.play").is_none());
+}
+
+/// The answer of the live run of 2026-12-03 (E1): the table's update answered 200 and listed the entry among
+/// the failures, as `LocalizationTargetNotSupported`, because Spanish was not a language of the experience.
+fn refused_translation() -> Value {
+    json!({
+        "failedEntriesAndTranslations": [{
+            "error": {
+                "errorCode": 0,
+                "errorMessage": "LocalizationTargetNotSupported"
+            },
+            "identifier": {"key": "Hello", "context": "Greeting", "source": "Hello"},
+            "translation": {"locale": "es", "translationText": "Hola"}
+        }],
+        "modifiedEntriesAndTranslations": []
+    })
+}
+
+/// An entry as the list shows it after the live run's create: made, its example set, and no translation.
+fn hello_with_example() -> Value {
+    let mut made = entry("Hello", "Greeting", "Hello", &[]);
+    made["metadata"]["example"] = json!("A greeting");
+    made
+}
+
+/// `a7b`: the live run of 2026-12-03 (E1): a create whose translations Roblox refuses still makes the entry.
+/// The answer lists the entry among the failures and the list shows it, so it is bound; the example the read
+/// shows is confirmed, the translation it does not show is reported as not written with Roblox's error code
+/// and message, and the resource fails, so the run does not pass for a translation that is not there.
+#[tokio::test]
+async fn a_create_whose_translation_is_refused_binds_the_entry_the_list_shows() {
+    let env = Env::new();
+    env.list_then(TABLE, 1, vec![], vec![hello_with_example()]);
+    env.route(
+        Method::Patch,
+        &format!("tables/{TABLE}"),
+        refused_translation(),
+    );
+    let project = json!({"localizationEntries": {"hello": {
+        "table": TABLE, "key": "Hello", "context": "Greeting", "source": "Hello",
+        "example": "A greeting", "translations": {"es": "Hola"}
+    }}});
+    let applied = run_apply(&env, project, State::new()).await;
+    assert_eq!(env.writes().len(), 1, "{:?}", env.lines());
+    let hello = result(&applied, "localizationEntries.hello");
+    assert_eq!(hello.outcome, Outcome::Failed, "{hello:?}");
+    assert_eq!(
+        applied
+            .state
+            .resource("localizationEntries.hello")
+            .map(|r| r.id.as_str()),
+        Some(format!("{TABLE}/Hello/Greeting/Hello").as_str()),
+        "{hello:?}"
+    );
+    let names: Vec<&str> = hello.unconfirmed.iter().map(|u| u.name.as_str()).collect();
+    assert_eq!(names, ["translations"], "{:?}", hello.unconfirmed);
+    let reason = &hello.unconfirmed[0].reason;
+    assert!(reason.starts_with("not written"), "{reason}");
+    assert!(
+        reason.contains("LocalizationTargetNotSupported"),
+        "{reason}"
+    );
+    assert!(reason.contains("\"errorCode\":0"), "{reason}");
+    let message = hello.error.as_deref().unwrap_or_default();
+    assert!(message.contains("reported a failure"), "{message}");
+    assert!(message.contains("translations"), "{message}");
+    assert!(!hello.written.is_empty(), "{hello:?}");
+}
+
+/// `a7c`: the same answer, and the list does not show the entry: only then is the create failed, as it was,
+/// and nothing is bound.
+#[tokio::test]
+async fn a_create_the_list_does_not_show_after_a_reported_failure_is_a_failed_create() {
+    let env = Env::new();
+    env.list(TABLE, vec![]);
+    env.route(
+        Method::Patch,
+        &format!("tables/{TABLE}"),
+        refused_translation(),
+    );
+    let project = json!({"localizationEntries": {"hello": {
+        "table": TABLE, "key": "Hello", "context": "Greeting", "source": "Hello",
+        "translations": {"es": "Hola"}
+    }}});
+    let applied = run_apply(&env, project, State::new()).await;
+    let hello = result(&applied, "localizationEntries.hello");
+    assert_eq!(hello.outcome, Outcome::Failed, "{hello:?}");
+    let message = hello.error.as_deref().unwrap_or_default();
+    assert!(
+        message.contains("LocalizationTargetNotSupported"),
+        "{message}"
+    );
+    assert!(
+        applied
+            .state
+            .resource("localizationEntries.hello")
+            .is_none()
+    );
+}
+
+/// `a7d`: an update whose answer lists a failure: the property the read shows written is confirmed (the
+/// example), the one it does not show is not written (the translation), with Roblox's error, and the entry
+/// stays in state.
+#[tokio::test]
+async fn an_update_with_a_reported_failure_confirms_what_the_read_shows_and_reports_the_rest() {
+    let env = Env::new();
+    env.list_then(
+        TABLE,
+        1,
+        vec![entry("Hello", "Greeting", "Hello", &[])],
+        vec![hello_with_example()],
+    );
+    env.route(
+        Method::Patch,
+        &format!("tables/{TABLE}"),
+        refused_translation(),
+    );
+    let project = json!({"localizationEntries": {"hello": {
+        "table": TABLE, "key": "Hello", "context": "Greeting", "source": "Hello",
+        "example": "A greeting", "translations": {"es": "Hola"}
+    }}});
+    let state = state_with(&[(
+        "localizationEntries.hello",
+        &format!("{TABLE}/Hello/Greeting/Hello"),
+    )]);
+    let applied = run_apply(&env, project, state).await;
+    let hello = result(&applied, "localizationEntries.hello");
+    assert_eq!(hello.outcome, Outcome::Failed, "{hello:?}");
+    let names: Vec<&str> = hello.unconfirmed.iter().map(|u| u.name.as_str()).collect();
+    assert_eq!(names, ["translations"], "{:?}", hello.unconfirmed);
+    assert!(
+        hello.unconfirmed[0]
+            .reason
+            .contains("LocalizationTargetNotSupported")
+    );
+    assert!(
+        applied
+            .state
+            .resource("localizationEntries.hello")
+            .is_some()
+    );
+}
+
+/// `a7e`: a failure listed for something the read shows written (a translation Roblox did make) is no failure
+/// of the resource: every property is confirmed, and the answer's list is said in a note.
+#[tokio::test]
+async fn a_reported_failure_that_the_read_does_not_bear_out_is_a_note_not_a_failure() {
+    let env = Env::new();
+    env.list_then(
+        TABLE,
+        1,
+        vec![entry("Hello", "Greeting", "Hello", &[])],
+        vec![entry("Hello", "Greeting", "Hello", &[("es", "Hola")])],
+    );
+    env.route(
+        Method::Patch,
+        &format!("tables/{TABLE}"),
+        refused_translation(),
+    );
+    let project = json!({"localizationEntries": {"hello": project_entry(
+        "Hello", "Greeting", "Hello", json!({"es": "Hola"})
+    )}});
+    let state = state_with(&[(
+        "localizationEntries.hello",
+        &format!("{TABLE}/Hello/Greeting/Hello"),
+    )]);
+    let applied = run_apply(&env, project, state).await;
+    let hello = result(&applied, "localizationEntries.hello");
+    assert_eq!(hello.outcome, Outcome::Updated, "{hello:?}");
+    assert!(hello.unconfirmed.is_empty(), "{:?}", hello.unconfirmed);
+    assert!(
+        hello
+            .notes
+            .iter()
+            .any(|n| n.text.contains("LocalizationTargetNotSupported")),
+        "{:?}",
+        hello.notes
+    );
 }
 
 /// `a8`: the same for an update, and for a removal: the entry stays in state, so the next run asks again.

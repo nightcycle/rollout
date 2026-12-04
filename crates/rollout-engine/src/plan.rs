@@ -1143,6 +1143,7 @@ async fn plan_existing<T: Transport, C: Clock>(
                 live: &live,
                 unread: &unread,
                 address,
+                held: &[],
             };
             let refused = changes.iter().enumerate().find_map(|(index, change)| {
                 crate::companions::together(definition, &change.name, &change.to, known)

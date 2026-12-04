@@ -1,6 +1,6 @@
 # Status
 
-Last updated: 2026-12-03 17:59
+Last updated: 2026-12-03 18:39
 
 ## Progress
 
@@ -51,7 +51,8 @@ The live results are in `docs/09-verification.md`.
 
 | Work | Implementer | Milestone | Started |
 |---|---|---|---|
-| Round 25, what the live run found in localization entries: a translation's deletion sends its text; a create whose translation is refused binds the entry and reports the translation; what passed marked `verified`; how to find an experience's table | Claude Sonnet | M8 | 17:59 |
+| The twenty-second reading, of rounds 24 and 25 | Claude Opus | M8 | 18:39 |
+| Localization entries live again: a translation taken away, and a create whose translation is refused | Claude (director) | M8 | 18:39 |
 
 ## Next
 
@@ -118,6 +119,7 @@ Newest first. One line per handoff.
 
 | Date | Agent | What changed | For the next agent |
 |---|---|---|---|
+| 2026-12-03 18:39 | Claude (director) | Round 25 committed after the gate (3,781 tests; 74 verified), by a Claude Sonnet worker: a translation's deletion sends the text Roblox has; a target that says `judged-by-read: true` lets the confirming read decide what a call that reported failures made (localization entries only); `table`, `key`, `context`, `source` and `example` verified from the live run; the documents say how to find an experience's table and what else was seen. | `translations` stays unverified until its deletion runs live. |
 | 2026-12-03 17:59 | Claude (director) | Round 24 committed after the gate (3,773 tests), by a Claude Sonnet worker (stopped once by the move to a terminal, and resumed): the twenty-first reading's six findings (`docs/09`), the custom-signal regression among them. Round 25 started. | `rollout check` is not given the other environments' tables. A project that shares one table across environments on purpose is held for the later ones. Read rounds 24 and 25 together before the kind is used unattended. |
 | 2026-12-03 17:27 | Claude (director) | Localization entries run live on the sandbox (`docs/09`, "Localization table entries"), on the owner's "create a test table": a standalone table cannot be made (`503 Feature is disabled`); the sandbox's automatic table was found with `POST .../autolocalizationtable`; an entry made, changed and removed. Two faults found: a translation's deletion needs its text (without it `HTTP 500`), and a create whose translation is refused makes the entry but is reported failed. | After round 24: fix both, mark what passed `verified` in `resources/localization-entry.yml`, and say in the guide how to find the experience's table. |
 | 2026-12-03 16:52 | Claude (director) | The twenty-first reading recorded (`docs/09`): round 23's fixes hold; six findings, one a regression in custom signals' second-environment import. Round 24 started. | The live run still waits for a table. |
