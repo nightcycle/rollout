@@ -1,6 +1,6 @@
 # Status
 
-Last updated: 2026-12-04 05:04
+Last updated: 2026-12-04 05:05
 
 ## Progress
 
@@ -51,11 +51,11 @@ The live results are in `docs/09-verification.md`.
 
 | Work | Implementer | Milestone | Started |
 |---|---|---|---|
-| Round 34 live on the sandbox (read-only), then config revisions | Claude (director) | M8 | 05:04 |
+| Config revision history (`docs/14` §21), read-only, with offset paging | Claude Sonnet | M8 | 05:05 |
 
 ## Next
 
-1. The rest of `docs/14`'s order, each of which needs the definition format extended first: asset history (started; rollback after it), config revisions, experiments. Live checks stay on the sandbox (decision 32).
+1. The rest of `docs/14`'s order, each of which needs the definition format extended first: asset history (built; rollback after it), config revisions (started; restore after it), experiments. Live checks stay on the sandbox (decision 32).
 2. A dashboard, when one made in Creator Hub exists on the sandbox to import.
 
 ## Waiting on the project owner
@@ -118,6 +118,7 @@ Newest first. One line per handoff.
 
 | Date | Agent | What changed | For the next agent |
 |---|---|---|---|
+| 2026-12-04 05:05 | Claude (director) | Round 34's asset history read live, read-only, as before. Config revision history started: an observed kind like asset history, with a general offset paging. | |
 | 2026-12-04 05:04 | Claude (director) | Round 34 committed after the gate (4,067 tests): asset history keeps only what plan shows, reads at most `observed.pages` pages per asset, never shows a partial history as whole; loading refuses bad combinations of its two extensions (`docs/09`). No further reading: the thirtieth judged the kind fit for unattended use, and round 34 bounds it. | An asset with more versions than the page bound gets no new bindings (its read is not complete). |
 | 2026-12-04 04:39 | Claude (director) | The thirtieth reading recorded (`docs/09`): asset history fit for use, unattended included; five findings, none touching Roblox (stale bindings, unchecked combinations of the two extensions, unbounded reads and state, an undercount shown as whole, a damaged sentence). Round 34 started. | |
 | 2026-12-04 04:25 | Claude (director) | Asset history run live, read-only (`docs/09`, "Asset history, read-only"): listed in plan, bound by import, listed by outputs, never written to `rollout.yml`. The thirtieth reading started. | `rollout state bind` accepts an ID of any shape (the director bound `<id>` by mistake). |

@@ -1205,7 +1205,7 @@ With a binary built from `3ffe949`, against the sandbox; reads only, nothing wri
 | H1 | 04:24 | `rollout plan` in the earlier test project (state in a data store), whose asset `rolloutTest` is bound | **The asset's versions listed**: one in all, labelled `assets<id>Versions1` with the ID `assets/<id>/versions/1`, `published: true`, a `createTime`, `moderation: approved`, the creator; plan with no changes. |
 | H2 | 04:25 | A throwaway project with local state: `assets: {logo: {}}`, `rollout state bind assets.logo <the asset's ID>`, `rollout import --no-files` | `assetVersions: 1 bound, none written to rollout.yml`; the next plan showed it under "Observed" with no changes; `rollout outputs` listed it; `rollout.yml` had no `assetVersions`. |
 
-Not seen: an asset with more versions than a page (50), or the order Roblox lists them in. The director first bound the literal text `<id>` by mistake (its wrapper masks IDs in output): `rollout state bind` accepted it, and the reads then answered HTTP 400.
+After round 34 (`b725944`, 05:04) the same plan read the asset's history as before ("1 in all"), no changes. Not seen: an asset with more versions than a page (50), or the order Roblox lists them in. The director first bound the literal text `<id>` by mistake (its wrapper masks IDs in output): `rollout state bind` accepted it, and the reads then answered HTTP 400.
 
 ## Tests
 
