@@ -615,6 +615,7 @@ fn builtins_load_and_every_one_changes_the_embedded_spec() {
             "asset-create-required",
             "config-revision-skip-does-not-page",
             "event-create-required",
+            "experiment-state-filter-not-deleted",
             "legacy-settings-text",
             "localization-reads-cookie",
             "localization-scope-not-offered",
@@ -627,7 +628,9 @@ fn builtins_load_and_every_one_changes_the_embedded_spec() {
         assert_eq!(overlay.origin, Origin::Builtin);
         let verified = if overlay.name.ends_with("-create-required") {
             None
-        } else if overlay.name == "config-revision-skip-does-not-page" {
+        } else if overlay.name == "config-revision-skip-does-not-page"
+            || overlay.name == "experiment-state-filter-not-deleted"
+        {
             Some("2026-12-04")
         } else {
             Some("2026-12-01")
@@ -651,6 +654,7 @@ fn builtins_load_and_every_one_changes_the_embedded_spec() {
     assert_eq!(changed("asset-create-required"), Some(1));
     assert_eq!(changed("config-revision-skip-does-not-page"), Some(1));
     assert_eq!(changed("event-create-required"), Some(1));
+    assert_eq!(changed("experiment-state-filter-not-deleted"), Some(1));
     assert_eq!(changed("legacy-settings-text"), Some(0));
     assert_eq!(changed("localization-reads-cookie"), Some(3));
     assert_eq!(changed("localization-scope-not-offered"), Some(26));
@@ -1055,4 +1059,51 @@ fn load_spec_applies_project_after_builtin_and_keeps_resource_patches() {
     );
     let missing = load_spec(Some(&scratch.0.join("missing"))).unwrap();
     assert_eq!(missing.applied.len(), n);
+}
+
+/// The list of experiments does not take `EXPERIMENT_STATE_DELETED` as a filter (Roblox refused it with 400 on
+/// 2026-12-04), and the state schema the reads use still has the value.
+#[test]
+fn the_experiment_state_filter_loses_deleted_and_the_state_schema_keeps_it() {
+    const LIST: &str =
+        "GET apis/creator-configs-public-api/v1/experimentation/universes/{universeId}/experiments";
+    let filter_values = |spec: &Spec| -> Value {
+        let operation = spec.operation(LIST).unwrap();
+        let parameters = spec
+            .pointer(&format!("{}/parameters", operation.transports[0].pointer))
+            .unwrap()
+            .as_array()
+            .unwrap()
+            .clone();
+        let filter = parameters
+            .iter()
+            .find(|p| p["name"] == "stateFilters")
+            .unwrap();
+        // Before the overlay the items are a reference to the state schema; after it they are the values.
+        match filter["schema"]["items"].get("enum") {
+            Some(values) => values.clone(),
+            None => spec
+                .pointer("/components/schemas/ExperimentState/enum")
+                .unwrap()
+                .clone(),
+        }
+    };
+    let deleted = json!("EXPERIMENT_STATE_DELETED");
+    let before = Spec::embedded().unwrap();
+    assert!(
+        filter_values(&before)
+            .as_array()
+            .unwrap()
+            .contains(&deleted)
+    );
+    let mut after = before.clone();
+    let overlays = builtin().unwrap();
+    apply_to_spec(&mut after, &overlays).unwrap();
+    let values = filter_values(&after);
+    assert_eq!(values.as_array().unwrap().len(), 5);
+    assert!(!values.as_array().unwrap().contains(&deleted));
+    let state = after
+        .pointer("/components/schemas/ExperimentState/enum")
+        .unwrap();
+    assert!(state.as_array().unwrap().contains(&deleted));
 }

@@ -475,6 +475,12 @@ pub fn compare(property: &PropertyDef, desired: &Value, observed: &Observed) -> 
     } else {
         live.is_some_and(|l| match property.kind {
             PropertyKind::Time => times_eq(l, desired),
+            PropertyKind::Json
+                if !property.unset_is.is_empty() || !property.assigned.is_empty() =>
+            {
+                let kept = without_assigned(l, desired, &property.assigned);
+                value_eq(&without_unset(&kept, desired, &property.unset_is), desired)
+            }
             _ => value_eq(l, desired),
         })
     };
@@ -509,5 +515,170 @@ fn times_eq(a: &Value, b: &Value) -> bool {
             _ => x == y,
         },
         _ => value_eq(a, b),
+    }
+}
+
+/// What Roblox gave, less the members Roblox assigns that the project leaves out ("Members Roblox assigns" in
+/// `docs/13`): in a list as long as the project's, each element loses the members at the `assigned` paths that the
+/// project's element lacks, whatever their values. Anything else is left as Roblox gave it.
+fn without_assigned(live: &Value, desired: &Value, assigned: &[String]) -> Value {
+    let (Value::Array(live_items), Value::Array(wanted_items)) = (live, desired) else {
+        return live.clone();
+    };
+    if assigned.is_empty() || live_items.len() != wanted_items.len() {
+        return live.clone();
+    }
+    Value::Array(
+        live_items
+            .iter()
+            .zip(wanted_items)
+            .map(|(item, wanted)| {
+                let mut item = item.clone();
+                for path in assigned {
+                    let names: Vec<&str> = path.split('/').collect();
+                    if !has_path(wanted, &names) {
+                        remove_path(&mut item, &names);
+                    }
+                }
+                item
+            })
+            .collect(),
+    )
+}
+
+/// Whether `value` has a member at the path of `names`.
+fn has_path(value: &Value, names: &[&str]) -> bool {
+    match names.split_first() {
+        None => true,
+        Some((first, rest)) => value
+            .as_object()
+            .and_then(|map| map.get(*first))
+            .is_some_and(|inner| has_path(inner, rest)),
+    }
+}
+
+/// Take the member at the path of `names` out of `value`, if it has one.
+fn remove_path(value: &mut Value, names: &[&str]) {
+    let Some((first, rest)) = names.split_first() else {
+        return;
+    };
+    let Some(map) = value.as_object_mut() else {
+        return;
+    };
+    if rest.is_empty() {
+        map.remove(*first);
+    } else if let Some(inner) = map.get_mut(*first) {
+        remove_path(inner, rest);
+    }
+}
+
+/// What Roblox gave, less the members it added that the project leaves out and that hold one of `unset` ("Empty
+/// values Roblox adds" in `docs/13`): in a map, a member the project's map lacks and whose value is one of `unset`
+/// goes, and the members both have are looked into; in a list as long as the project's, each element is looked into
+/// beside the one at its place. Anything else is left as Roblox gave it.
+fn without_unset(live: &Value, desired: &Value, unset: &[Value]) -> Value {
+    match (live, desired) {
+        (Value::Object(live), Value::Object(wanted)) => Value::Object(
+            live.iter()
+                .filter(|(key, value)| {
+                    wanted.contains_key(key.as_str()) || !unset.iter().any(|u| value_eq(u, value))
+                })
+                .map(|(key, value)| {
+                    let kept = match wanted.get(key) {
+                        Some(wanted) => without_unset(value, wanted, unset),
+                        None => value.clone(),
+                    };
+                    (key.clone(), kept)
+                })
+                .collect(),
+        ),
+        (Value::Array(live), Value::Array(wanted)) if live.len() == wanted.len() => Value::Array(
+            live.iter()
+                .zip(wanted)
+                .map(|(live, wanted)| without_unset(live, wanted, unset))
+                .collect(),
+        ),
+        _ => live.clone(),
+    }
+}
+
+/// Judge a value the project sets against the property's `check` ("A rule a value must meet" in `docs/13`):
+/// `Err` is the message, which says what is wrong with the value and gives the rule's own reason. A `null` is no
+/// value, so it is never refused, and a value of a kind the rule is not about is left to the normalizing that
+/// came before.
+pub fn check_desired(name: &str, property: &PropertyDef, value: &Value) -> Result<(), String> {
+    let Some(rule) = &property.check else {
+        return Ok(());
+    };
+    let refuse = |detail: String| Err(format!("{detail}. The rule: {}", rule.text));
+    match value {
+        Value::String(text) => {
+            let length = text.chars().count() as u64;
+            if !rule.first.is_empty() {
+                let wanted: Vec<String> = rule.first.iter().map(|c| c.words(false)).collect();
+                match text.chars().next() {
+                    Some(c) if rule.first.iter().any(|class| class.holds(c)) => {}
+                    Some(c) => {
+                        return refuse(format!(
+                            "{name} starts with '{c}', and its first character must be {}",
+                            wanted.join(" or ")
+                        ));
+                    }
+                    None => {
+                        return refuse(format!(
+                            "{name} is empty, and its first character must be {}",
+                            wanted.join(" or ")
+                        ));
+                    }
+                }
+            }
+            if !rule.only.is_empty()
+                && let Some((at, c)) = text
+                    .chars()
+                    .enumerate()
+                    .find(|(_, c)| !rule.only.iter().any(|class| class.holds(*c)))
+            {
+                let allowed: Vec<String> = rule.only.iter().map(|c| c.words(true)).collect();
+                return refuse(format!(
+                    "{name} has '{c}' at position {}, and may hold only {}",
+                    at + 1,
+                    allowed.join(", ")
+                ));
+            }
+            if let Some(most) = rule.max_length
+                && length > most
+            {
+                return refuse(format!(
+                    "{name} has {length} characters, and at most {most} characters are allowed"
+                ));
+            }
+            if let Some(least) = rule.min_length
+                && length < least
+            {
+                return refuse(format!(
+                    "{name} has {length} characters, and at least {least} characters are required"
+                ));
+            }
+            Ok(())
+        }
+        Value::Number(number) => {
+            let Some(found) = number.as_f64() else {
+                return Ok(());
+            };
+            if let Some(least) = rule.min
+                && found < least
+            {
+                return refuse(format!(
+                    "{name} is {number}, and it must be at least {least}"
+                ));
+            }
+            if let Some(most) = rule.max
+                && found > most
+            {
+                return refuse(format!("{name} is {number}, and it must be at most {most}"));
+            }
+            Ok(())
+        }
+        _ => Ok(()),
     }
 }

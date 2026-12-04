@@ -1345,6 +1345,11 @@ fn script_an_empty_experience(t: &FakeDataStore) {
             "https://apis.roblox.com/thumbnail-personalization-api/v1/universes/100/personalization?status=Active",
             json!({"personalizedConfigs": []}),
         ),
+        // The experiments come last: one page, whole at its total.
+        (
+            "https://apis.roblox.com/creator-configs-public-api/v1/experimentation/universes/100/experiments?maxPageSize=100",
+            json!({"experiments": [], "total": 0}),
+        ),
     ] {
         t.json(Method::Get, url, 200, body);
     }

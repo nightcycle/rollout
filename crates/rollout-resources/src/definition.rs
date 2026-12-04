@@ -45,6 +45,40 @@ pub struct Definition {
     /// The kind is a report: Roblox's record of something, shown by the plan and by import and never
     /// written ("A kind that is only observed" in `docs/13`).
     pub observed: Option<ObservedDef>,
+    /// The conditions an existing item must meet for any call on it to be made ("A write that waits
+    /// for the item's state" in `docs/13`): every update and removal of an item that fails one, or
+    /// whose property cannot be read, is held with a note and nothing is sent for it. Empty when the
+    /// kind has no guard; when it has several, all of them must be met.
+    pub only_when: Vec<WriteGuard>,
+    /// A read value that says the item is no longer on Roblox ("An item that is gone" in `docs/13`).
+    pub gone_when: Option<GoneWhen>,
+}
+
+/// One condition of a kind's `only-when`: a property read from Roblox, the values it may have for a
+/// call on an existing item to be made, whether an unset value passes, and the sentence that says
+/// why ("A write that waits for the item's state" in `docs/13`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct WriteGuard {
+    /// The property whose live value is read, before the plan and again before the call.
+    pub property: String,
+    /// The values it may read, in the form the project uses (an enum value's name): the item passes
+    /// when it reads any one of them.
+    pub is: Vec<Value>,
+    /// Whether a value that is not set on Roblox (missing or null) passes. A value that cannot be
+    /// read never does.
+    pub unset_passes: bool,
+    /// One sentence saying why nothing else is written, shown in the hold's note.
+    pub text: String,
+}
+
+/// What a kind's `gone-when` says: a property read from Roblox, and the value that says the item is
+/// no longer on Roblox, as an answer of 404 does ("An item that is gone" in `docs/13`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct GoneWhen {
+    /// The property whose live value is read.
+    pub property: String,
+    /// The value that says the item is gone, in the form the project uses (an enum value's name).
+    pub is: Value,
 }
 
 /// What a kind's `observed` key says: how much of the report a person is shown ("A kind that is only
@@ -513,6 +547,17 @@ pub struct PropertyDef {
     /// writes in it is turned into its decimal text when the project is loaded, anything else that
     /// is not text is refused, and what Roblox returns is read the same way.
     pub text_elements: bool,
+    /// The values Roblox gives for a member of this `json` value that the project leaves out
+    /// ("Empty values Roblox adds" in `docs/13`): a member the project leaves out and Roblox gives
+    /// with one of these is no change.
+    pub unset_is: Vec<Value>,
+    /// The members of each item of this `json` list that Roblox assigns and the project never writes ("Members
+    /// Roblox assigns" in `docs/13`), as paths within an item (`variantMeta/variantId`): when the project leaves one
+    /// out of an item, what Roblox has for it, whatever it is, is no change.
+    pub assigned: Vec<String>,
+    /// What the value must be before it is sent ("A rule a value must meet" in `docs/13`), judged
+    /// for a value the plan would send (a create, or a value that differs from Roblox's), not for one equal to what Roblox has.
+    pub check: Option<ValueRule>,
     /// The value is a map that Roblox merges an update into ("A map that Roblox merges into" in
     /// `docs/13`): it sets the entries the update names and keeps the others. The project's map is
     /// compared as "the live map has every entry it sets, at that value", and a write sends the
@@ -1572,6 +1617,8 @@ fn parse_definition(value: &Value) -> Parsed<Definition> {
     let order_value = o.raw("order");
     let id_value = o.raw("id");
     let observed_value = o.raw("observed");
+    let only_when_value = o.raw("only-when");
+    let gone_when_value = o.raw("gone-when");
     let example_label = match o.raw("example-label") {
         None => None,
         Some(Value::String(text)) => Some(text.clone()),
@@ -1688,6 +1735,13 @@ fn parse_definition(value: &Value) -> Parsed<Definition> {
     }
 
     let observed = observed_value.map(parse_observed).transpose()?;
+    let only_when = only_when_value
+        .map(|v| parse_only_when(v, &properties))
+        .transpose()?
+        .unwrap_or_default();
+    let gone_when = gone_when_value
+        .map(|v| parse_gone_when(v, &properties))
+        .transpose()?;
     let definition = Definition {
         kind,
         section,
@@ -1705,7 +1759,12 @@ fn parse_definition(value: &Value) -> Parsed<Definition> {
         id,
         example_label,
         observed,
+        only_when,
+        gone_when,
     };
+    if let Some(problem) = write_guard_problems(&definition).into_iter().next() {
+        return invalid(problem.location, problem.message);
+    }
     if let Some(problem) = observed_problems(&definition).into_iter().next() {
         return invalid(problem.location, problem.message);
     }
@@ -2099,6 +2158,256 @@ fn parse_observed(value: &Value) -> Parsed<ObservedDef> {
         pages,
         newest_first,
     })
+}
+
+impl WriteGuard {
+    /// The values that pass, as the hold's words give them: `draft`, or `ready or starting` for several.
+    fn wanted(&self) -> String {
+        self.is
+            .iter()
+            .map(|value| match value {
+                Value::String(text) => text.clone(),
+                other => other.to_string(),
+            })
+            .collect::<Vec<_>>()
+            .join(" or ")
+    }
+
+    /// Why a call on an item is held, given what its `property` reads as, or `None` when the item meets
+    /// the condition. A value that is another one, and a value that cannot be read, both hold the call:
+    /// rollout writes only what it can judge (read before write). A value that is not set holds it too,
+    /// unless the condition says an unset value passes.
+    pub fn hold_reason(&self, observed: &crate::observe::Observed) -> Option<String> {
+        use crate::observe::Observed;
+        let wanted = self.wanted();
+        match observed {
+            Observed::Known(value)
+                if self
+                    .is
+                    .iter()
+                    .any(|allowed| crate::desired::value_eq(value, allowed)) =>
+            {
+                None
+            }
+            Observed::Known(Value::Null) | Observed::Absent if self.unset_passes => None,
+            Observed::Known(Value::Null) | Observed::Absent => Some(format!(
+                "held: {} is not set on Roblox, and rollout writes only while it is {wanted}: {}",
+                self.property, self.text
+            )),
+            Observed::Known(value) => {
+                let found = match value {
+                    Value::String(text) => text.clone(),
+                    other => other.to_string(),
+                };
+                Some(format!(
+                    "held: {} is {found}, and rollout writes only while it is {wanted}: {}",
+                    self.property, self.text
+                ))
+            }
+            Observed::Unknown => Some(format!(
+                "held: {} could not be read, so rollout cannot tell whether it is {wanted}, and it writes nothing it cannot judge: {}",
+                self.property, self.text
+            )),
+        }
+    }
+}
+
+impl GoneWhen {
+    /// Whether what the property reads as says the item is gone.
+    pub fn says_gone(&self, observed: &crate::observe::Observed) -> bool {
+        matches!(observed, crate::observe::Observed::Known(value) if crate::desired::value_eq(value, &self.is))
+    }
+
+    /// The sentence the plan gives for an item that reads as gone.
+    pub fn reason(&self) -> String {
+        let found = match &self.is {
+            Value::String(text) => text.clone(),
+            other => other.to_string(),
+        };
+        format!("{} reads {found}", self.property)
+    }
+}
+
+/// One condition of `only-when`: `{ property: state, is: draft, text: "..." }`, with `is` a value or a list of
+/// values, and `unset-passes: true` for a condition an unset value meets ("A write that waits for the item's
+/// state" in `docs/13`). Each value goes through the check the project's own values do, so a value the property
+/// cannot have is refused here, with the property's own message.
+fn parse_condition(
+    value: &Value,
+    properties: &[(String, PropertyDef)],
+    loc: &str,
+) -> Parsed<WriteGuard> {
+    let mut o = Obj::new(value, loc)?;
+    let property = o.required_string("property")?;
+    let is_loc = o.at("is");
+    let is = o.raw("is").cloned();
+    let unset_passes = o.boolean("unset-passes")?.unwrap_or(false);
+    let text_loc = o.at("text");
+    let text = o.required_string("text")?;
+    o.finish()?;
+    if text.trim().is_empty() {
+        return invalid(text_loc, "the sentence that says why is empty");
+    }
+    let Some(is) = is else {
+        return invalid(is_loc, "required key is missing");
+    };
+    let Some((_, def)) = properties.iter().find(|(name, _)| *name == property) else {
+        return invalid(
+            join(loc, "property"),
+            format!("there is no property `{property}`"),
+        );
+    };
+    let listed: Vec<&Value> = match &is {
+        Value::Array(items) if items.is_empty() => {
+            return invalid(is_loc, "a condition needs a value, and the list is empty");
+        }
+        Value::Array(items) => items.iter().collect(),
+        single => vec![single],
+    };
+    let mut allowed: Vec<Value> = Vec::new();
+    for item in listed {
+        match normalize_desired(&property, def, item) {
+            Ok(Value::Null) => {
+                return invalid(is_loc, "a guard needs a value, and `null` is none");
+            }
+            Ok(canonical) => {
+                if !allowed.contains(&canonical) {
+                    allowed.push(canonical);
+                }
+            }
+            Err(message) => return invalid(is_loc, message),
+        }
+    }
+    Ok(WriteGuard {
+        property,
+        is: allowed,
+        unset_passes,
+        text,
+    })
+}
+
+/// `only-when`: one condition as a mapping, or a list of conditions that must all be met.
+fn parse_only_when(value: &Value, properties: &[(String, PropertyDef)]) -> Parsed<Vec<WriteGuard>> {
+    match value {
+        Value::Array(items) if items.is_empty() => invalid(
+            "only-when",
+            "a guard needs a condition, and the list is empty",
+        ),
+        Value::Array(items) => items
+            .iter()
+            .enumerate()
+            .map(|(index, item)| parse_condition(item, properties, &format!("only-when[{index}]")))
+            .collect(),
+        single => Ok(vec![parse_condition(single, properties, "only-when")?]),
+    }
+}
+
+/// `gone-when`: `{ property: state, is: deleted }`. `is` goes through the check the project's own values do.
+fn parse_gone_when(value: &Value, properties: &[(String, PropertyDef)]) -> Parsed<GoneWhen> {
+    let mut o = Obj::new(value, "gone-when")?;
+    let property = o.required_string("property")?;
+    let is_loc = o.at("is");
+    let is = o.raw("is").cloned();
+    o.finish()?;
+    let Some(is) = is else {
+        return invalid(is_loc, "required key is missing");
+    };
+    let Some((_, def)) = properties.iter().find(|(name, _)| *name == property) else {
+        return invalid(
+            "gone-when.property",
+            format!("there is no property `{property}`"),
+        );
+    };
+    let is = match normalize_desired(&property, def, &is) {
+        Ok(Value::Null) => return invalid(is_loc, "`null` is none, not a value that says gone"),
+        Ok(canonical) => canonical,
+        Err(message) => return invalid(is_loc, message),
+    };
+    Ok(GoneWhen { property, is })
+}
+
+/// What is wrong with the property a condition of `only-when` or `gone-when` names: the kind reads it from a
+/// source (not from `item`, the list's row, which the call's own read does not see), and it is not a file or a
+/// sealed value, which is never compared.
+fn guard_property_problems(
+    definition: &Definition,
+    property: &str,
+    location: &str,
+    say: &mut impl FnMut(&str, String),
+) {
+    match definition.property(property) {
+        None => say(location, format!("there is no property `{property}`")),
+        Some(found) => {
+            if found.read.is_empty() || matches!(found.kind, PropertyKind::Flags { .. }) {
+                say(
+                    location,
+                    format!("`{property}` has no `read`: a guard is the value Roblox has now"),
+                );
+            } else if found.read.iter().any(|read| read.source == "item") {
+                say(
+                    location,
+                    format!(
+                        "`{property}` is read from `item`, the list's row, and a guard is read again before the call: read it from a source"
+                    ),
+                );
+            }
+            if matches!(
+                found.kind,
+                PropertyKind::File { .. } | PropertyKind::Sealed { .. }
+            ) {
+                say(
+                    location,
+                    format!("`{property}` is a file or a sealed value, which is never compared"),
+                );
+            }
+        }
+    }
+}
+
+/// What is wrong with a kind that says `only-when` or `gone-when`: the property is one the kind reads (not from a
+/// list row, which the call's own read does not see), the kind has something to hold, and no property
+/// replaces an item, since the old item of a replacement is removed without a read of its state.
+pub(crate) fn write_guard_problems(definition: &Definition) -> Vec<CreateIdProblem> {
+    let mut out = Vec::new();
+    let mut say = |location: &str, message: String| {
+        out.push(CreateIdProblem {
+            location: location.to_owned(),
+            message,
+        });
+    };
+    let several = definition.only_when.len() > 1;
+    for (index, guard) in definition.only_when.iter().enumerate() {
+        let location = if several {
+            format!("only-when[{index}].property")
+        } else {
+            "only-when.property".to_owned()
+        };
+        guard_property_problems(definition, &guard.property, &location, &mut say);
+    }
+    if let Some(gone) = &definition.gone_when {
+        guard_property_problems(definition, &gone.property, "gone-when.property", &mut say);
+    }
+    if !definition.only_when.is_empty()
+        && definition.update.is_empty()
+        && matches!(definition.remove, RemoveDef::None)
+    {
+        say(
+            "only-when",
+            "the kind has no `update` and no `remove`, so there is no call for the guard to hold"
+                .to_owned(),
+        );
+    }
+    if !definition.only_when.is_empty() || definition.gone_when.is_some() {
+        for (name, property) in &definition.properties {
+            if property.recreate {
+                say(
+                    &format!("properties.{name}.recreate"),
+                    "a kind with `only-when` or `gone-when` has no `recreate` property: a replacement removes the old item without reading its state".to_owned(),
+                );
+            }
+        }
+    }
+    out
 }
 
 /// What is wrong with a kind that says `observed` ("A kind that is only observed" in `docs/13`): it is a report
@@ -2704,6 +3013,12 @@ fn parse_property(
     let add_only = o.boolean("add-only")?.unwrap_or(false);
     let text_elements_loc = o.at("text-elements");
     let text_elements = o.boolean("text-elements")?.unwrap_or(false);
+    let unset_is_loc = o.at("unset-is");
+    let unset_is_value = o.raw("unset-is");
+    let assigned_loc = o.at("assigned");
+    let assigned_value = o.raw("assigned");
+    let check_loc = o.at("check");
+    let check_value = o.raw("check");
     let merge_loc = o.at("merge");
     let merge = o.boolean("merge")?.unwrap_or(false);
     let as_list_loc = o.at("as-list");
@@ -3016,6 +3331,54 @@ fn parse_property(
             );
         }
     }
+    let unset_is = match unset_is_value {
+        None => Vec::new(),
+        Some(v) => {
+            if !matches!(kind, PropertyKind::Json) {
+                return invalid(
+                    unset_is_loc,
+                    "`unset-is` is only allowed on a `json` property",
+                );
+            }
+            if merge || add_only {
+                return invalid(
+                    unset_is_loc,
+                    "`unset-is` is for a value compared whole: a property that is `merge` or `add-only` is compared another way",
+                );
+            }
+            parse_unset_is(v, &unset_is_loc)?
+        }
+    };
+    let assigned = match assigned_value {
+        None => Vec::new(),
+        Some(v) => {
+            if !matches!(kind, PropertyKind::Json) {
+                return invalid(
+                    assigned_loc,
+                    "`assigned` is only allowed on a `json` property",
+                );
+            }
+            if merge || add_only {
+                return invalid(
+                    assigned_loc,
+                    "`assigned` is for a value compared whole: a property that is `merge` or `add-only` is compared another way",
+                );
+            }
+            parse_assigned(v, &assigned_loc)?
+        }
+    };
+    let check = match check_value {
+        None => None,
+        Some(v) => {
+            if write.is_empty() && write_when.is_empty() {
+                return invalid(
+                    check_loc,
+                    "`check` is a rule about a value the project writes, and this property has no write",
+                );
+            }
+            Some(parse_check(v, &check_loc, &kind)?)
+        }
+    };
     let as_list = as_list_value
         .map(|v| parse_as_list(v, &as_list_loc))
         .transpose()?;
@@ -3160,6 +3523,9 @@ fn parse_property(
         money,
         add_only,
         text_elements,
+        unset_is,
+        assigned,
+        check,
         merge,
         scheduled,
         scheduled_at,
@@ -3611,4 +3977,262 @@ pub(crate) fn parent_problems(definitions: &[Definition]) -> Vec<CreateIdProblem
         }
     }
     out
+}
+
+/// What a `json` property says of the empty values Roblox gives for a member the project leaves out
+/// ("Empty values Roblox adds" in `docs/13`): a list of scalars.
+fn parse_unset_is(value: &Value, loc: &str) -> Parsed<Vec<Value>> {
+    let Value::Array(items) = value else {
+        return invalid(
+            loc,
+            format!(
+                "expected a list of the values Roblox gives for an unset member, such as [\"\", null]; found {}",
+                describe(value)
+            ),
+        );
+    };
+    for item in items {
+        if matches!(item, Value::Array(_) | Value::Object(_)) {
+            return invalid(
+                loc,
+                format!(
+                    "expected scalar values (text, a number, true, false or null); found {}",
+                    describe(item)
+                ),
+            );
+        }
+    }
+    Ok(items.clone())
+}
+
+/// The members of each item of a `json` list that Roblox assigns ("Members Roblox assigns" in `docs/13`): a list of
+/// paths within an item, each of names joined by `/`.
+fn parse_assigned(value: &Value, loc: &str) -> Parsed<Vec<String>> {
+    let Value::Array(items) = value else {
+        return invalid(
+            loc,
+            format!(
+                "expected a list of paths within an item, such as [variantMeta/variantId]; found {}",
+                describe(value)
+            ),
+        );
+    };
+    let mut out = Vec::with_capacity(items.len());
+    for item in items {
+        let Value::String(path) = item else {
+            return invalid(
+                loc,
+                format!("expected a path as text; found {}", describe(item)),
+            );
+        };
+        if !is_member_path(path) {
+            return invalid(
+                loc,
+                format!(
+                    "`{path}` is not a path within an item: it is names joined by `/`, none of them empty, such as `variantMeta/variantId`"
+                ),
+            );
+        }
+        out.push(path.clone());
+    }
+    Ok(out)
+}
+
+/// Whether `path` is names joined by `/`, none of them empty.
+pub(crate) fn is_member_path(path: &str) -> bool {
+    path.split('/').all(|name| !name.is_empty())
+}
+
+/// One kind of character a rule names: `letters`, `digits`, or one character written out.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CharClass {
+    /// A letter, of any script.
+    Letter,
+    /// A digit, of any script.
+    Digit,
+    /// This character.
+    Char(char),
+}
+
+impl CharClass {
+    /// Whether `c` is of this class.
+    pub fn holds(self, c: char) -> bool {
+        match self {
+            CharClass::Letter => c.is_alphabetic(),
+            CharClass::Digit => c.is_numeric(),
+            CharClass::Char(only) => c == only,
+        }
+    }
+
+    /// The class in words, in the singular (`a letter`) or the plural (`letters`).
+    pub fn words(self, plural: bool) -> String {
+        match (self, plural) {
+            (CharClass::Letter, false) => "a letter".to_owned(),
+            (CharClass::Letter, true) => "letters".to_owned(),
+            (CharClass::Digit, false) => "a digit".to_owned(),
+            (CharClass::Digit, true) => "digits".to_owned(),
+            (CharClass::Char(c), _) => format!("`{c}`"),
+        }
+    }
+}
+
+/// What a property's `check` says its value must be before it is sent ("A rule a value must meet" in
+/// `docs/13`). Each part is optional, and `text` is the reason, in the words of whoever found the rule.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ValueRule {
+    /// For text: the first character is one of these.
+    pub first: Vec<CharClass>,
+    /// For text: every character is one of these.
+    pub only: Vec<CharClass>,
+    /// For text: at least this many characters.
+    pub min_length: Option<u64>,
+    /// For text: at most this many characters.
+    pub max_length: Option<u64>,
+    /// For a number: at least this.
+    pub min: Option<f64>,
+    /// For a number: at most this.
+    pub max: Option<f64>,
+    /// Why Roblox refuses what the rule refuses, quoted or cited.
+    pub text: String,
+}
+
+fn parse_char_classes(o: &mut Obj<'_>, key: &'static str, loc: &str) -> Parsed<Vec<CharClass>> {
+    let here = join(loc, key);
+    let Some(value) = o.raw(key) else {
+        return Ok(Vec::new());
+    };
+    let Value::Array(items) = value else {
+        return invalid(
+            here,
+            format!(
+                "expected a list of `letters`, `digits` and single characters; found {}",
+                describe(value)
+            ),
+        );
+    };
+    if items.is_empty() {
+        return invalid(here, "the list is empty, so no character would be allowed");
+    }
+    let mut classes = Vec::new();
+    for item in items {
+        let Value::String(text) = item else {
+            return invalid(
+                here,
+                format!(
+                    "expected `letters`, `digits` or one character; found {}",
+                    describe(item)
+                ),
+            );
+        };
+        let mut chars = text.chars();
+        classes.push(match (text.as_str(), chars.next(), chars.next()) {
+            ("letters", _, _) => CharClass::Letter,
+            ("digits", _, _) => CharClass::Digit,
+            (_, Some(c), None) => CharClass::Char(c),
+            _ => {
+                return invalid(
+                    here,
+                    format!("expected `letters`, `digits` or one character; found {text:?}"),
+                );
+            }
+        });
+    }
+    Ok(classes)
+}
+
+fn parse_count(o: &mut Obj<'_>, key: &'static str) -> Parsed<Option<u64>> {
+    let loc = o.at(key);
+    match o.raw(key) {
+        None => Ok(None),
+        Some(Value::Number(n)) => match n.as_u64() {
+            Some(count) => Ok(Some(count)),
+            None => invalid(loc, "expected a whole number of characters, not below 0"),
+        },
+        Some(other) => invalid(
+            loc,
+            format!("expected a whole number, found {}", describe(other)),
+        ),
+    }
+}
+
+fn parse_limit(o: &mut Obj<'_>, key: &'static str) -> Parsed<Option<f64>> {
+    let loc = o.at(key);
+    match o.raw(key) {
+        None => Ok(None),
+        Some(Value::Number(n)) => Ok(n.as_f64()),
+        Some(other) => invalid(loc, format!("expected a number, found {}", describe(other))),
+    }
+}
+
+fn parse_check(value: &Value, loc: &str, kind: &PropertyKind) -> Parsed<ValueRule> {
+    let mut o = Obj::new(value, loc)?;
+    let first = parse_char_classes(&mut o, "first", loc)?;
+    let only = parse_char_classes(&mut o, "only", loc)?;
+    let min_length = parse_count(&mut o, "min-length")?;
+    let max_length = parse_count(&mut o, "max-length")?;
+    let min = parse_limit(&mut o, "min")?;
+    let max = parse_limit(&mut o, "max")?;
+    let text = o.required_string("text")?;
+    o.finish()?;
+    let is_text = matches!(kind, PropertyKind::String);
+    let is_number = matches!(kind, PropertyKind::Integer | PropertyKind::Number);
+    let textual = [
+        ("first", !first.is_empty()),
+        ("only", !only.is_empty()),
+        ("min-length", min_length.is_some()),
+        ("max-length", max_length.is_some()),
+    ];
+    for (key, present) in textual {
+        if present && !is_text {
+            return invalid(
+                join(loc, key),
+                format!("`{key}` is for text, and this property is not a string"),
+            );
+        }
+    }
+    for (key, present) in [("min", min.is_some()), ("max", max.is_some())] {
+        if present && !is_number {
+            return invalid(
+                join(loc, key),
+                format!("`{key}` is for a number, and this property is not an integer or a number"),
+            );
+        }
+    }
+    if !is_text && !is_number {
+        return invalid(
+            loc,
+            "`check` is for a string, an integer or a number property",
+        );
+    }
+    if textual.iter().all(|(_, present)| !present) && min.is_none() && max.is_none() {
+        return invalid(
+            loc,
+            "the rule states nothing: give `first`, `only`, `min-length`, `max-length`, `min` or `max`",
+        );
+    }
+    if let (Some(low), Some(high)) = (min, max)
+        && low > high
+    {
+        return invalid(
+            join(loc, "min"),
+            "`min` is above `max`, so no value would pass",
+        );
+    }
+    if let (Some(low), Some(high)) = (min_length, max_length)
+        && low > high
+    {
+        return invalid(
+            join(loc, "min-length"),
+            "`min-length` is above `max-length`, so no value would pass",
+        );
+    }
+    Ok(ValueRule {
+        first,
+        only,
+        min_length,
+        max_length,
+        min,
+        max,
+        text,
+    })
 }

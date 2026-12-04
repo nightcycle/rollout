@@ -536,11 +536,25 @@ fn report_error(spec: &Spec, error: &ClientError, err: &mut dyn Write) -> i32 {
 
 pub(crate) fn print_warnings(warnings: &Warnings, err: &mut dyn Write) {
     for (warning, count) in warnings.grouped() {
+        let text = warning_text(warning);
         if count > 1 {
-            let _ = writeln!(err, "warning: {warning} (x{count})");
+            let _ = writeln!(err, "warning: {text} (x{count})");
         } else {
-            let _ = writeln!(err, "warning: {warning}");
+            let _ = writeln!(err, "warning: {text}");
         }
+    }
+}
+
+/// A warning as one line. A warning about a resource and not about a field of a response has no pointer, and
+/// is not printed with an empty one between its colons.
+fn warning_text(warning: &rollout_lenient::Warning) -> String {
+    if warning.pointer.is_empty() {
+        format!(
+            "{}: expected {}, found {}",
+            warning.context, warning.expected, warning.found
+        )
+    } else {
+        warning.to_string()
     }
 }
 

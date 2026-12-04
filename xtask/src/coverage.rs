@@ -132,7 +132,55 @@ fn lifecycle(definition: &Definition) -> String {
         // A call can delete or archive; the format does not declare which.
         RemoveDef::Call(_) => "Removing one calls Roblox, then drops it from state.".to_owned(),
     });
+    // A kind that writes an item only in one state ("A write that waits for the item's state" in docs/13).
+    if let [guard] = definition.only_when.as_slice() {
+        sentences.push(format!(
+            "An update or a removal is made only while `{}` reads {}; an item in any other state, or one whose `{}` cannot be read, is held and reported.",
+            guard.property,
+            guard_values(guard),
+            guard.property
+        ));
+    } else if !definition.only_when.is_empty() {
+        let conditions: Vec<String> = definition
+            .only_when
+            .iter()
+            .map(|guard| format!("`{}` reads {}", guard.property, guard_values(guard)))
+            .collect();
+        sentences.push(format!(
+            "An update or a removal is made only while {}; an item that does not meet every condition, or one whose value cannot be read, is held and reported.",
+            conditions.join(" and ")
+        ));
+    }
+    // A kind that takes a value it reads as the item being gone ("An item that is gone" in docs/13).
+    if let Some(gone) = &definition.gone_when {
+        sentences.push(format!(
+            "An item whose `{}` reads {}, or whose read answers 404, is gone: removing it only forgets it, and nothing is sent.",
+            gone.property,
+            match &gone.is {
+                serde_json::Value::String(text) => format!("`{text}`"),
+                other => format!("`{other}`"),
+            }
+        ));
+    }
     sentences.join(" ")
+}
+
+/// The values a condition of `only-when` lets an item have, as the lifecycle sentence says them.
+fn guard_values(guard: &rollout_resources::WriteGuard) -> String {
+    let values: Vec<String> = guard
+        .is
+        .iter()
+        .map(|value| match value {
+            serde_json::Value::String(text) => format!("`{text}`"),
+            other => format!("`{other}`"),
+        })
+        .collect();
+    let values = values.join(" or ");
+    if guard.unset_passes {
+        format!("{values} (or is not set)")
+    } else {
+        values
+    }
 }
 
 fn join_words(words: &[&str]) -> String {

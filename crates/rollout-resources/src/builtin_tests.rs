@@ -5,7 +5,7 @@ use serde_json::{Value, json};
 
 use super::*;
 
-fn kinds() -> [&'static str; 35] {
+fn kinds() -> [&'static str; 36] {
     [
         "experience",
         "place",
@@ -42,6 +42,7 @@ fn kinds() -> [&'static str; 35] {
         "creatorStoreProduct",
         "localizedThumbnail",
         "localizationEntry",
+        "experiment",
     ]
 }
 
@@ -300,6 +301,20 @@ fn first_live_writes_verify_exactly_the_properties_that_round_tripped() {
                 "translations",
             ],
         ),
+        // A draft experiment: made, updated and discarded on the sandbox on 2026-12-04.
+        (
+            "experiment",
+            vec![
+                "name",
+                "description",
+                "exposurePercent",
+                "durationSeconds",
+                "productType",
+                "universeGoalMetric",
+                "inGameConfigVariants",
+                "state",
+            ],
+        ),
     ];
     let expected: BTreeSet<_> = expected
         .into_iter()
@@ -320,7 +335,7 @@ fn first_live_writes_verify_exactly_the_properties_that_round_tripped() {
                 .map(move |(name, _)| format!("{}.{name}", definition.kind))
         })
         .collect();
-    assert_eq!(expected.len(), 76);
+    assert_eq!(expected.len(), 84);
     assert_eq!(actual, expected);
 }
 

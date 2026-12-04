@@ -7,7 +7,7 @@ use rollout_spec::{Method, Spec, request_fields, response_fields};
 use crate::definition::{
     Definition, IdPart, KEY_ID, ListDef, Money, PIECES_ID, PROPERTY_PLACES, ParamValue,
     PropertyKind, ReadRef, context_name, create_id_problems, example_label_problem,
-    money_name_problems, observed_problems, pieces_problems,
+    money_name_problems, observed_problems, pieces_problems, write_guard_problems,
 };
 use crate::map_fields::{MEMBER, member_fields};
 use crate::member::{ID_SEGMENT, ONLY_SEGMENT, split_id_segment};
@@ -195,6 +195,8 @@ pub fn validate(definition: &Definition, spec: &Spec) -> Vec<ContractProblem> {
     );
     if let RemoveDef::Call(target) = &definition.remove {
         ops.push(&target.op);
+        // A discard that answers with an operation is waited for.
+        ops.extend(target.wait.iter().map(|w| w.op.as_str()));
     }
     if let Some(order) = &definition.order {
         ops.push(&order.op);
@@ -356,6 +358,12 @@ impl Checker<'_> {
         for problem in observed_problems(definition) {
             self.problem("bad-observed", &problem.location, problem.message);
         }
+        // What a kind that holds its writes to a state needs ("A write that waits for the item's state" in
+        // `docs/13`). Loading says the first of these of a definition made from text; this is for one built
+        // another way.
+        for problem in write_guard_problems(definition) {
+            self.problem("bad-guard", &problem.location, problem.message);
+        }
         if let Some(list) = &definition.list {
             self.check_op(&list.op, "list");
             // The spec says what the operation is, however the definition names it: a report's list is read by
@@ -477,6 +485,9 @@ impl Checker<'_> {
             self.check_add_only(name, property);
             self.check_merge(name, property);
             self.check_text_elements(name, property);
+            self.check_unset_is(name, property);
+            self.check_assigned(name, property);
+            self.check_value_rule(name, property);
             self.check_recreate(name, property);
             self.check_sealed(name, property);
             if let Some(at) = &property.omitted_at {
@@ -1015,6 +1026,142 @@ impl Checker<'_> {
                     ),
                 );
             }
+        }
+    }
+
+    /// `unset-is` is for a `json` value compared whole ("Empty values Roblox adds" in `docs/13`), and the values it
+    /// lists are scalars. Loading says the same; this is for a definition built another way.
+    fn check_unset_is(&mut self, name: &str, property: &crate::definition::PropertyDef) {
+        if property.unset_is.is_empty() {
+            return;
+        }
+        let loc = format!("properties.{name}.unset-is");
+        if !matches!(property.kind, crate::definition::PropertyKind::Json) {
+            self.problem(
+                "bad-read",
+                &loc,
+                "`unset-is` is only for a `json` property".to_owned(),
+            );
+        }
+        if property.merge || property.add_only {
+            self.problem(
+                "bad-read",
+                &loc,
+                "`unset-is` is for a value compared whole, and this property is compared as a merge or as an add-only list".to_owned(),
+            );
+        }
+        if property.read.is_empty() {
+            self.problem(
+                "bad-read",
+                &loc,
+                "`unset-is` is about what Roblox reads back, and this property has no read"
+                    .to_owned(),
+            );
+        }
+        if property.unset_is.iter().any(|v| {
+            matches!(
+                v,
+                serde_json::Value::Array(_) | serde_json::Value::Object(_)
+            )
+        }) {
+            self.problem(
+                "bad-read",
+                &loc,
+                "`unset-is` lists scalar values only".to_owned(),
+            );
+        }
+    }
+
+    /// `assigned` is for a `json` value compared whole ("Members Roblox assigns" in `docs/13`), about what Roblox reads
+    /// back, and each path in it is names joined by `/`. Loading says the same; this is for a definition built
+    /// another way.
+    fn check_assigned(&mut self, name: &str, property: &crate::definition::PropertyDef) {
+        if property.assigned.is_empty() {
+            return;
+        }
+        let loc = format!("properties.{name}.assigned");
+        if !matches!(property.kind, crate::definition::PropertyKind::Json) {
+            self.problem(
+                "bad-read",
+                &loc,
+                "`assigned` is only for a `json` property".to_owned(),
+            );
+        }
+        if property.merge || property.add_only {
+            self.problem(
+                "bad-read",
+                &loc,
+                "`assigned` is for a value compared whole, and this property is compared as a merge or as an add-only list".to_owned(),
+            );
+        }
+        if property.read.is_empty() {
+            self.problem(
+                "bad-read",
+                &loc,
+                "`assigned` is about what Roblox reads back, and this property has no read"
+                    .to_owned(),
+            );
+        }
+        if let Some(path) = property
+            .assigned
+            .iter()
+            .find(|path| !crate::definition::is_member_path(path))
+        {
+            self.problem(
+                "bad-read",
+                &loc,
+                format!("`{path}` is not a path within an item (names joined by `/`, none empty)"),
+            );
+        }
+    }
+
+    /// A `check` is a rule about a value the project writes, and its parts fit the property's type ("A rule a value
+    /// must meet" in `docs/13`). Loading says the same; this is for a definition built another way.
+    fn check_value_rule(&mut self, name: &str, property: &crate::definition::PropertyDef) {
+        use crate::definition::PropertyKind;
+        let Some(rule) = &property.check else {
+            return;
+        };
+        let loc = format!("properties.{name}.check");
+        if property.write.is_empty() && property.write_when.is_empty() {
+            self.problem(
+                "bad-write",
+                &loc,
+                "`check` is a rule about a value the project writes, and this property has no write".to_owned(),
+            );
+        }
+        let textual = !rule.first.is_empty()
+            || !rule.only.is_empty()
+            || rule.min_length.is_some()
+            || rule.max_length.is_some();
+        let numeric = rule.min.is_some() || rule.max.is_some();
+        if textual && !matches!(property.kind, PropertyKind::String) {
+            self.problem(
+                "bad-write",
+                &loc,
+                "a rule about characters is for a string property".to_owned(),
+            );
+        }
+        if numeric && !matches!(property.kind, PropertyKind::Integer | PropertyKind::Number) {
+            self.problem(
+                "bad-write",
+                &loc,
+                "a rule about a range is for an integer or a number property".to_owned(),
+            );
+        }
+        if !textual && !numeric {
+            self.problem(
+                "bad-write",
+                &loc,
+                "the rule states nothing to check".to_owned(),
+            );
+        }
+        if rule.text.trim().is_empty() {
+            self.problem(
+                "bad-write",
+                &loc,
+                "the rule gives no reason (`text`)".to_owned(),
+            );
         }
     }
 

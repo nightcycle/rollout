@@ -793,7 +793,7 @@ fn patch_check_lists_builtin_origin_reason_and_active_status() {
                 .contains(&format!("{name} (built-in): active - "))
         );
     }
-    assert_eq!(result.out().lines().count(), 10);
+    assert_eq!(result.out().lines().count(), 11);
     // Built-in overlays are listed in file-name order.
     let first = rollout_overlay::builtin().unwrap()[0].name.clone();
     assert!(
@@ -943,4 +943,34 @@ fn broken_project_overlay_fails_commands_before_output_or_requests_and_names_fil
             assert!(result.requests().is_empty());
         }
     }
+}
+
+// ---- a warning that is about a resource and no field
+
+#[test]
+fn a_warning_that_names_no_field_prints_without_an_empty_property() {
+    let mut warnings = rollout_lenient::Warnings::new();
+    warnings.push(rollout_lenient::Warning {
+        context: "experiments.expB".to_owned(),
+        pointer: String::new(),
+        expected: "the resource to be there to remove".to_owned(),
+        found: "it was already gone (Roblox's read of it answered 404)".to_owned(),
+    });
+    warnings.push(rollout_lenient::Warning {
+        context: "GET badges/v1/badges/{badgeId}".to_owned(),
+        pointer: "/enabled".to_owned(),
+        expected: "boolean".to_owned(),
+        found: "missing".to_owned(),
+    });
+    let mut err: Vec<u8> = Vec::new();
+    crate::api::print_warnings(&warnings, &mut err);
+    let text = String::from_utf8(err).unwrap();
+    let lines: Vec<&str> = text.lines().collect();
+    assert_eq!(
+        lines,
+        [
+            "warning: experiments.expB: expected the resource to be there to remove, found it was already gone (Roblox's read of it answered 404)",
+            "warning: GET badges/v1/badges/{badgeId}: /enabled: expected boolean, found missing",
+        ]
+    );
 }

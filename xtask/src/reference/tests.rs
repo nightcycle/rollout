@@ -1408,3 +1408,108 @@ fn a_property_the_create_takes_in_a_parameter_is_written_and_in_the_example() {
     );
     assert!(!text.contains("read-only"), "{text}");
 }
+
+#[test]
+fn a_kind_that_writes_only_in_one_state_says_which_and_why_and_a_kind_without_the_key_does_not() {
+    let guarded = CAMPAIGN
+        .replace(
+            "update: { main: { op: GET apis/key, body: json } }
+",
+            "update: { main: { op: GET apis/key, body: json } }
+only-when: { property: state, is: draft, text: Only a draft is written. }
+",
+        )
+        .replace(
+            "properties:
+",
+            "properties:
+  state: { type: enum, read: main:/state, read-only: true, values: [{ name: draft, wire: DRAFT }, { name: running, wire: RUNNING }] }
+",
+        );
+    let text = section_text(&guarded);
+    assert!(
+        text.contains("rollout updates or removes one only while `state` reads `draft`: an item in any other state, or one whose `state` cannot be read, is held and reported, and nothing is sent for it. Only a draft is written.
+"),
+        "{text}"
+    );
+    assert!(!section_text(CAMPAIGN).contains("only while"));
+}
+
+const RULED: &str = "# A kind with a rule and empty values.
+kind: ruled
+section: ruleds
+label: { from: item:/name }
+list: { op: GET apis/key, items: /items, id: /id }
+update: { main: { op: GET apis/key, body: json } }
+properties:
+  name:
+    type: string
+    read: item:/name
+    write: main:/name
+    check: { first: [letters], only: [letters, digits, \"_\"], max-length: 100, text: \"A name starts with a letter.\" }
+  days:
+    type: integer
+    read: item:/days
+    write: main:/days
+    check: { min: 14, max: 60, text: \"Between 14 and 60 days.\" }
+  parts: { type: json, unset-is: [\"\", null], assigned: [meta/partId], read: item:/parts, write: main:/parts }
+";
+
+#[test]
+fn a_rule_and_the_empty_values_roblox_adds_are_said_in_the_reference() {
+    let text = section_text(RULED);
+    assert!(
+        text.contains("checked before it is sent: the first character is a letter; only letters, digits and `_`; at most 100 characters. A name starts with a letter."),
+        "{text}"
+    );
+    assert!(
+        text.contains(
+            "checked before it is sent: at least 14; at most 60. Between 14 and 60 days."
+        ),
+        "{text}"
+    );
+    assert!(
+        text.contains("a member you leave out is the same as one Roblox gives as `\"\"` or `null`"),
+        "{text}"
+    );
+    assert!(
+        text.contains("Roblox assigns `meta/partId` in each item: leave it out, and whatever value Roblox has is no change"),
+        "{text}"
+    );
+}
+
+#[test]
+fn a_kind_with_several_conditions_and_a_gone_value_says_each_with_its_reason() {
+    let guarded = CAMPAIGN
+        .replace(
+            "update: { main: { op: GET apis/key, body: json } }
+",
+            "update: { main: { op: GET apis/key, body: json } }
+only-when:
+  - { property: state, is: draft, text: Only a draft is written. }
+  - { property: status, is: [ready, idle], unset-passes: true, text: Not while busy. }
+gone-when: { property: state, is: deleted }
+",
+        )
+        .replace(
+            "properties:
+",
+            "properties:
+  state: { type: enum, read: main:/state, read-only: true, values: [{ name: draft, wire: DRAFT }, { name: deleted, wire: DELETED }] }
+  status: { type: enum, read: main:/status, read-only: true, omitted-when-unset: true, values: [{ name: ready, wire: READY }, { name: idle, wire: IDLE }, { name: busy, wire: BUSY }] }
+",
+        );
+    let text = section_text(&guarded);
+    assert!(
+        text.contains("rollout updates or removes one only while `state` reads `draft`: an item that reads another value, or one whose `state` cannot be read, is held and reported, and nothing is sent for it. Only a draft is written.\n"),
+        "{text}"
+    );
+    assert!(
+        text.contains("rollout updates or removes one only while `status` reads `ready` or `idle` (or is not set): an item that reads another value, or one whose `status` cannot be read, is held and reported, and nothing is sent for it. Not while busy.\n"),
+        "{text}"
+    );
+    assert!(
+        text.contains("An item whose `state` reads `deleted`, or whose read answers 404, is gone: removing it only forgets it, and nothing is sent to Roblox.\n"),
+        "{text}"
+    );
+}

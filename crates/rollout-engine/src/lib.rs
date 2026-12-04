@@ -40,6 +40,8 @@ mod custom_signal_identity_tests;
 #[cfg(test)]
 mod dashboard_tests;
 #[cfg(test)]
+mod experiment_tests;
+#[cfg(test)]
 mod group_event_tests;
 #[cfg(test)]
 mod homepage_store_tests;

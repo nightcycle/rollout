@@ -33,11 +33,12 @@ use sha2::{Digest, Sha256};
 use crate::companions::{Known, together, unread_names};
 use crate::plan::{
     Action, LiveFile, LockSeen, Note, OrderPlan, Plan, PlanInput, PlannedUpload, ResourcePlan,
-    Skipped, name_list, plan_for_apply, scheduled_text,
+    Skipped, Verdict, guarded_properties, judge_guard, name_list, plan_for_apply, scheduled_text,
 };
 use crate::reader::{
     ContextCache, ContextRead, EngineError, ItemRead, LIST_LACKS_ITEM, ListRead, LiveItem,
-    ReadContext, list_items, list_read, read_fresh, read_sources, unread_reason,
+    ReadContext, list_items, list_read, read_fresh, read_sources, read_sources_status,
+    unread_reason,
 };
 use crate::seal::{Sealing, not_set_reason, seal};
 
@@ -760,6 +761,14 @@ fn renewed_late_after(op: &str, operation: Option<&str>, create: Option<Making<'
     text
 }
 
+/// What a create says when the operation it waited for finished with a failure: Roblox has said that
+/// nothing was made, so the create is not kept as started and the next plan offers it again.
+fn failed_create_note(address: &str) -> String {
+    format!(
+        " Roblox said the create failed, so nothing was made: {address} is not kept as a create that was started, and the next plan offers it again."
+    )
+}
+
 /// What a run says of a save of the state that failed and may have been made all the same: an attempt
 /// of the request may have been carried out before the failure, so nobody can say. `serial` is the
 /// serial the save carried, which `rollout state show` shows if it was made. When the entry holds a
@@ -881,6 +890,8 @@ enum Fate {
     NotSent,
     /// Roblox answered that it refused the request (a 4xx): nothing was made.
     Refused,
+    /// The operation the request started finished with a failure: Roblox has said nothing was made.
+    Failed,
     /// The request may have reached Roblox and its outcome is not known: a transport error, a
     /// timeout, a 5xx, a failure reported after the call was accepted.
     Unknown,
@@ -2061,15 +2072,56 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
                     .await?;
             }
             Action::Update => {
+                // The state is read afresh, and again by the kind's guard, so an item that left the state a
+                // write needs between the plan and this call is not written ("A write that waits for the
+                // item's state" in `docs/13`).
+                // A kind that makes this read also takes the values it sends for what the project leaves out from
+                // it, not from the plan's read, which may be old by now.
+                let guard = match rp.id.as_deref() {
+                    Some(id) if !rp.changes.is_empty() => {
+                        let carried = whole_carried(definition, rp);
+                        let more: Vec<&str> = rp
+                            .live
+                            .iter()
+                            .map(|(name, _)| name.as_str())
+                            .chain(carried.iter().map(String::as_str))
+                            .collect();
+                        self.guard_read(definition, id, ctx, &more).await
+                    }
+                    _ => None,
+                };
+                let held = match &guard {
+                    Some((Verdict::Hold { reason, .. }, _)) => Some(reason.clone()),
+                    Some((Verdict::Gone(why), _)) => {
+                        Some(format!("Roblox no longer has it ({why})"))
+                    }
+                    _ => None,
+                };
                 match rp.id.as_deref() {
                     Some(_) if rp.changes.is_empty() => {}
+                    Some(_) if held.is_some() => {
+                        for change in &rp.changes {
+                            skip(
+                                &mut result,
+                                &mut work,
+                                &change.name,
+                                held.clone().unwrap_or_default(),
+                            );
+                        }
+                    }
                     Some(id) => {
                         let values: Vec<(String, Value)> = rp
                             .changes
                             .iter()
                             .map(|c| (c.name.clone(), c.to.clone()))
                             .collect();
-                        let unread = unread_names(&rp.skipped);
+                        let mut unread = unread_names(&rp.skipped);
+                        let live = match &guard {
+                            Some((_, sources)) => {
+                                self.fresh_live(definition, rp, sources, &mut unread)
+                            }
+                            None => rp.live.clone(),
+                        };
                         let held: Vec<(String, Value)> = rp
                             .changes
                             .iter()
@@ -2077,7 +2129,7 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
                             .collect();
                         let known = Known {
                             desired: &rp.desired,
-                            live: &rp.live,
+                            live: &live,
                             unread: &unread,
                             address: &rp.address,
                             held: &held,
@@ -2111,7 +2163,30 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
                 // What the plan said under the removal (a thumbnail the active configuration shows) is
                 // said again in the result.
                 result.notes.extend(rp.notes.iter().cloned());
-                match (&definition.remove, rp.id.as_deref()) {
+                let verdict = match rp.id.as_deref() {
+                    Some(id) if !matches!(definition.remove, RemoveDef::None) => self
+                        .guard_read(definition, id, ctx, &[])
+                        .await
+                        .map(|(verdict, _)| verdict),
+                    _ => None,
+                };
+                if let Some(Verdict::Hold { reason, .. }) = verdict {
+                    skip(&mut result, &mut work, RESOURCE_REMOVE, reason);
+                } else if let (Some(Verdict::Gone(why)), Some(id)) = (verdict, rp.id.as_deref()) {
+                    // The read says Roblox no longer has it (404, or a value `gone-when` names): there is
+                    // nothing to remove, so no call is made and the label is forgotten, with a warning in case
+                    // the read was wrong.
+                    self.deleted
+                        .insert((definition.kind.clone(), id.to_owned()));
+                    self.changed.insert(definition.kind.clone());
+                    self.warnings.push(Warning {
+                        context: result.address.clone(),
+                        pointer: String::new(),
+                        expected: "the resource to be there to remove".to_owned(),
+                        found: format!("it was already gone ({why})"),
+                    });
+                } else {
+                    match (&definition.remove, rp.id.as_deref()) {
                 (RemoveDef::Set(values), Some(id)) => {
                     work.removal = true;
                     // The values that remove the item are the project's values for the calls
@@ -2148,6 +2223,7 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
                     ),
                 }),
                 _ => {}
+                }
                 }
             }
         }
@@ -2487,11 +2563,22 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
                     (None, Some(made)) => (Some(made.clone()), "The item would have the ID"),
                     (None, None) => (None, ""),
                 };
-                let adopt = adoption_hint(&rp.address, replaces, known.as_deref(), how);
+                // An operation that finished with a failure made nothing: no ID to adopt, and no mark.
+                let (adopt, said) = if fate == Fate::Failed {
+                    (String::new(), failed_create_note(&rp.address))
+                } else {
+                    (
+                        adoption_hint(&rp.address, replaces, known.as_deref(), how),
+                        String::new(),
+                    )
+                };
                 fail(
                     result,
                     work,
-                    format!("{message}{adopt}{}", rotated_key_hint(definition, &call)),
+                    format!(
+                        "{message}{adopt}{said}{}",
+                        rotated_key_hint(definition, &call)
+                    ),
                 );
                 return Ok(());
             }
@@ -3475,6 +3562,19 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
         ctx: &ContextRead,
         names: &[&str],
     ) -> (Sources, bool) {
+        let (sources, gone, _) = self.read_again_status(definition, id, ctx, names).await;
+        (sources, gone)
+    }
+
+    /// As [`Applier::read_again_showing`], and the HTTP status of every source whose call Roblox answered with a
+    /// failure, so that a 404 can be told from the rest.
+    async fn read_again_status(
+        &mut self,
+        definition: &Definition,
+        id: &str,
+        ctx: &ContextRead,
+        names: &[&str],
+    ) -> (Sources, bool, Vec<(String, u16)>) {
         let needed = sources_needed(definition, Some(names));
         let context = ReadContext {
             experience_id: self.input.universe,
@@ -3503,7 +3603,7 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
             values: ctx.values.clone(),
             ..ContextRead::default()
         };
-        let mut sources = read_sources(
+        let (mut sources, statuses) = read_sources_status(
             self.client,
             definition,
             id,
@@ -3515,7 +3615,7 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
         )
         .await;
         item.note_failure(&mut sources);
-        (sources, gone)
+        (sources, gone, statuses)
     }
 
     /// What a call on the item `id` names of it with `$property.<name>` ("A property's value in a
@@ -3552,6 +3652,86 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
             );
         }
         (out, gone)
+    }
+
+    /// The live values the plan read for the properties a call may carry along (`rp.live`), as the guard's read,
+    /// just made, has them: a value Roblox changed since the plan is the one sent for what the project leaves
+    /// out. A property the read no longer shows is left out (the call then uses its default, or none), and one
+    /// that cannot be read is added to `unread`, so that a call that needs it is refused.
+    fn fresh_live(
+        &mut self,
+        definition: &Definition,
+        rp: &ResourcePlan,
+        sources: &Sources,
+        unread: &mut Vec<String>,
+    ) -> Vec<(String, Value)> {
+        let mut live = Vec::with_capacity(rp.live.len());
+        for (name, planned) in &rp.live {
+            let Some(property) = definition.property(name) else {
+                live.push((name.clone(), planned.clone()));
+                continue;
+            };
+            match observe_property(name, property, sources, &rp.address, &mut self.warnings) {
+                Observed::Known(Value::Null) | Observed::Absent => {}
+                Observed::Known(value) => live.push((name.clone(), value)),
+                Observed::Unknown => {
+                    if !unread.contains(name) {
+                        unread.push(name.clone());
+                    }
+                    live.push((name.clone(), planned.clone()));
+                }
+            }
+        }
+        // What a `whole` call carries that the plan read as not there is read again too: Roblox may have it by
+        // now, and the full replacement would clear it. A value the read cannot give is not guessed: it is added
+        // to `unread`, which holds the call.
+        for name in whole_carried(definition, rp) {
+            let Some(property) = definition.property(&name) else {
+                continue;
+            };
+            match observe_property(&name, property, sources, &rp.address, &mut self.warnings) {
+                Observed::Known(Value::Null) | Observed::Absent => {}
+                Observed::Known(value) => live.push((name, value)),
+                Observed::Unknown => {
+                    if !unread.contains(&name) {
+                        unread.push(name);
+                    }
+                }
+            }
+        }
+        live
+    }
+
+    /// What the kind's guard says of the item `id`, read afresh just before a call: whether `only-when` holds it
+    /// or `gone-when` (or a 404) says it is not on Roblox ("A write that waits for the item's state" in
+    /// `docs/13`), with the sources it read, which also hold the properties named in `more`, so that an update can
+    /// take its values for what the project leaves out from the same read. `None` when the kind has no guard.
+    async fn guard_read(
+        &mut self,
+        definition: &Definition,
+        id: &str,
+        ctx: &ContextRead,
+        more: &[&str],
+    ) -> Option<(Verdict, Sources)> {
+        let mut names = guarded_properties(definition);
+        if names.is_empty() {
+            return None;
+        }
+        for name in more {
+            if !names.contains(name) {
+                names.push(name);
+            }
+        }
+        // What the read warns of is kept, unless the item is not there: nothing went wrong then.
+        let kept = std::mem::take(&mut self.warnings);
+        let (sources, _, statuses) = self.read_again_status(definition, id, ctx, &names).await;
+        let place = format!("{} {id}", definition.kind);
+        let verdict = judge_guard(definition, &sources, &statuses, &place, &mut self.warnings);
+        let read = std::mem::replace(&mut self.warnings, kept);
+        if !matches!(verdict, Verdict::Gone(_)) {
+            self.warnings.extend(read);
+        }
+        Some((verdict, sources))
     }
 
     /// Read what a call's `$read` values name, afresh, for the item `id`.
@@ -4232,7 +4412,7 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
                             );
                         }
                         Ok(finished) => finished,
-                        Err(message) => return Sent::Failed(message, None, Fate::Unknown),
+                        Err((message, fate)) => return Sent::Failed(message, None, fate),
                     },
                     None => outcome,
                 };
@@ -4320,22 +4500,28 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
     }
 
     /// Wait for the operation a write started, and return the response of the finished operation.
-    /// `Err` is why the write failed: the operation said so, a progress call failed for good, or
-    /// the operation had not finished in time.
+    /// `Err` is why the write failed, and what became of it: [`Fate::Failed`] when the operation said
+    /// so, and [`Fate::Unknown`] when a progress call failed for good or the operation had not
+    /// finished in time.
     async fn wait_for(
         &mut self,
         call: &WriteCall,
         wait: &WaitCall,
         written: CallOutcome,
-    ) -> Result<CallOutcome, String> {
+    ) -> Result<CallOutcome, (String, Fate)> {
         let mut finished = written;
         let mut operation: Option<String> = None;
         // A write whose own answer already says it is done needs no poll.
         if let Some(done) = self.finished(&finished, &call.op, wait, None) {
             finished = done;
         } else {
-            let named = self.operation_named(&finished, &call.op, wait)?;
-            finished = self.poll(call, wait, &named).await?;
+            let named = self
+                .operation_named(&finished, &call.op, wait)
+                .map_err(|message| (message, Fate::Unknown))?;
+            finished = self
+                .poll(call, wait, &named)
+                .await
+                .map_err(|message| (message, Fate::Unknown))?;
             operation = Some(named);
         }
         let reason = match (&wait.failed, &finished.json) {
@@ -4350,10 +4536,11 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
             _ => None,
         };
         if let Some(reason) = reason {
-            return Err(match operation {
+            let message = match operation {
                 Some(id) => format!("{}: operation {id} failed: {reason}", call.op),
                 None => format!("{}: the operation failed: {reason}", call.op),
-            });
+            };
+            return Err((message, Fate::Failed));
         }
         Ok(finished)
     }
@@ -4456,10 +4643,19 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
         loop {
             let delay = WAIT_STEPS.get(step).copied().unwrap_or(WAIT_EVERY);
             if waited + delay > WAIT_LIMIT {
-                return Err(format!(
-                    "operation {operation} had not finished after {} minutes. The item may still appear on Roblox; if it does, `rollout state bind` can adopt it",
-                    WAIT_LIMIT / 60
-                ));
+                // A removal that has not finished may yet have been made, and the label stays bound; a create
+                // that has not finished may yet make an item that nothing is bound to.
+                return Err(if call.target == "remove" {
+                    format!(
+                        "operation {operation} had not finished after {} minutes. The item may still be on Roblox: its label stays bound, and the next run asks again",
+                        WAIT_LIMIT / 60
+                    )
+                } else {
+                    format!(
+                        "operation {operation} had not finished after {} minutes. The item may still appear on Roblox; if it does, `rollout state bind` can adopt it",
+                        WAIT_LIMIT / 60
+                    )
+                });
             }
             if !self.keep_lock().await {
                 return Err(self.lost_while_waiting(call, operation));
@@ -5026,6 +5222,32 @@ fn note_written(result: &mut ResourceResult, call: &WriteCall) {
             result.written.push(property.clone());
         }
     }
+}
+
+/// The properties a `whole` update carries for the changes of `rp` that the project does not set and the plan did not
+/// find a value for (it read them as not there): the call takes them from the read made just before it, in case
+/// Roblox has them by now. A file and a sealed value are never taken from Roblox.
+fn whole_carried(definition: &Definition, rp: &ResourcePlan) -> Vec<String> {
+    let mut names: Vec<String> = Vec::new();
+    for change in &rp.changes {
+        for name in crate::companions::whole_companions(definition, &change.name) {
+            let fixed = definition.property(&name).is_none_or(|property| {
+                matches!(
+                    property.kind,
+                    PropertyKind::File { .. } | PropertyKind::Sealed { .. }
+                )
+            });
+            if fixed
+                || names.contains(&name)
+                || rp.live.iter().any(|(n, _)| *n == name)
+                || rp.desired.iter().any(|(n, _)| *n == name)
+            {
+                continue;
+            }
+            names.push(name);
+        }
+    }
+    names
 }
 
 fn skip(result: &mut ResourceResult, work: &mut Work, name: &str, reason: String) {
