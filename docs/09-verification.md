@@ -1146,6 +1146,16 @@ With a binary built from `1619275`, against the sandbox, state local in a throwa
 
 So adoption works and uploads nothing; a second import over an adopted label undoes it (X4). Told to the twenty-eighth reading.
 
+### Import over an uploaded homepage thumbnail after round 32, on 2026-12-04
+
+With a binary built from `e809512`, against the sandbox, state local in a throwaway project; one plain 1920 by 1080 PNG made for the run.
+
+| Step | When | What was planned and sent | What it showed |
+|---|---|---|---|
+| Y1 | 02:27 | `homepageThumbnails.hero` created | Made, no changes after. |
+| Y2 | 02:27 | `rollout import`, state kept | **The file record was left as it was** (the same hash before and after, the project's file's), import said why, nothing was downloaded for the thumbnail, `rollout.yml` kept `image: art/hero.png`; the next plan had no changes (the live run's X4 does not happen). |
+| Y3 | 02:28 | The label taken out | The plan named only it; removed; the list empty after. |
+
 ## Tests
 
 ### Unit tests
