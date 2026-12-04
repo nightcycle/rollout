@@ -618,6 +618,20 @@ Its judgement: `localizationEntries` **fit for a supervised live run on the sand
 
 Round 24, committed at 17:59 after the gate (3,773 tests), fixed all six, each with a test seen to fail first where the code it tests existed: an additional import matches a shared label whose values make the found item's ID once the item's own place (its table, its configuration) is put in, so a second environment's import of custom signals plans no change again; an entry in a table an earlier environment names is held for every action, and import lists no such table; a create whose key differs only in case from a listed entry is held until a live run shows how Roblox compares keys; the project's table is put in lower case wherever it is gathered; a replacement left half done records the old entry as `<address>~old`, which the next plan removes once the table lists the new entry; removals in one table share one listing. Not read by a reviewer; not run live.
 
+**The twenty-second reading** (received by 18:58 on 2026-12-03), of rounds 24 and 25 (`45a188c`, `118544e`), by a fifteenth Claude Opus agent new to the code. The twenty-first reading's seven repros are all closed. It found, each reproduced:
+
+| # | Finding |
+|---|---|
+| 1 | A replacement whose create Roblox answers with a listed failure (a refused translation) still deletes the old entry, with its translations; before round 25 the old entry stood. |
+| 2 | The owner of a table shared by two environments is the first in file order, so with `staging` above `production` (the guide's own layout) staging can bind, and later delete, production's entries, and production is told to move. |
+| 3 | An additional import takes a label by substituting the found item's place before a label that matches exactly, crosses two labels of one name in two configurations, and also applies to a re-import of the first environment. |
+| 4 | Two creates in one plan whose keys differ only in case are both sent. |
+| 5 | A `~old` record whose label was renamed or unbound is removed at once, before the new entry is listed. |
+| 6 | A record can take a label the project uses, and a project label ending in `~old` is taken for a record. |
+| 7 | Misleading text: `docs/13` still says the live findings are not in the code; finding 1's and 2's messages. |
+
+Its judgement: `localizationEntries` **not fit for unattended use** (finding 1 in one environment; 2 and 3 in several); **the engine fit for every other kind except custom signals in a project with more than one environment** (finding 3); **these commits not to go into a release as they stand**. All, with the second live run's two items, are in round 26.
+
 ### First live writes on 2026-12-01
 
 With the owner's go-ahead, given the same day. Run by the director through the real binary, built from the commit the reviewer judged fit for it (`27dedcf`, with only documents after it), against the sandbox experience alone, one step at a time with a plan read before each apply. State was kept in a data store in the sandbox throughout. The steps are those of `docs/15-first-live-writes.md`. Steps 16 to 18 were run on a binary built from `6e7dcfa`, which reads with the cookie when the key is refused. Step 20 (a translator) was run later the same day, once the owner had named a second account; it is recorded further down. Step 21 (a plugin) has not been run: it needs the ID of a plugin the test account owns.
