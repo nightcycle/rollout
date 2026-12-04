@@ -42,6 +42,7 @@ pub use helpers::{
 pub use id_pieces::{
     canonical_id, escape_piece, id_piece, id_pieces_problem, join_pieces, split_pieces,
 };
+pub use member::{Through, member_of, through_member};
 pub use observe::{
     Observed, Scheduled, Sources, member_miss, observe, observe_property, observe_property_origin,
     observe_scheduled,
@@ -54,7 +55,8 @@ pub use plan::{
 };
 pub use required::{MissingField, missing_required};
 pub use writes::{
-    BodyKind, FixedValue, OrderDef, RemoveDef, TargetDef, ThenDef, WaitDef, WriteRef,
+    Approval, BodyKind, Done, FixedValue, OrderDef, RemovalWarning, RemoveDef, TargetDef, ThenDef,
+    WaitDef, WriteRef,
 };
 
 #[cfg(test)]
@@ -185,3 +187,5 @@ mod kinds_store_product_tests;
 mod kinds_translator_tests;
 #[cfg(test)]
 mod new_kinds_tests;
+#[cfg(test)]
+mod upload_wait_tests;

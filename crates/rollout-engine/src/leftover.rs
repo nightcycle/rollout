@@ -8,6 +8,11 @@
 //! listed a failure waits for more: the new entry must also hold what the project sets, since the failure
 //! may be what it lacks.
 //!
+//! A kind whose `create` says `replace-after-listed` has the same record for any replacement that waits (a homepage
+//! thumbnail whose new image is in review or refused): the old item is recorded as `~old=<new ID>`, and the plan
+//! removes it once the list shows the item the label is bound to, approved where the kind says what approved is
+//! (`approved-when`, [`Review`]).
+//!
 //! The address is the label's, `~old` (`~old2` when that one is taken) or, for a record kept because the create's
 //! answer listed a failure, `~refused` (`~refused2`), and `=` and the new entry's ID: the record says which entry
 //! its replacement made, so that it never depends on the label, which may be renamed (`rollout state mv`) or
@@ -48,6 +53,13 @@ pub(crate) fn leftover_address(
     candidate
 }
 
+/// Whether `address` is a record state keeps for an item no label stands for (`~old`, `~refused`, `~dropped`,
+/// and any a later version adds), and not a label. This is the one test of it: what follows the section's dot
+/// holds [`RESERVED`], which no label of the project may.
+pub(crate) fn is_record(address: &str) -> bool {
+    rollout_state::is_record_address(address)
+}
+
 /// What is said of a label in `section` that holds [`RESERVED`]: why, and how to rename it without losing what state
 /// binds to it. Renaming it only in the file would make the next plan remove the item and create another.
 pub(crate) fn reserved_label_message(section: &str, label: &str) -> String {
@@ -55,6 +67,42 @@ pub(crate) fn reserved_label_message(section: &str, label: &str) -> String {
     format!(
         "a label cannot hold `{RESERVED}` (found `{label}`): rollout keeps the entry a replacement left half done in state under the label with `{SUFFIX}` after it, so a label of the project with one could be taken for such a record. To rename it, change the label in the file and move what state binds to it, for each environment, with rollout state mv {section}.{label} {section}.{renamed} --env <name> (renamed in the file alone, the next plan removes the item and creates another)"
     )
+}
+
+/// What the list's row of the item a replacement made says of its review (`approved-when` on the kind's
+/// `create`, "A replacement that waits for approval" in `docs/13`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Review {
+    /// The row has the approved value, or the kind names none and a listed item is enough.
+    Approved,
+    /// The row has the value that says the item was refused.
+    Refused(String),
+    /// Neither: the item is still in review, or the row gives no status. The text is the status found.
+    Pending(String),
+}
+
+/// The review of the item `row` is, by what the definition's `create` says.
+pub(crate) fn review_of(
+    definition: &rollout_resources::Definition,
+    row: &serde_json::Value,
+) -> Review {
+    let Some(approval) = definition
+        .create
+        .as_ref()
+        .and_then(|create| create.approved_when.as_ref())
+    else {
+        return Review::Approved;
+    };
+    match row.pointer(&approval.at) {
+        Some(serde_json::Value::String(status)) if *status == approval.is => Review::Approved,
+        Some(serde_json::Value::String(status))
+            if approval.refused.as_deref() == Some(status.as_str()) =>
+        {
+            Review::Refused(status.clone())
+        }
+        Some(serde_json::Value::String(status)) => Review::Pending(status.clone()),
+        _ => Review::Pending("no status".to_owned()),
+    }
 }
 
 /// What an address that records the old entry of a replacement says.
@@ -87,9 +135,58 @@ pub(crate) fn leftover_of(address: &str) -> Option<Leftover<'_>> {
     (!base.is_empty() && !base.ends_with('.')).then_some(Leftover { base, new, refused })
 }
 
+/// What follows a label in the address that records the item a replacement made, when the label was bound back
+/// to the old item (`rollout state bind --force`): the record is not a leftover, and the plan removes the item as
+/// it removes any item the project does not have. `State::dropped_address` makes it.
+const DROPPED_SUFFIX: &str = "~dropped";
+
+/// The address of the label a record of the item a label bound back to the old item left is for, when `address`
+/// is one (`s.hero~dropped=<ID>`, `s.hero~dropped2=<ID>`).
+pub(crate) fn dropped_of(address: &str) -> Option<&str> {
+    let (base, rest) = address.split_once(RESERVED)?;
+    let rest = rest.strip_prefix(&DROPPED_SUFFIX[RESERVED.len_utf8()..])?;
+    let rest = rest.trim_start_matches(|c: char| c.is_ascii_digit());
+    let id = rest.strip_prefix(NEW_MARK)?;
+    (!id.is_empty() && !base.is_empty() && !base.ends_with('.')).then_some(base)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_record_of_the_item_a_label_was_bound_back_from_is_no_leftover() {
+        let mut state = State::new();
+        let address = state.dropped_address("s.hero", "t-new");
+        assert_eq!(address, "s.hero~dropped=t-new");
+        assert_eq!(dropped_of(&address), Some("s.hero"));
+        assert_eq!(leftover_of(&address), None);
+        state.bind(&address, "t-new");
+        let second = state.dropped_address("s.hero", "t-new");
+        assert_eq!(second, "s.hero~dropped2=t-new");
+        assert_eq!(dropped_of(&second), Some("s.hero"));
+        assert_eq!(dropped_of("s.hero~old=t-new"), None);
+        assert_eq!(dropped_of("s.hero~dropped"), None);
+        assert_eq!(dropped_of("s.hero"), None);
+    }
+
+    #[test]
+    fn every_kind_of_record_is_a_record_and_a_label_is_not() {
+        for record in [
+            "s.hero~old=t-new",
+            "s.hero~old2=t-new",
+            "s.hero~old",
+            "s.hero~refused=t-new",
+            "s.hero~dropped=t-new",
+            "s.hero~dropped2=t-new",
+            "s.hero~later=t-new",
+        ] {
+            assert!(is_record(record), "{record}");
+        }
+        for label in ["s.hero", "s.old", "s.dropped", "experience"] {
+            assert!(!is_record(label), "{label}");
+        }
+    }
 
     #[test]
     fn a_record_says_its_label_and_the_entry_that_replaced_it() {
@@ -167,6 +264,24 @@ mod tests {
             "s.play~",
         ] {
             assert_eq!(leftover_of(address), None, "{address}");
+        }
+    }
+}
+
+#[cfg(test)]
+mod kept_old_tests {
+    use super::*;
+
+    /// `rollout state bind` records a started replacement's old item under the address the engine's own
+    /// record has: the two are made in two crates, and must stay one.
+    #[test]
+    fn the_address_state_bind_makes_is_the_address_a_run_makes() {
+        let mut state = State::new();
+        for _ in 0..3 {
+            let made = leftover_address(&state, "s.hero", "t-new", false);
+            assert_eq!(made, state.kept_old_address("s.hero", "t-new"));
+            assert!(leftover_of(&made).is_some());
+            state.bind(&made, "t-old");
         }
     }
 }

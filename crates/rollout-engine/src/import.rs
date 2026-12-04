@@ -186,6 +186,105 @@ struct Resource<'a> {
     /// Where a downloaded file is put until the import is sure it will write; `None` writes it in
     /// the project at once.
     staging: Option<&'a Staging>,
+    /// What the project already says: a file the project names for the same label and holds the same
+    /// bytes is the file import records, and no second copy is written.
+    project: Option<&'a Map<String, Value>>,
+    /// The files of the item that were downloaded already, while import chose its label: they are not
+    /// downloaded again.
+    served: &'a [Served],
+}
+
+/// A file of an item as Roblox serves it, downloaded once while import chose the item's label.
+struct Served {
+    property: String,
+    bytes: Vec<u8>,
+    lossy: bool,
+}
+
+/// A label of the project that state does not bind, with the bytes of the files it names: an item whose
+/// file Roblox serves with the same bytes is the item that label stands for ("Import names a thumbnail by
+/// its image" in `docs/13`).
+struct FileLabel {
+    label: String,
+    files: Vec<(String, Vec<u8>)>,
+}
+
+/// The labels of the project in `section` that state does not bind and that name a file the project
+/// has, for a kind whose identity is a file (`create.identity`), in the project's order. A file that is
+/// not there, or is not a path, is no evidence.
+fn project_file_labels(
+    definition: &Definition,
+    section: &str,
+    project: Option<&Map<String, Value>>,
+    project_dir: &Path,
+    taken: &BTreeSet<String>,
+) -> Vec<FileLabel> {
+    if definition
+        .create
+        .as_ref()
+        .is_none_or(|create| create.identity.is_none())
+    {
+        return Vec::new();
+    }
+    let names: Vec<&str> = definition
+        .properties
+        .iter()
+        .filter(|(_, property)| matches!(property.kind, PropertyKind::File { .. }))
+        .map(|(name, _)| name.as_str())
+        .collect();
+    let Some(Value::Object(items)) = project.and_then(|sections| sections.get(section)) else {
+        return Vec::new();
+    };
+    items
+        .iter()
+        .filter(|(label, _)| !taken.contains(*label))
+        .filter_map(|(label, item)| {
+            let files: Vec<(String, Vec<u8>)> = names
+                .iter()
+                .filter_map(|name| {
+                    let path = get_path(item, name)?.as_str()?;
+                    let bytes = std::fs::read(project_dir.join(path)).ok()?;
+                    (!bytes.is_empty()).then(|| ((*name).to_owned(), bytes))
+                })
+                .collect();
+            (!files.is_empty()).then(|| FileLabel {
+                label: label.clone(),
+                files,
+            })
+        })
+        .collect()
+}
+
+/// Download each file property of the item `resource` is, once, so that its label can be chosen by what
+/// it holds. A file that cannot be downloaded is left out: import says why when it comes to it.
+async fn served_files<T: Transport, C: Clock>(
+    client: &Client<T, C>,
+    resource: &Resource<'_>,
+    sources: &Sources,
+) -> Vec<Served> {
+    let mut out = Vec::new();
+    for (name, property) in &resource.definition.properties {
+        let PropertyKind::File { import, .. } = &property.kind else {
+            continue;
+        };
+        let mut scratch = Warnings::new();
+        let Observed::Known(identity) =
+            observe_property(name, property, sources, resource.address, &mut scratch)
+        else {
+            continue;
+        };
+        for source in import {
+            if let Ok(bytes) = fetch_source(client, resource, source, &identity, sources).await {
+                out.push(Served {
+                    property: name.clone(),
+                    bytes,
+                    lossy: source.lossy,
+                });
+                break;
+            }
+        }
+    }
+    out
 }
 
 /// Import reads the list, every property, the label rules and every file download, so the
@@ -344,6 +443,8 @@ async fn import_checked<T: Transport, C: Clock>(
                 ctx: &ctx,
                 additional,
                 staging,
+                project: project_sections,
+                served: &[],
             };
             let value = import_resource(client, input, &resource, &sources, &mut result).await;
             result.bindings.push(Binding {
@@ -545,13 +646,18 @@ async fn import_checked<T: Transport, C: Clock>(
         // A create of this section that an earlier run started and nobody has settled, whose address
         // is bound to nothing, may have made any item here that state gives no label: while one
         // is there, import binds no new item in the section, whatever label it would get
-        // (`pendingCreates` in `docs/06`). An item named by the project (`id_is_label`) has no
-        // entry to be mistaken for, and no label to choose.
-        let unsettled = if definition.id_is_label() {
-            Vec::new()
-        } else {
-            unsettled_creates(input.state, &prefix)
-        };
+        // (`pendingCreates` in `docs/06`), and so is a started replacement, and a started create of a kind
+        // whose items have no ID made from the project ([`unsettled_creates`]). An item named by the
+        // project (`id_is_label`) has no entry to be mistaken for, and no label to choose.
+        let unsettled = unsettled_creates(definition, input.state, &prefix);
+        // For a kind whose identity is a file: the labels of the project whose files a found item may hold.
+        let file_labels = project_file_labels(
+            definition,
+            section,
+            project_sections,
+            input.project_dir,
+            &taken,
+        );
         let mut left_out: Vec<(String, Option<String>)> = Vec::new();
         // The places this environment lists: a label whose own place is one of them is never taken for an item
         // of another place. The tables a list made for each value was made for, and each group of a list in
@@ -618,6 +724,7 @@ async fn import_checked<T: Transport, C: Clock>(
             // An item named by the project is known by its ID, as it is: no rule, no renaming and
             // no numbering.
             let mut ambiguity: Option<String> = None;
+            let mut served: Vec<Served> = Vec::new();
             let label = if definition.id_is_label() {
                 id.clone()
             } else {
@@ -625,18 +732,41 @@ async fn import_checked<T: Transport, C: Clock>(
                     bound_label(input.state, &prefix, &id)
                         .filter(|label| !labelled.contains_key(label))
                 });
-                // The old entry of a replacement left half done is recorded under an address of its own
-                // ("A replacement left half done" in `docs/13`): it is not an item of the project, so it
+                // A record state keeps for an item no label stands for (the old entry of a replacement left half
+                // done, an item a label was bound back from, any kind of record) is not an item of the project: it
                 // is left as it is and given no label there.
                 if let Some(label) = &known
-                    && crate::leftover::leftover_of(&format!("{prefix}{label}")).is_some()
+                    && crate::leftover::is_record(&format!("{prefix}{label}"))
                 {
+                    let address = format!("{prefix}{label}");
+                    // What the record waits for is what the kind's replacement waits for.
+                    let create = definition.create.as_ref();
+                    let replace_after_listed = create.is_some_and(|c| c.replace_after_listed);
+                    let approval = create.is_some_and(|c| c.approved_when.is_some());
+                    let noun = if replace_after_listed {
+                        "item"
+                    } else {
+                        "entry"
+                    };
+                    let reason = if crate::leftover::leftover_of(&address).is_some() {
+                        format!(
+                            "{id} is the old {noun} of a replacement that was left half done: it stays recorded as {address}, is not written to rollout.yml, and the next plan removes it {waits}",
+                            waits = match (replace_after_listed, approval) {
+                                (true, true) =>
+                                    "once the list shows the item the label is bound to approved by Roblox's review",
+                                (true, false) => "once the list shows the new item",
+                                (false, _) => "once the table lists the new entry",
+                            },
+                        )
+                    } else {
+                        format!(
+                            "{id} is recorded as {address}, a record of an {noun} that no label of the project stands for: it stays recorded, is not written to rollout.yml, and the next plan decides what becomes of it"
+                        )
+                    };
                     result.skipped.push(SkippedImport {
-                        address: format!("{prefix}{label}"),
+                        address,
                         property: None,
-                        reason: format!(
-                            "{id} is the old entry of a replacement that was left half done: it stays recorded as {prefix}{label}, is not written to rollout.yml, and the next plan removes it once the table lists the new entry"
-                        ),
+                        reason,
                     });
                     continue;
                 }
@@ -671,10 +801,55 @@ async fn import_checked<T: Transport, C: Clock>(
                         }) {
                         Some(candidate) => candidate.label.clone(),
                         None => {
-                            ambiguity = substitution.said.get(position).cloned().flatten();
-                            let mut avoid = taken.clone();
-                            avoid.extend(unbound.iter().map(|candidate| candidate.label.clone()));
-                            suggest_label(definition, &sources, &avoid)
+                            // A label of the project whose file holds the bytes Roblox serves for the item
+                            // is the item's label, whatever its place in the list: the list's order is
+                            // Roblox's, and a label the project renamed is still the one. The files are
+                            // downloaded once, and kept for the item's own import.
+                            let by_file = if file_labels.iter().any(|c| {
+                                !taken.contains(&c.label) && !labelled.contains_key(&c.label)
+                            }) {
+                                let fetching = Resource {
+                                    definition,
+                                    section,
+                                    label: None,
+                                    address: &prefix,
+                                    id: &id,
+                                    context,
+                                    ctx: &ctx,
+                                    additional,
+                                    staging,
+                                    project: project_sections,
+                                    served: &[],
+                                };
+                                served = served_files(client, &fetching, &sources).await;
+                                file_labels
+                                    .iter()
+                                    .filter(|c| {
+                                        !taken.contains(&c.label)
+                                            && !labelled.contains_key(&c.label)
+                                    })
+                                    .find(|c| {
+                                        c.files.iter().any(|(property, bytes)| {
+                                            served.iter().any(|s| {
+                                                s.property == *property && s.bytes == *bytes
+                                            })
+                                        })
+                                    })
+                                    .map(|c| c.label.clone())
+                            } else {
+                                None
+                            };
+                            match by_file {
+                                Some(label) => label,
+                                None => {
+                                    ambiguity = substitution.said.get(position).cloned().flatten();
+                                    let mut avoid = taken.clone();
+                                    avoid.extend(
+                                        unbound.iter().map(|candidate| candidate.label.clone()),
+                                    );
+                                    suggest_label(definition, &sources, &avoid)
+                                }
+                            }
                         }
                     },
                 }
@@ -710,9 +885,36 @@ async fn import_checked<T: Transport, C: Clock>(
                 ctx: &ctx,
                 additional,
                 staging,
+                project: project_sections,
+                served: &served,
             };
             let value = import_resource(client, input, &resource, &sources, &mut result).await;
             labelled.insert(label, value);
+        }
+        // A label of the project that names a file and stays unbound: the next plan uploads the file. Import
+        // does not match an item to it (Roblox re-encodes an image, so the bytes it serves are never the
+        // file's), so it says how to adopt one without a second upload ("Adopting a thumbnail" in `docs/13`).
+        let found_here: Vec<(String, String)> = result
+            .bindings
+            .iter()
+            .filter(|binding| input.state.resource(&binding.address).is_none())
+            .filter_map(|binding| {
+                let label = binding.address.strip_prefix(&prefix)?;
+                Some((label.to_owned(), binding.id.clone()))
+            })
+            .collect();
+        for (label, properties) in unadopted_file_labels(
+            definition,
+            section,
+            project_sections,
+            input.state,
+            &found_here,
+        ) {
+            result.notes.push(ImportNote {
+                address: format!("{prefix}{label}"),
+                property: properties.join(", "),
+                text: unadopted_file_text(section, &label, &found_here),
+            });
         }
         // Said once for the section, whatever number of items it left out.
         if !left_out.is_empty() {
@@ -787,6 +989,75 @@ impl UnboundLabel {
             .as_deref()
             == Some(id)
     }
+}
+
+/// The labels of the project in `section` that state binds to nothing and this import gave no item (`found`
+/// has each item it bound to a label of its own, with its ID), that name a file, for a kind whose identity is a
+/// file: the next plan uploads each of them. Each comes with the names of its file properties. Empty when the
+/// import found no item to adopt for them: there is nothing to say.
+fn unadopted_file_labels(
+    definition: &Definition,
+    section: &str,
+    project: Option<&Map<String, Value>>,
+    state: &State,
+    found: &[(String, String)],
+) -> Vec<(String, Vec<String>)> {
+    if found.is_empty()
+        || definition
+            .create
+            .as_ref()
+            .is_none_or(|create| create.identity.is_none())
+    {
+        return Vec::new();
+    }
+    let names: Vec<&str> = definition
+        .properties
+        .iter()
+        .filter(|(_, property)| matches!(property.kind, PropertyKind::File { .. }))
+        .map(|(name, _)| name.as_str())
+        .collect();
+    let Some(Value::Object(items)) = project.and_then(|sections| sections.get(section)) else {
+        return Vec::new();
+    };
+    items
+        .iter()
+        .filter(|(label, _)| {
+            state.resource(&format!("{section}.{label}")).is_none()
+                && !found.iter().any(|(bound, _)| bound == *label)
+        })
+        .filter_map(|(label, item)| {
+            let properties: Vec<String> = names
+                .iter()
+                .filter(|name| get_path(item, name).is_some_and(Value::is_string))
+                .map(|name| (*name).to_owned())
+                .collect();
+            (!properties.is_empty()).then(|| (label.clone(), properties))
+        })
+        .collect()
+}
+
+/// What import says of a label that names a file and stays unbound: what the next plan does, why import did not
+/// choose an item, and the commands that adopt one without uploading.
+fn unadopted_file_text(section: &str, label: &str, found: &[(String, String)]) -> String {
+    let address = format!("{section}.{label}");
+    let how = match found {
+        [(made, id)] => format!(
+            "If the experience's item {id} is the one this label is for, adopt it: rollout state mv {section}.{made} {address}, then rollout state bind {address} {id} --file-is-current, and take {made} out of rollout.yml. Nothing is uploaded, and the next plan has no change for it"
+        ),
+        several => {
+            let items = several
+                .iter()
+                .map(|(made, id)| format!("{section}.{made} is {id}"))
+                .collect::<Vec<_>>()
+                .join("; ");
+            format!(
+                "If one of the items import found is the one this label is for ({items}), adopt it: rollout state mv {section}.<its label> {address}, then rollout state bind {address} <its ID> --file-is-current, and take its label out of rollout.yml. Nothing is uploaded, and the next plan has no change for it"
+            )
+        }
+    };
+    format!(
+        "no item is bound to this label, so the next plan uploads its file as a new item. Import does not choose an item for it: Roblox re-encodes an image it is given, so the image it serves is never the bytes of the file the project holds, and rollout cannot tell which item holds which file. {how}",
+    )
 }
 
 /// The values of the pieces that say where an item is (`places`, see [`place_pieces`]) that the item found has.
@@ -963,15 +1234,34 @@ fn project_labels_unbound(
 }
 
 /// The addresses of one section (`prefix` is `<section>.`) that have a create an earlier run started
-/// and never recorded, and that state binds to nothing: what such a create made may be any item
-/// Roblox has that state gives no label. A bound address with an entry is a replacement that was
-/// started, and what it stands for is known (the old item); see [`note_pending_creates`].
-fn unsettled_creates(state: &State, prefix: &str) -> Vec<String> {
+/// and never recorded, and whose new item import could not tell from any other item of the section.
+/// That is a create that state binds to nothing (what it made may be any item Roblox has that state
+/// gives no label), a replacement (the entry has `replaces`: the old item is known, and the new one is
+/// not), and any create of a kind whose items have no ID made from the project (no `id: label`, no ID
+/// the create makes from the project's values, see [`rollout_resources::new_item_id`]), whether or not
+/// the address is bound. Only a kind that names its items by the project (`id: label`) has none to hold.
+pub(crate) fn unsettled_creates(
+    definition: &Definition,
+    state: &State,
+    prefix: &str,
+) -> Vec<String> {
+    if definition.id_is_label() {
+        return Vec::new();
+    }
+    let ids_from_project = definition
+        .create
+        .as_ref()
+        .is_some_and(|create| !create.id_from.is_empty());
     state
         .pending
-        .keys()
-        .filter(|address| address.starts_with(prefix) && state.resource(address).is_none())
-        .cloned()
+        .iter()
+        .filter(|(address, entry)| {
+            address.starts_with(prefix)
+                && (state.resource(address).is_none()
+                    || entry.replaces.is_some()
+                    || !ids_from_project)
+        })
+        .map(|(address, _)| address.clone())
         .collect()
 }
 
@@ -1052,13 +1342,28 @@ fn note_pending_creates(state: &State, result: &mut ImportResult) {
         let same = state
             .resource(&binding.address)
             .is_some_and(|bound| bound.id == binding.id);
-        if same && state.is_pending(&binding.address) {
+        let Some(entry) = state.pending.get(&binding.address) else {
+            continue;
+        };
+        if same {
+            // What becomes of the old item when the new one is adopted: a replacement of a kind that
+            // keeps the old item until the new one is approved records it for removal, and any other
+            // create leaves it on Roblox, unmanaged.
+            let old_item = if entry.replaces.as_deref() == Some(binding.id.as_str()) {
+                format!(
+                    "{id} is then kept as a record (`{address}~old=<id>`) and removed once the new item is approved",
+                    id = binding.id,
+                    address = binding.address
+                )
+            } else {
+                format!("{id} then stays on Roblox, unmanaged", id = binding.id)
+            };
             result.warnings.push(Warning {
                 context: binding.address.clone(),
                 pointer: String::new(),
                 expected: "a create that was started to be settled".to_owned(),
                 found: format!(
-                    "import found item {id}, which {address} was already bound to, and that says nothing about the item a started replacement may have made, so the create is still pending in state and plans skip {address}. Adopt the new item with `rollout state bind {address} <id> --force` ({id} then stays on Roblox, unmanaged), clear the entry and keep the binding with `rollout state bind {address} {id}`, or forget both with `rollout state unbind {address}`",
+                    "import found item {id}, which {address} was already bound to, and that says nothing about the item a started replacement may have made, so the create is still pending in state and plans skip {address}. Adopt the new item with `rollout state bind {address} <id> --force` ({old_item}), clear the entry and keep the binding with `rollout state bind {address} {id}`, or forget both with `rollout state unbind {address}`",
                     id = binding.id,
                     address = binding.address
                 ),
@@ -1069,12 +1374,20 @@ fn note_pending_creates(state: &State, result: &mut ImportResult) {
 
 /// The label state already gives this ID within a section.
 fn bound_label(state: &State, prefix: &str, id: &str) -> Option<String> {
-    state
-        .resources
-        .iter()
-        .find(|(address, bound)| address.starts_with(prefix) && bound.id == id)
-        .and_then(|(address, _)| address.strip_prefix(prefix))
-        .map(str::to_owned)
+    let bound_to = |records: bool| {
+        state
+            .resources
+            .iter()
+            .find(|(address, bound)| {
+                address.starts_with(prefix)
+                    && bound.id == id
+                    && crate::leftover::is_record(address) == records
+            })
+            .and_then(|(address, _)| address.strip_prefix(prefix))
+            .map(str::to_owned)
+    };
+    // A label stands for the item before a record does: a record is what is left when none does.
+    bound_to(false).or_else(|| bound_to(true))
 }
 
 async fn import_resource<T: Transport, C: Clock>(
@@ -1248,7 +1561,16 @@ async fn import_file<T: Transport, C: Clock>(
         None => format!("{folder}/{name}.{extension}"),
     };
     let target = input.project_dir.join(&path);
-    if target.exists() && !input.options.overwrite_files {
+    // A file already at the path is kept. When state has no record of the property (state was lost, or
+    // this is a new environment), its bytes are compared with what Roblox serves: the same bytes are
+    // recorded as a file import wrote, so that the label does not plan a replacement for an image the
+    // experience already has; other bytes are recorded as nothing, and said.
+    let on_disk = target.exists() && !input.options.overwrite_files;
+    let recorded = input
+        .state
+        .resource(resource.address)
+        .is_some_and(|bound| bound.files.contains_key(name));
+    if on_disk && recorded {
         skip(
             result,
             resource,
@@ -1257,10 +1579,41 @@ async fn import_file<T: Transport, C: Clock>(
         );
         return None;
     }
+    // State has a record for the file, and the project names it at a path other than the one import would
+    // download to: the record is for the project's file, and Roblox serves another one (it may have
+    // re-encoded the image), so recording the download would make the next plan upload the file again as a
+    // change. The record is left alone, and the download is not written (unless the person asked for files to be
+    // overwritten, which writes it and still records nothing).
+    let named_elsewhere = existing_file(resource, name)
+        .filter(|existing| recorded && *existing != path)
+        .map(|existing| {
+            format!(
+                "state already holds a file record for this property (the hash of the file that was uploaded or imported for it and the identity Roblox gave, not a path), and the project names {existing}, which that record may not be for, so the record is left as it is (Roblox serves its own copy of the file, which may differ from it, and recording that would make the next plan upload {existing} again)"
+            )
+        });
+    if let Some(left) = &named_elsewhere
+        && !input.options.overwrite_files
+    {
+        skip(
+            result,
+            resource,
+            name,
+            format!("{left}; no download was made, and {path} was not written"),
+        );
+        return None;
+    }
 
     let mut failures = Vec::new();
-    let mut found = None;
+    // The file was downloaded already when its label was chosen by what it holds.
+    let mut found = resource
+        .served
+        .iter()
+        .find(|served| served.property == name)
+        .map(|served| (served.bytes.clone(), served.lossy));
     for source in entries {
+        if found.is_some() {
+            break;
+        }
         match fetch_source(client, resource, source, identity, read).await {
             Ok(bytes) => {
                 found = Some((bytes, source.lossy));
@@ -1282,9 +1635,42 @@ async fn import_file<T: Transport, C: Clock>(
         } else {
             format!("every import source failed; {}", failures.join("; "))
         };
+        let reason = if on_disk {
+            format!(
+                "a file already exists at {path}, and it could not be compared with the file Roblox serves, so no file was recorded for it ({reason})"
+            )
+        } else {
+            reason
+        };
         skip(result, resource, name, reason);
         return None;
     };
+
+    if on_disk {
+        let same = std::fs::read(&target).is_ok_and(|have| have == bytes);
+        if !same {
+            skip(
+                result,
+                resource,
+                name,
+                format!(
+                    "a file already exists at {path}, and its bytes differ from the file Roblox serves, so no file was recorded for it: the next plan would upload the file as a change. To have it match, move the file away and import again, or run import with --overwrite-files"
+                ),
+            );
+            return None;
+        }
+        result.files.push(ImportedFile {
+            address: resource.address.to_owned(),
+            property: name.to_owned(),
+            path: path.clone(),
+            sha256: hex_sha256(&bytes),
+            remote_id: remote_id.clone(),
+            lossy,
+            bytes: bytes.len() as u64,
+            staged: false,
+        });
+        return Some(Value::String(path));
+    }
 
     // The same bytes as the file the project already names: keep no second copy, and read the
     // property as that path, so nothing differs from what the project says.
@@ -1325,6 +1711,15 @@ async fn import_file<T: Transport, C: Clock>(
         );
         return None;
     }
+    if let Some(left) = named_elsewhere {
+        skip(
+            result,
+            resource,
+            name,
+            format!("{left}; the download was written to {path}, and recorded as nothing"),
+        );
+        return None;
+    }
     result.files.push(ImportedFile {
         address: resource.address.to_owned(),
         property: name.to_owned(),
@@ -1338,9 +1733,9 @@ async fn import_file<T: Transport, C: Clock>(
     Some(Value::String(path))
 }
 
-/// The path the project already names for this file property, in an additional import.
+/// The path the project already names for this file property of this label.
 fn existing_file(resource: &Resource<'_>, name: &str) -> Option<String> {
-    let section = resource.additional?.sections.get(resource.section)?;
+    let section = resource.project?.get(resource.section)?;
     let item = match resource.label {
         Some(label) => section.as_object()?.get(label)?,
         None => section,

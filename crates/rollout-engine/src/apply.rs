@@ -13,18 +13,19 @@ use rollout_client::{
 use rollout_http::{Clock, Transport};
 use rollout_lenient::{Presence, Reader, Warning, Warnings};
 use rollout_resources::{
-    ContextValues, Definition, Difference, FreshValue, Observed, ParamContext, PropertyKind,
-    ReadRef, RemoveDef, Sources, WaitCall, WriteBody, WriteCall, carry_held_text, compare,
+    ContextValues, Definition, Difference, Done, FreshValue, Observed, ParamContext, PropertyKind,
+    ReadRef, RemoveDef, Sources, Through, WaitCall, WriteBody, WriteCall, carry_held_text, compare,
     create_carries_nothing, create_params_unset, create_property_values, filters_the_project_sets,
     finish_then, fresh_reads, goes_out_unsaved, item_property_params, listing_uses_context,
-    missing_required, observe_property, observe_scheduled, plan_create, plan_order, plan_remove,
-    plan_update_target, property_unavailable, property_value, reading_uses_context, reads_item,
-    reported_failure, resolve_params, scope_values, sealed_variable, sent_with, sources_needed,
-    then_reads, unlisted_values, update_targets, writing_uses_context,
+    member_of, missing_required, observe_property, observe_scheduled, plan_create, plan_order,
+    plan_remove, plan_update_target, property_unavailable, property_value, reading_uses_context,
+    reads_item, reported_failure, resolve_params, scope_values, sealed_variable, sent_with,
+    sources_needed, then_reads, through_member, unlisted_values, update_targets,
+    writing_uses_context,
 };
 use rollout_state::{
-    FileBinding, SeenLock, SendLimit, State, StateStore, StoreError, acquire_lock_over,
-    release_lock, renew_lock_by, rfc3339_utc,
+    FileBinding, SeenLock, SendLimit, State, StateStore, StoreError, UNREAD_FILE_IDENTITY,
+    acquire_lock_over, release_lock, renew_lock_by, rfc3339_utc,
 };
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
@@ -52,6 +53,19 @@ const NO_IDENTITY_REASON: &str = "uploaded, but its new identity could not be re
 /// The `name` of a skip that concerns the whole resource, not one property.
 const RESOURCE_CREATE: &str = "(create)";
 const RESOURCE_REMOVE: &str = "(remove)";
+/// What a value is, in a warning: the kind of JSON.
+fn describe_json(value: &Value) -> String {
+    match value {
+        Value::Null => "null",
+        Value::Bool(_) => "boolean",
+        Value::Number(_) => "number",
+        Value::String(_) => "string",
+        Value::Array(_) => "array",
+        Value::Object(_) => "object",
+    }
+    .to_owned()
+}
+
 /// How long to wait before each progress call on an operation: 1, 2, 4 and 8 seconds, then every
 /// 15, until `WAIT_LIMIT` of waiting has passed in total ("Waiting for an operation" in
 /// `docs/13`).
@@ -207,6 +221,17 @@ pub struct ResourceResult {
     pub notes: Vec<Note>,
     /// Why it failed, when the outcome is `Failed`.
     pub error: Option<String>,
+}
+
+/// What the answer to a removal says of the item ("A removal whose answer says whether it was made" in `docs/13`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RemovalAnswer {
+    /// `true`, or the kind has no `confirmed-by`: the call is the evidence.
+    Made,
+    /// `false`.
+    Refused,
+    /// No flag for the item: the answer says neither.
+    Silent,
 }
 
 /// What happened when the order of a section's items was written.
@@ -466,7 +491,7 @@ pub async fn apply_plan_with<T: Transport, C: Clock, S: StateStore>(
     store: &S,
     sealing: &Sealing<'_>,
 ) -> Result<ApplyReport, EngineError> {
-    if !planned.has_changes() {
+    if !planned.has_changes() && !planned.records_identities() {
         return Ok(ApplyReport {
             resources: planned.resources.iter().map(nothing_to_do).collect(),
             orders: Vec::new(),
@@ -1434,18 +1459,18 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
     /// says whether it exists, so a run that died before recording it creates nothing twice.
     async fn record_pending(&mut self, planned: &Plan) -> Result<bool, EngineError> {
         let input = self.input;
-        let creating: Vec<&str> = planned
+        let creating: Vec<(&ResourcePlan, &Definition)> = planned
             .resources
             .iter()
             .filter(|rp| matches!(rp.action, Action::Create | Action::Replace))
-            .filter(|rp| {
+            .filter_map(|rp| {
                 input
                     .definitions
                     .iter()
                     .find(|d| d.kind == rp.kind)
-                    .is_some_and(|d| !d.id_is_label() && d.create.is_some())
+                    .filter(|d| !d.id_is_label() && d.create.is_some())
+                    .map(|d| (rp, d))
             })
-            .map(|rp| rp.address.as_str())
             .collect();
         if creating.is_empty() {
             return Ok(true);
@@ -1454,9 +1479,23 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
             return Ok(false);
         }
         let at = input.options.written_at;
-        for address in creating {
-            self.state.add_pending(address, at);
-            self.pending_added.push(address.to_owned());
+        for (rp, definition) in creating {
+            // What settling the create by hand carries over: the file the create sends, and for a kind
+            // that keeps the old item until the new one is approved, the item a replacement leaves.
+            let files = rp
+                .uploads
+                .iter()
+                .map(|upload| (upload.property.clone(), upload.sha256.clone()))
+                .collect();
+            let replaces = (rp.action == Action::Replace
+                && definition
+                    .create
+                    .as_ref()
+                    .is_some_and(|create| create.replace_after_listed))
+            .then(|| rp.id.clone())
+            .flatten();
+            self.state.add_pending_for(&rp.address, at, files, replaces);
+            self.pending_added.push(rp.address.clone());
         }
         match self.save().await {
             Ok(()) => Ok(true),
@@ -1503,6 +1542,57 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
             context: "state".to_owned(),
             pointer: String::new(),
             expected: "the pending creates that made nothing to be cleared".to_owned(),
+            found: format!("could not save that: {why}"),
+        });
+    }
+
+    /// A file record that `rollout state bind` made has the hash of the file and no identity ([`UNREAD_FILE_IDENTITY`]),
+    /// and a plan takes the file as the item's own until a run has read the item. This is that read: for each resource
+    /// the run did not replace, the identity the plan read for the file is recorded in its place, so that the next
+    /// plan compares the file as it does any other (a record is never left unread for good).
+    async fn record_unread_identities(&mut self, planned: &Plan) {
+        let mut recorded = false;
+        for rp in &planned.resources {
+            if !matches!(rp.action, Action::None | Action::Update) {
+                continue;
+            }
+            for upload in &rp.uploads {
+                let LiveFile::Identity(identity) = &upload.live else {
+                    continue;
+                };
+                let Some(binding) = self
+                    .state
+                    .resource(&rp.address)
+                    .and_then(|bound| bound.files.get(&upload.property))
+                    .cloned()
+                else {
+                    continue;
+                };
+                if binding.remote_id != UNREAD_FILE_IDENTITY || binding.sha256 != upload.sha256 {
+                    continue;
+                }
+                let fresh = FileBinding::new(&binding.sha256, identity, binding.lossy);
+                if self.state.bind_file(&rp.address, &upload.property, fresh) {
+                    recorded = true;
+                }
+            }
+        }
+        if !recorded {
+            return;
+        }
+        let why = match self.save().await {
+            Ok(()) => return,
+            Err(SaveStop::RenewedLate) => {
+                self.take_in_hand("", None);
+                self.lost_message()
+            }
+            Err(SaveStop::Error(error)) => error.to_string(),
+        };
+        self.warnings.push(Warning {
+            context: "state".to_owned(),
+            pointer: String::new(),
+            expected: "the identities Roblox shows for the files recorded without one to be saved"
+                .to_owned(),
             found: format!("could not save that: {why}"),
         });
     }
@@ -1564,6 +1654,7 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
         self.write_orders(planned, None, &mut written, &mut orders)
             .await;
         self.finish_pending().await;
+        self.record_unread_identities(planned).await;
         Ok((out, orders))
     }
 
@@ -1958,6 +2049,14 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
                     .await?;
             }
             Action::Replace => {
+                // What the plan said of the item the replacement removes (a thumbnail the active
+                // configuration shows) is said again in the result.
+                result.notes.extend(
+                    rp.notes
+                        .iter()
+                        .filter(|note| note.name == crate::plan::REPLACE_NOTE)
+                        .cloned(),
+                );
                 self.replace(definition, rp, ctx, &mut result, &mut work)
                     .await?;
             }
@@ -2008,7 +2107,11 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
                     None => fail(&mut result, &mut work, "the plan has no ID".to_owned()),
                 }
             }
-            Action::Remove => match (&definition.remove, rp.id.as_deref()) {
+            Action::Remove => {
+                // What the plan said under the removal (a thumbnail the active configuration shows) is
+                // said again in the result.
+                result.notes.extend(rp.notes.iter().cloned());
+                match (&definition.remove, rp.id.as_deref()) {
                 (RemoveDef::Set(values), Some(id)) => {
                     work.removal = true;
                     // The values that remove the item are the project's values for the calls
@@ -2045,7 +2148,8 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
                     ),
                 }),
                 _ => {}
-            },
+                }
+            }
         }
 
         if work.stopped {
@@ -2419,8 +2523,17 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
                     call.op
                 )
             } else {
+                // With `finished-in`, the response is the finished operation's own member: say what it held.
+                let finished = match (&call.wait, &outcome.json) {
+                    (Some(wait), Some(json)) if matches!(wait.done, Done::Member(_)) => {
+                        reported_failure(json, "").map_or_else(String::new, |held| {
+                            format!(" (the finished operation said {held})")
+                        })
+                    }
+                    _ => String::new(),
+                };
                 format!(
-                    "{}: the create call succeeded, but its response has no usable ID at `{}`, so the new resource could not be recorded",
+                    "{}: the create call succeeded, but its response has no usable ID at `{}`, so the new resource could not be recorded{finished}",
                     call.op,
                     call.id_pointer.as_deref().unwrap_or("(none)")
                 )
@@ -2610,6 +2723,85 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
         );
     }
 
+    /// Keep the old item of a replacement whose new item is not yet one the experience can show
+    /// (`replace-after-listed`, `approved-when`), and say so. The old item is recorded in state under an
+    /// address of its own ([`crate::leftover`]), so that the next plan removes it once the list shows the
+    /// new item, approved, and says which is left until then. `fails` is whether this ends the resource in
+    /// failure: an item still in review is waited for, which is not one, and a list that does not show
+    /// the new item, or an item Roblox refused, is.
+    fn keep_old_item(
+        &mut self,
+        (rp, new_id, old_id, old_files): (
+            &ResourcePlan,
+            &str,
+            &str,
+            &BTreeMap<String, FileBinding>,
+        ),
+        because: &str,
+        fails: bool,
+        result: &mut ResourceResult,
+        work: &mut Work,
+    ) {
+        let address = &rp.address;
+        let leftover = crate::leftover::leftover_address(self.state, address, new_id, false);
+        self.state.bind(&leftover, old_id);
+        // The old item keeps the file records the label had for it, so that the way out that binds the label
+        // back to it puts them back, and nothing is uploaded a second time.
+        for (property, binding) in old_files {
+            self.state.bind_file(&leftover, property, binding.clone());
+        }
+        work.unsaved = true;
+        let text = format!(
+            "the replacement is not finished: the new item (ID {new_id}) is recorded and {address} is bound to it, and the old item (ID {old_id}) was kept and not removed, because {because}. The old item is recorded as {leftover}: the next plan removes it once the list shows {new_id} approved, and says which item is left until then. To keep the old item instead, bind {address} back to it with rollout state bind {address} {old_id} --force: it gets the file record it had, so nothing is uploaded again (point the project at the file it was made from first, or the next plan replaces it again), and {new_id} is recorded for removal; or forget the record with rollout state unbind {leftover}, and the old item then stays on Roblox, unmanaged."
+        );
+        if fails {
+            fail(result, work, text);
+        } else {
+            result.notes.push(Note {
+                name: "(replacement)".to_owned(),
+                text,
+            });
+        }
+    }
+
+    /// For a kind that keeps the old item of a replacement until the new one is approved
+    /// (`replace-after-listed`): record the old item, with the file records the label had for it, under
+    /// the address of a record, so that the next plan judges it and removes it once the new item is
+    /// approved, and say so in a sentence for the caller to add to its message. `None` for another kind,
+    /// for an answer that made no new item, and for an old item that another address of the section is
+    /// bound to: none of those is recorded for removal.
+    fn keep_old_after_unfinished_write(
+        &mut self,
+        definition: &Definition,
+        (rp, new_id, old_id, old_files): (
+            &ResourcePlan,
+            &str,
+            &str,
+            &BTreeMap<String, FileBinding>,
+        ),
+        work: &mut Work,
+    ) -> Option<String> {
+        let address = &rp.address;
+        if !definition
+            .create
+            .as_ref()
+            .is_some_and(|create| create.replace_after_listed)
+            || new_id == old_id
+            || self.other_binder(address, old_id).is_some()
+        {
+            return None;
+        }
+        let leftover = crate::leftover::leftover_address(self.state, address, new_id, false);
+        self.state.bind(&leftover, old_id);
+        for (property, binding) in old_files {
+            self.state.bind_file(&leftover, property, binding.clone());
+        }
+        work.unsaved = true;
+        Some(format!(
+            " The old item is recorded as {leftover}: the next plan removes it once the list shows {new_id} approved, so a later run asks again. To keep the old item instead, bind {address} back to it with rollout state bind {address} {old_id} --force (it gets the file record it had, and {new_id} is recorded for removal), or forget the record with rollout state unbind {leftover}: the item then stays on Roblox, unmanaged."
+        ))
+    }
+
     /// Replace an item: create the new one, which binds its ID in state at once, and only then
     /// remove the old one, by whatever the definition's `remove` says.
     async fn replace(
@@ -2624,6 +2816,12 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
             fail(result, work, "the plan has no ID".to_owned());
             return Ok(());
         };
+        // What state records of the old item's files, before the new item takes the label.
+        let old_files = self
+            .state
+            .resource(&rp.address)
+            .map(|bound| bound.files.clone())
+            .unwrap_or_default();
         self.create(definition, rp, ctx, result, work).await?;
         if !work.created {
             // Nothing was made, so the old binding and the old item stand.
@@ -2637,9 +2835,22 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
         let new_id = result.id.clone().unwrap_or_default();
         if work.failed {
             let reason = result.error.take().unwrap_or_default();
-            result.error = Some(format!(
+            let mut message = format!(
                 "the new item (ID {new_id}) is recorded, but writing it failed, so the old item {old_id} was not removed: {reason}"
-            ));
+            );
+            // A kind that keeps the old item until the new one is approved records it, as the other
+            // paths that keep it do: nothing else would say that it is left.
+            if let Some(kept) = self.keep_old_after_unfinished_write(
+                definition,
+                (rp, &new_id, &old_id, &old_files),
+                work,
+            ) {
+                if !message.ends_with('.') {
+                    message.push('.');
+                }
+                message.push_str(&kept);
+            }
+            result.error = Some(message);
             return Ok(());
         }
         if work.blocked {
@@ -2649,14 +2860,21 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
                 .iter()
                 .map(|s| format!("{} ({})", s.name, s.reason))
                 .collect();
-            fail(
-                result,
-                work,
-                format!(
-                    "the replacement is incomplete: the new item (ID {new_id}) is recorded, but not everything was written to it, so the old item {old_id} was not removed. Not written: {}",
-                    unwritten.join("; ")
-                ),
+            let mut message = format!(
+                "the replacement is incomplete: the new item (ID {new_id}) is recorded, but not everything was written to it, so the old item {old_id} was not removed. Not written: {}",
+                unwritten.join("; ")
             );
+            if let Some(kept) = self.keep_old_after_unfinished_write(
+                definition,
+                (rp, &new_id, &old_id, &old_files),
+                work,
+            ) {
+                if !message.ends_with('.') {
+                    message.push('.');
+                }
+                message.push_str(&kept);
+            }
+            fail(result, work, message);
             return Ok(());
         }
         // For an entry made of pieces, the old one is removed only once the table lists the new one and the
@@ -2681,6 +2899,18 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
                 result,
                 work,
             );
+            // A kind without a table that keeps the old item until the new one is approved records it
+            // too: `keep_old_entry` only says it was kept.
+            if !tabled
+                && let Some(kept) = self.keep_old_after_unfinished_write(
+                    definition,
+                    (rp, &new_id, &old_id, &old_files),
+                    work,
+                )
+                && let Some(error) = result.error.as_mut()
+            {
+                error.push_str(&kept);
+            }
             return Ok(());
         }
         let mut shown = false;
@@ -2693,6 +2923,83 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
                 return Ok(());
             }
             shown = true;
+        } else if definition
+            .create
+            .as_ref()
+            .is_some_and(|create| create.replace_after_listed)
+        {
+            // The old item is removed only once the kind's list shows the new one: a new item that
+            // is not listed may be one Roblox has not made live, or has refused, and the old one is
+            // then the only one the experience has. It is kept, and left for a person to remove.
+            // It is kept, and recorded in state, so that the next plan removes it once the list shows
+            // the new one (and Roblox's review has approved it, for a kind that says so).
+            //
+            // An answer with the ID of the old item made nothing to replace it with, and an item that
+            // another address of the section is bound to is not the old item of this one: neither is
+            // recorded for removal, and neither is removed. The label stays bound, with the file
+            // that was sent.
+            let address = &rp.address;
+            if new_id == old_id {
+                result.notes.push(Note {
+                    name: "(replacement)".to_owned(),
+                    text: format!(
+                        "Roblox answered the upload with the ID {address} was bound to ({old_id}), so it made no new item and there is no old one to remove: {address} stays bound to {old_id}, with the file that was sent recorded for it, and nothing is recorded for removal"
+                    ),
+                });
+                return Ok(());
+            }
+            if let Some(holder) = self.other_binder(address, &old_id) {
+                result.notes.push(Note {
+                    name: "(replacement)".to_owned(),
+                    text: format!(
+                        "the old item {old_id} is not removed: {holder} is bound to it too, so it is not the old item of {address} alone. {address} is bound to the new item {new_id}"
+                    ),
+                });
+                return Ok(());
+            }
+            match self
+                .new_item_listed(definition, &new_id, &old_id, ctx)
+                .await
+            {
+                Ok(crate::leftover::Review::Approved) => {}
+                Ok(crate::leftover::Review::Pending(status)) => {
+                    let because = format!(
+                        "Roblox's list shows the new item as {status}, and it is not approved yet"
+                    );
+                    self.keep_old_item(
+                        (rp, &new_id, &old_id, &old_files),
+                        &because,
+                        false,
+                        result,
+                        work,
+                    );
+                    return Ok(());
+                }
+                Ok(crate::leftover::Review::Refused(status)) => {
+                    let because = format!(
+                        "Roblox's list shows the new item as {status}, so the experience would be left with an image Roblox refused. Change the image to make another replacement: the old item is removed once the item {address} is bound to is approved",
+                        address = rp.address
+                    );
+                    self.keep_old_item(
+                        (rp, &new_id, &old_id, &old_files),
+                        &because,
+                        true,
+                        result,
+                        work,
+                    );
+                    return Ok(());
+                }
+                Err(why) => {
+                    self.keep_old_item(
+                        (rp, &new_id, &old_id, &old_files),
+                        &why,
+                        true,
+                        result,
+                        work,
+                    );
+                    return Ok(());
+                }
+            }
         }
         // The removal reports into its own record, so its failure can say which item it was.
         let mut gone = unchanged(rp);
@@ -2742,15 +3049,49 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
                 ),
                 (None, None, None) => "it was not attempted".to_owned(),
             };
-            fail(
-                result,
-                work,
-                format!(
-                    "the new item (ID {new_id}) is recorded, but the old item {old_id} could not be removed: {why}"
-                ),
+            let mut message = format!(
+                "the new item (ID {new_id}) is recorded, but the old item {old_id} could not be removed: {why}"
             );
+            // A kind that keeps the old item of a replacement until the new one is approved records
+            // it, as it does when the new one is still in review: a later plan removes it.
+            if definition
+                .create
+                .as_ref()
+                .is_some_and(|create| create.replace_after_listed)
+                && self.other_binder(&rp.address, &old_id).is_none()
+            {
+                let leftover =
+                    crate::leftover::leftover_address(self.state, &rp.address, &new_id, false);
+                self.state.bind(&leftover, &old_id);
+                for (property, binding) in &old_files {
+                    self.state.bind_file(&leftover, property, binding.clone());
+                }
+                work.unsaved = true;
+                message.push_str(&format!(
+                    ". The old item is recorded as {leftover}: the next plan removes it, so a later run asks again. To keep the old item instead, bind {address} back to it with rollout state bind {address} {old_id} --force (it gets the file record it had, and {new_id} is recorded for removal), or forget the record with rollout state unbind {leftover}: the item then stays on Roblox, unmanaged",
+                    address = rp.address
+                ));
+            }
+            fail(result, work, message);
         }
         Ok(())
+    }
+
+    /// The address of the section of `address`, other than `address` and a record of a half-done
+    /// replacement, that state binds to `id`, when there is one: the item is that address's as much
+    /// as `address`'s.
+    fn other_binder(&self, address: &str, id: &str) -> Option<String> {
+        let section = address.split_once('.')?.0;
+        self.state
+            .resources
+            .iter()
+            .find(|(other, bound)| {
+                other.as_str() != address
+                    && bound.id == id
+                    && other.split_once('.').is_some_and(|(s, _)| s == section)
+                    && crate::leftover::leftover_of(other).is_none()
+            })
+            .map(|(other, _)| other.clone())
     }
 
     /// Write these properties to an existing resource through its update targets.
@@ -3352,6 +3693,92 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
         }
     }
 
+    /// What the answer to a removal says of the item (`confirmed-by`): `true` is a removal made, `false` one Roblox
+    /// did not make, and an answer with no flag for the item (an empty body, a body that is not a map, no member
+    /// for the ID, a member that is not a boolean) says neither, with a warning: the list decides, as it does for
+    /// `false`.
+    fn refused_by_answer(
+        &mut self,
+        definition: &Definition,
+        id: &str,
+        answer: &CallOutcome,
+        result: &ResourceResult,
+    ) -> RemovalAnswer {
+        let RemoveDef::Call(target) = &definition.remove else {
+            return RemovalAnswer::Made;
+        };
+        let Some(pointer) = &target.confirmed_by else {
+            return RemovalAnswer::Made;
+        };
+        let Some(json) = &answer.json else {
+            self.warnings.push(Warning {
+                context: result.address.clone(),
+                pointer: pointer.replace("$id", id),
+                expected: "boolean".to_owned(),
+                found: "no answer body".to_owned(),
+            });
+            return RemovalAnswer::Silent;
+        };
+        match through_member(json, pointer, "$id", Some(id)) {
+            Through::Found(Value::Bool(true)) => RemovalAnswer::Made,
+            Through::Found(Value::Bool(false)) => RemovalAnswer::Refused,
+            other => {
+                let found = match other {
+                    Through::Found(value) => describe_json(value),
+                    Through::NotAnObject => "something that is not a map".to_owned(),
+                    _ => "no such member".to_owned(),
+                };
+                self.warnings.push(Warning {
+                    context: result.address.clone(),
+                    pointer: pointer.replace("$id", id),
+                    expected: "boolean".to_owned(),
+                    found,
+                });
+                RemovalAnswer::Silent
+            }
+        }
+    }
+
+    /// Whether the kind's list was read in full and does not show the item.
+    async fn list_lacks(&mut self, definition: &Definition, id: &str, ctx: &ContextRead) -> bool {
+        let context = ReadContext {
+            experience_id: self.input.universe,
+            parent_id: parent_id(definition, self.input.universe),
+        };
+        match list_read(self.client, definition, &context, ctx, &mut self.warnings).await {
+            Ok(read) => read.complete && !read.items.iter().any(|item| item.id == id),
+            Err(_) => false,
+        }
+    }
+
+    /// What the kind's list says of the item a replacement made, so that the old one may be removed
+    /// (`replace-after-listed`, and `approved-when` for its review). `Err` says why it cannot be told.
+    async fn new_item_listed(
+        &mut self,
+        definition: &Definition,
+        new_id: &str,
+        old_id: &str,
+        ctx: &ContextRead,
+    ) -> Result<crate::leftover::Review, String> {
+        if new_id == old_id {
+            return Err("the new item has the ID of the old one".to_owned());
+        }
+        let context = ReadContext {
+            experience_id: self.input.universe,
+            parent_id: parent_id(definition, self.input.universe),
+        };
+        let read = list_read(self.client, definition, &context, ctx, &mut self.warnings)
+            .await
+            .map_err(|error| format!("the list could not be read ({error})"))?;
+        if !read.complete {
+            return Err("the list could not be read in full".to_owned());
+        }
+        match read.items.iter().find(|item| item.id == new_id) {
+            Some(item) => Ok(crate::leftover::review_of(definition, &item.item)),
+            None => Err("the list does not show the new item".to_owned()),
+        }
+    }
+
     /// Remove a resource by calling the operation its definition names for that. `still_bound` says
     /// that the item is the one state binds the resource's address to, as it is for a removal; the
     /// old item of a replacement is not, its address stands for the new one.
@@ -3446,7 +3873,56 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
         };
         // A removal that succeeds leaves the other entries of the tables listed as they were.
         let listed_before = std::mem::take(&mut self.table_reads);
-        match self.send(&call).await {
+        let sent = self.send(&call).await;
+        // The answer says, for each ID it was asked about, whether it was removed.
+        let said = match &sent {
+            Sent::Made(answer, ..) => self.refused_by_answer(definition, id, answer, result),
+            _ => RemovalAnswer::Made,
+        };
+        match sent {
+            Sent::Made(..) if said != RemovalAnswer::Made => {
+                self.table_reads = listed_before;
+                if self.list_lacks(definition, id, ctx).await {
+                    // Roblox says it did not remove it, and its list does not have it: it was gone
+                    // before the call, as a 404 would say.
+                    self.deleted
+                        .insert((definition.kind.clone(), id.to_owned()));
+                    self.changed.insert(definition.kind.clone());
+                    self.warnings.push(Warning {
+                        context: result.address.clone(),
+                        pointer: String::new(),
+                        expected: "the resource to be there to remove".to_owned(),
+                        found: format!(
+                            "Roblox {} for it, and {LIST_LACKS_ITEM}: it was already gone",
+                            if said == RemovalAnswer::Refused {
+                                "answered false"
+                            } else {
+                                "gave no flag"
+                            }
+                        ),
+                    });
+                } else {
+                    let message = format!(
+                        "{}: Roblox {}, and its list still shows it{}",
+                        call.op,
+                        if said == RemovalAnswer::Refused {
+                            format!(
+                                "answered that it did not remove {id} (`false` for it in the answer)"
+                            )
+                        } else {
+                            format!(
+                                "gave no flag for {id} (the answer does not say whether it removed it)"
+                            )
+                        },
+                        if still_bound {
+                            ", so state keeps the label bound: the next run asks again, and rollout state unbind forgets it without touching Roblox"
+                        } else {
+                            ""
+                        }
+                    );
+                    fail(result, work, message);
+                }
+            }
             Sent::Made(..) => {
                 self.table_reads = listed_before;
                 for ((kind, _), read) in &mut self.table_reads {
@@ -3471,6 +3947,41 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
                     work,
                     not_gone_message(&message, sentence, &result.address, still_bound),
                 );
+            }
+            // A removal whose answer says, for the ID, whether it was made (`confirmed-by`) has the
+            // list decide a 404 as well as it decides `false`: the path names the experience, and
+            // nothing in Roblox's document says a 404 is the thumbnail being gone.
+            Sent::Failed(message, Some(404), _)
+                if definition.list.is_some()
+                    && matches!(&definition.remove, RemoveDef::Call(target) if target.confirmed_by.is_some()) =>
+            {
+                if self.list_lacks(definition, id, ctx).await {
+                    self.deleted
+                        .insert((definition.kind.clone(), id.to_owned()));
+                    self.changed.insert(definition.kind.clone());
+                    self.warnings.push(Warning {
+                        context: result.address.clone(),
+                        pointer: String::new(),
+                        expected: "the resource to be there to remove".to_owned(),
+                        found: format!(
+                            "Roblox answered 404 for it ({message}), and {LIST_LACKS_ITEM}: it was already gone"
+                        ),
+                    });
+                } else {
+                    fail(
+                        result,
+                        work,
+                        format!(
+                            "{}: Roblox answered 404 for {id} ({message}), and its list still shows it{}",
+                            call.op,
+                            if still_bound {
+                                ", so state keeps the label bound: the next run asks again, and rollout state unbind forgets it without touching Roblox"
+                            } else {
+                                ""
+                            }
+                        ),
+                    );
+                }
             }
             // Nothing is left to remove, so state may forget it. Said aloud, in case the
             // operation's address is what was wrong.
@@ -3819,18 +4330,11 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
     ) -> Result<CallOutcome, String> {
         let mut finished = written;
         let mut operation: Option<String> = None;
-        if !self.is_done(&finished, &call.op, wait) {
-            let named = finished.json.as_ref().and_then(|json| {
-                Reader::new(json, call.op.clone(), &mut self.warnings)
-                    .id(&wait.operation)
-                    .known()
-            });
-            let Some(named) = named else {
-                return Err(format!(
-                    "{}: the response named no operation at `{}`, so there is nothing to wait for",
-                    call.op, wait.operation
-                ));
-            };
+        // A write whose own answer already says it is done needs no poll.
+        if let Some(done) = self.finished(&finished, &call.op, wait, None) {
+            finished = done;
+        } else {
+            let named = self.operation_named(&finished, &call.op, wait)?;
             finished = self.poll(call, wait, &named).await?;
             operation = Some(named);
         }
@@ -3854,14 +4358,87 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
         Ok(finished)
     }
 
-    /// Whether a response reads `true` at the wait's `done` pointer.
-    fn is_done(&mut self, outcome: &CallOutcome, context: &str, wait: &WaitCall) -> bool {
-        let Some(json) = &outcome.json else {
-            return false;
+    /// The ID of the operation a write started, read from its answer at the wait's `operation`
+    /// pointer. With a `$only` segment the operation is the one member of an object, whatever its
+    /// key (an upload of one file is answered with a map from the file's name to its operation).
+    fn operation_named(
+        &mut self,
+        written: &CallOutcome,
+        op: &str,
+        wait: &WaitCall,
+    ) -> Result<String, String> {
+        let nothing = || {
+            format!(
+                "{op}: the response named no operation at `{}`, so there is nothing to wait for",
+                wait.operation
+            )
         };
-        let mut reader = Reader::new(json, context.to_owned(), &mut self.warnings);
-        reader.presence(&wait.done) == Presence::Present
-            && reader.boolean(&wait.done).known() == Some(true)
+        let Some(json) = &written.json else {
+            return Err(nothing());
+        };
+        if !wait.operation.split('/').skip(1).any(|s| s == "$only") {
+            return Reader::new(json, op.to_owned(), &mut self.warnings)
+                .id(&wait.operation)
+                .known()
+                .ok_or_else(nothing);
+        }
+        match through_member(json, &wait.operation, "$only", None) {
+            Through::Found(Value::String(text)) if !text.trim().is_empty() => Ok(text.clone()),
+            Through::Found(Value::Number(number)) if number.is_u64() || number.is_i64() => {
+                Ok(number.to_string())
+            }
+            Through::Members(count) if count > 1 => Err(format!(
+                "{op}: the response named {count} operations at `{}` where one was expected, and rollout sent one file: it cannot tell which is the file's",
+                wait.operation
+            )),
+            Through::NotAnObject => Err(format!(
+                "{op}: `{}` in the response is not a map of operations, so there is nothing to wait for",
+                wait.operation
+            )),
+            _ => Err(nothing()),
+        }
+    }
+
+    /// The response to use once the operation is done, or `None` while it is not. With `done` it is
+    /// the response itself, once it reads `true` at that pointer. With `finished-in` it is the
+    /// operation's member of the map the wait names, which is there only once the operation has
+    /// finished: the pointers of the target's `id`, `identity` and `failed` are read from it.
+    fn finished(
+        &mut self,
+        outcome: &CallOutcome,
+        context: &str,
+        wait: &WaitCall,
+        operation: Option<&str>,
+    ) -> Option<CallOutcome> {
+        let json = outcome.json.as_ref()?;
+        match &wait.done {
+            Done::Flag(pointer) => {
+                let mut reader = Reader::new(json, context.to_owned(), &mut self.warnings);
+                (reader.presence(pointer) == Presence::Present
+                    && reader.boolean(pointer).known() == Some(true))
+                .then(|| outcome.clone())
+            }
+            Done::Member(map) => {
+                let operation = operation?;
+                // A map that is there and is not an object is Roblox's answer changing shape: say
+                // so, and go on waiting for what can be read.
+                if let Some(found) = (!map.is_empty()).then(|| json.pointer(map)).flatten()
+                    && !found.is_object()
+                    && !found.is_null()
+                {
+                    self.warnings.push(Warning {
+                        context: context.to_owned(),
+                        pointer: map.clone(),
+                        expected: "object".to_owned(),
+                        found: describe_json(found),
+                    });
+                }
+                let member = member_of(json, map, operation)?;
+                let mut narrowed = outcome.clone();
+                narrowed.json = Some(member.clone());
+                Some(narrowed)
+            }
+        }
     }
 
     /// Ask the wait's operation until it is done: after 1 second, then 2, 4, 8, then every 15,
@@ -3907,8 +4484,8 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
                 .await
             {
                 Ok(outcome) => {
-                    if self.is_done(&outcome, &wait.op, wait) {
-                        return Ok(outcome);
+                    if let Some(done) = self.finished(&outcome, &wait.op, wait, Some(operation)) {
+                        return Ok(done);
                     }
                 }
                 Err(error) if error.ran_out_of_time().is_some() => {

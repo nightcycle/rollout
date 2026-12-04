@@ -54,7 +54,8 @@ fn example_format_loads_and_saves_cleanly() {
 
     let (state, warnings) = State::from_json_str(example).unwrap();
     assert!(warnings.is_empty());
-    assert_eq!(state.format, 1);
+    // A format 1 state is read as it is and is written as the current format.
+    assert_eq!(state.format, FORMAT);
     assert_eq!(state.serial, 42);
     assert_eq!(state.written_by, "rollout 0.1.0");
     assert_eq!(state.written_at, "2026-12-01T10:00:00Z");
@@ -76,7 +77,7 @@ fn example_format_loads_and_saves_cleanly() {
     // `lossy: false` is omitted when saving; everything else matches the example.
     let saved_value = state.to_value();
     let expected = json!({
-        "format": 1,
+        "format": 2,
         "serial": 42,
         "writtenBy": "rollout 0.1.0",
         "writtenAt": "2026-12-01T10:00:00Z",
@@ -185,7 +186,7 @@ fn key_order_is_stable() {
 #[test]
 fn unknown_keys_survive_at_all_three_levels() {
     let input = json!({
-        "format": 1,
+        "format": 2,
         "serial": 7,
         "writtenBy": "rollout 0.2.0",
         "writtenAt": "2026-12-01T12:00:00Z",
@@ -295,7 +296,7 @@ fn bad_resource_and_bad_file_binding_warn_and_are_preserved() {
     let bad_file_entry = json!({ "sha256": "only-hash-no-remote-id", "note": "raw" });
 
     let input = json!({
-        "format": 1,
+        "format": 2,
         "serial": 3,
         "writtenBy": "rollout 0.1.0",
         "writtenAt": "2026-12-01T10:00:00Z",
@@ -1039,4 +1040,76 @@ async fn memory_store_clones_share_storage() {
 
     let lock = acquire_lock(&store_b, "bob", 10, 30, None).await.unwrap();
     assert_eq!(store_a.read_lock().await.unwrap(), Some(lock));
+}
+
+#[test]
+fn a_format_1_state_reads_and_is_written_back_as_format_2() {
+    let (state, warnings) = State::from_value(json!({
+        "format": 1,
+        "serial": 4,
+        "resources": {"passes.vip": {"id": "7"}}
+    }))
+    .unwrap();
+    assert!(warnings.is_empty());
+    assert_eq!(FORMAT, 2);
+    assert_eq!(state.format, 2);
+    assert_eq!(state.to_value()["format"], json!(2));
+    assert_eq!(state.serial, 4);
+}
+
+#[test]
+fn a_state_is_always_written_at_the_current_format() {
+    let mut state = State::new();
+    state.format = 1;
+    assert_eq!(state.to_value()["format"], json!(2));
+}
+
+#[test]
+fn a_format_2_state_with_every_new_key_round_trips() {
+    let text = json!({
+        "format": 2,
+        "serial": 9,
+        "writtenBy": "rollout test",
+        "writtenAt": "2026-12-04T00:00:00Z",
+        "resources": {
+            "homepageThumbnails.hero": {
+                "id": "t-new",
+                "files": {"image": {"sha256": "ab12", "remoteId": "9002", "lossy": true}}
+            },
+            "homepageThumbnails.hero~t-old": {
+                "id": "t-old",
+                "files": {"image": {"sha256": "cd34", "remoteId": "unread"}}
+            }
+        },
+        "pendingCreates": {
+            "homepageThumbnails.hero": {
+                "at": "2026-12-04T00:00:00Z",
+                "files": {"image": "ef56"},
+                "replaces": "t-old"
+            }
+        }
+    });
+    let (state, warnings) = State::from_value(text.clone()).unwrap();
+    assert!(warnings.is_empty());
+    assert_eq!(state.format, 2);
+    let pending = state.pending.get("homepageThumbnails.hero").unwrap();
+    assert_eq!(pending.replaces.as_deref(), Some("t-old"));
+    assert_eq!(pending.files.get("image").map(String::as_str), Some("ef56"));
+    assert_eq!(state.to_value(), text);
+}
+
+#[test]
+fn a_format_3_state_is_refused_with_the_newer_format_message() {
+    let err = State::from_value(json!({"format": 3, "resources": {}})).unwrap_err();
+    assert_eq!(
+        err,
+        StateError::NewerFormat {
+            found: 3,
+            supported: 2
+        }
+    );
+    assert_eq!(
+        err.to_string(),
+        "state format 3 is newer than supported format 2"
+    );
 }

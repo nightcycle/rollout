@@ -1230,7 +1230,8 @@ async fn a_response_with_no_identity_leaves_the_binding_alone_and_says_so() {
 }
 
 #[test]
-fn only_the_assets_update_and_the_places_publish_have_an_identity_and_only_the_asset_is_changed() {
+fn only_the_assets_update_the_places_publish_and_the_thumbnails_upload_have_an_identity_and_only_a_file_is_changed()
+ {
     let mut with_identity: Vec<(String, String)> = Vec::new();
     for definition in rollout_resources::builtin().unwrap() {
         let targets = definition
@@ -1250,6 +1251,8 @@ fn only_the_assets_update_and_the_places_publish_have_an_identity_and_only_the_a
                             // The name and the description change the revision without a file, and
                             // so may publishing it: Roblox's document does not say.
                             "asset" => &["name", "description", "published", "file"],
+                            // A homepage thumbnail is made by an upload, whose one property is the image.
+                            "homepageThumbnail" => &["image"],
                             // Only the file is written to the publish target, so a call to it
                             // always carries the file: nothing is refreshed that was not sent.
                             _ => &["file"],
@@ -1258,7 +1261,7 @@ fn only_the_assets_update_and_the_places_publish_have_an_identity_and_only_the_a
                             expected.contains(&property_name.as_str()),
                             "{property_name}"
                         );
-                        assert_eq!(is_file, property_name == "file");
+                        assert_eq!(is_file, property_name == "file" || property_name == "image");
                     }
                 }
             }
@@ -1269,6 +1272,7 @@ fn only_the_assets_update_and_the_places_publish_have_an_identity_and_only_the_a
         with_identity,
         [
             ("asset".to_owned(), "main".to_owned()),
+            ("homepageThumbnail".to_owned(), "create".to_owned()),
             ("place".to_owned(), "publish".to_owned())
         ]
     );

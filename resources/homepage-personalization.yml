@@ -38,8 +38,8 @@ properties:
     values:
       - { name: active, wire: Active }
       - { name: inactive, wire: Inactive }
-  # The IDs of the thumbnails it shows, which are `homepageThumbnails` labels. Roblox reads each as
-  # an object and writes only its ID.
+  # The IDs of the thumbnails it shows: Roblox's IDs, which `rollout outputs` gives for each
+  # `homepageThumbnails` label. Roblox reads each as an object and writes only its ID.
   thumbnails:
     type: json
     read: item:/thumbnails

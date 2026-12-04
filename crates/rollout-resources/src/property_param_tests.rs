@@ -1034,7 +1034,7 @@ fn wait_naming_a_property() -> WaitDef {
         )],
         operation: "/scoringConfiguration/id".to_owned(),
         param: "scoringConfigurationId".to_owned(),
-        done: "/scoringConfiguration/id".to_owned(),
+        done: crate::Done::Flag("/scoringConfiguration/id".to_owned()),
         failed: None,
     }
 }

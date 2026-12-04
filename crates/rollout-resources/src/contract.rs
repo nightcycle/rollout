@@ -10,10 +10,10 @@ use crate::definition::{
     money_name_problems, pieces_problems,
 };
 use crate::map_fields::{MEMBER, member_fields};
-use crate::member::{ID_SEGMENT, split_id_segment};
+use crate::member::{ID_SEGMENT, ONLY_SEGMENT, split_id_segment};
 use crate::required::{request_schema, unwritten_required};
 use crate::writes::{
-    BodyKind, FixedValue, RemoveDef, TargetDef, ThenDef, WHOLE_BODY, WaitDef, WriteRef,
+    BodyKind, Done, FixedValue, RemoveDef, TargetDef, ThenDef, WHOLE_BODY, WaitDef, WriteRef,
     is_position, segments, when_pointer_problem,
 };
 
@@ -60,6 +60,15 @@ fn item_prefix(list: &ListDef) -> String {
     }
 }
 
+/// Where the fields of the operation's result are in the response of its poll: below the member of
+/// the map the wait says the finished operations are in, or at the top for a wait that reads a flag.
+fn member_prefix(done: &Done) -> String {
+    match done {
+        Done::Flag(_) => String::new(),
+        Done::Member(map) => format!("{}/{MEMBER}", normalize_pointer(map)),
+    }
+}
+
 fn param_key(name: &str) -> String {
     name.chars()
         .filter(|c| *c != '_')
@@ -82,7 +91,7 @@ fn normalize_pointer(pointer: &str) -> String {
     pointer
         .split('/')
         .map(|segment| {
-            if segment == ID_SEGMENT {
+            if segment == ID_SEGMENT || segment == ONLY_SEGMENT {
                 MEMBER.to_owned()
             } else if selection(segment).is_some()
                 || (!segment.is_empty() && segment.bytes().all(|b| b.is_ascii_digit()))
@@ -1288,15 +1297,91 @@ impl Checker<'_> {
             if let Some(mask) = &target.mask {
                 self.check_param_name(&target.op, mask, &format!("{loc}.mask"));
             }
-            // With `wait`, the new ID and identity are read from the final progress response.
+            // With `wait`, the new ID and identity are read from the final progress response, and
+            // with `finished-in` from the operation's member of it.
             let response_op = target.wait.as_ref().map_or(&target.op, |w| &w.op);
+            let response_prefix = target
+                .wait
+                .as_ref()
+                .map_or_else(String::new, |w| member_prefix(&w.done));
             for (key, pointer) in [("id", &target.id), ("identity", &target.identity)] {
                 if let Some(pointer) = pointer {
-                    self.check_pointer(response_op, "", pointer, &format!("{loc}.{key}"), false);
+                    self.check_pointer(
+                        response_op,
+                        &response_prefix,
+                        pointer,
+                        &format!("{loc}.{key}"),
+                        false,
+                    );
                 }
             }
             if let Some(failed) = &target.failed {
-                self.check_pointer(response_op, "", failed, &format!("{loc}.failed"), false);
+                self.check_pointer(
+                    response_op,
+                    &response_prefix,
+                    failed,
+                    &format!("{loc}.failed"),
+                    false,
+                );
+            }
+            if let Some(confirmed) = &target.confirmed_by {
+                self.check_confirmed_by(&target.op, confirmed, &loc);
+            }
+            if target.replace_after_listed && (loc != "create" || definition.list.is_none()) {
+                self.problem(
+                    "bad-write",
+                    &format!("{loc}.replace-after-listed"),
+                    "`replace-after-listed` is only allowed on `create` of a kind that has a `list`: the list is what shows the new item".to_owned(),
+                );
+            }
+            if target.replace_after_listed
+                && loc == "create"
+                && (matches!(definition.remove, RemoveDef::None) || definition.id_is_label())
+            {
+                self.problem(
+                    "bad-write",
+                    &format!("{loc}.replace-after-listed"),
+                    "`replace-after-listed` keeps the old item until the new one is listed, and a kind with `remove: none` has no call that removes it later, and a kind with `id: label` has no new ID to wait for".to_owned(),
+                );
+            }
+            if let Some(list) = &definition.list {
+                let item = item_prefix(list);
+                if let Some(approval) = &target.approved_when {
+                    if loc != "create" || !target.replace_after_listed {
+                        self.problem(
+                            "bad-write",
+                            &format!("{loc}.approved-when"),
+                            "`approved-when` is only allowed on `create`, with `replace-after-listed`".to_owned(),
+                        );
+                    }
+                    self.check_pointer(
+                        &list.op,
+                        &item,
+                        &approval.at,
+                        &format!("{loc}.approved-when.at"),
+                        false,
+                    );
+                }
+                if let Some(warning) = &target.warn_when {
+                    self.check_pointer(
+                        &list.op,
+                        &item,
+                        &warning.at,
+                        &format!("{loc}.warn-when.at"),
+                        false,
+                    );
+                }
+            } else if target.approved_when.is_some() || target.warn_when.is_some() {
+                let key = if target.approved_when.is_some() {
+                    "approved-when"
+                } else {
+                    "warn-when"
+                };
+                self.problem(
+                    "bad-write",
+                    &format!("{loc}.{key}"),
+                    format!("`{key}` reads a row of the kind's list, and the kind has none"),
+                );
             }
             self.check_list_mask(&loc, target);
             if let Some(wait) = &target.wait {
@@ -1513,17 +1598,55 @@ impl Checker<'_> {
                 ),
             );
         }
-        for (key, pointer) in [("done", Some(&wait.done)), ("failed", wait.failed.as_ref())] {
-            let Some(pointer) = pointer else {
-                continue;
-            };
-            if self.lookup(&wait.op, "", pointer) == Some(None) {
-                self.problem(
-                    "bad-wait",
-                    &format!("{here}.{key}"),
-                    format!("`{pointer}` is not in the response of `{}`", wait.op),
-                );
-            }
+        let prefix = member_prefix(&wait.done);
+        let (key, pointer) = match &wait.done {
+            Done::Flag(pointer) => ("done", pointer),
+            Done::Member(pointer) => ("finished-in", pointer),
+        };
+        if self.lookup(&wait.op, "", pointer) == Some(None) {
+            self.problem(
+                "bad-wait",
+                &format!("{here}.{key}"),
+                format!("`{pointer}` is not in the response of `{}`", wait.op),
+            );
+        } else if matches!(wait.done, Done::Member(_))
+            && let Some(Some(kind)) = self.lookup(&wait.op, "", pointer)
+            && !kind.is_empty()
+            && !kind.split(" | ").any(|k| k == "object" || k == "unknown")
+        {
+            self.problem(
+                "bad-wait",
+                &format!("{here}.finished-in"),
+                format!(
+                    "`{pointer}` is {kind} in the response of `{}`: `finished-in` names a map, whose members are the finished operations",
+                    wait.op
+                ),
+            );
+        }
+        if let Some(failed) = &wait.failed
+            && self.lookup(&wait.op, &prefix, failed) == Some(None)
+        {
+            self.problem(
+                "bad-wait",
+                &format!("{here}.failed"),
+                format!("`{failed}` is not in the response of `{}`", wait.op),
+            );
+        }
+    }
+
+    /// `confirmed-by`: a boolean in the answer of the removal, at a member named by the item's ID.
+    fn check_confirmed_by(&mut self, op: &str, pointer: &str, loc: &str) {
+        let here = format!("{loc}.confirmed-by");
+        self.check_pointer(op, "", pointer, &here, false);
+        if let Some(Some(kind)) = self.lookup(op, "", pointer)
+            && !kind.is_empty()
+            && !kind.split(" | ").any(|k| k == "boolean" || k == "unknown")
+        {
+            self.problem(
+                "flag-not-boolean",
+                &here,
+                format!("`{pointer}` is {kind} in the spec, not boolean"),
+            );
         }
     }
 
@@ -1990,10 +2113,17 @@ impl Checker<'_> {
             BodyKind::Json | BodyKind::Multipart => {
                 self.check_request_pointer(&op, body, &reference.pointer, location, undocumented);
                 if body == BodyKind::Multipart && !is_file {
+                    // A part the spec types as binary, or as a list of binary parts (an upload that takes
+                    // several files, which rollout fills with one): only a file property fills it.
                     let binary = self.info(&op).is_some_and(|info| {
+                        let key = normalize_write_pointer(&reference.pointer);
                         info.request
-                            .get(&normalize_write_pointer(&reference.pointer))
+                            .get(&key)
                             .is_some_and(|kind| kind.contains("(binary)"))
+                            || info
+                                .request
+                                .get(&format!("{key}/[]"))
+                                .is_some_and(|kind| kind.contains("(binary)"))
                     });
                     if binary {
                         self.problem(

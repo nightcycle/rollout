@@ -417,7 +417,7 @@ fn nothing_else_about_the_kind_changed() {
     assert_eq!(create.fixed.len(), 1);
     let wait = create.wait.as_ref().unwrap();
     assert_eq!(wait.op, POLL);
-    assert_eq!(wait.done, "/done");
+    assert_eq!(wait.done, crate::Done::Flag("/done".to_owned()));
     assert_eq!(wait.failed.as_deref(), Some("/error/message"));
     let targets: Vec<&str> = d.update.iter().map(|(n, _)| n.as_str()).collect();
     assert_eq!(targets, ["restore", "main", "archive"]);

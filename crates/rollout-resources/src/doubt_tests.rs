@@ -209,12 +209,13 @@ fn unresolved_built_in_doubts_carry_their_sentences_after_the_live_writes() {
     // type was not tried). A custom signal's configuration and weight have none: the first was settled,
     // and the second has no write. A secret's domain has a caution instead: it is sent with the value.
     // And four that the document alone puts in doubt for a localization entry: its table, its key (which
-    // stands for the three parts of its identifier), its example and its translations.
+    // stands for the three parts of its identifier), its example and its translations. And one more: a
+    // homepage thumbnail's image (what an upload accepts, and what a failed upload looks like).
     let count: usize = builtin()
         .unwrap()
         .iter()
         .flat_map(|d| &d.properties)
         .filter(|(_, p)| p.doubt.is_some())
         .count();
-    assert_eq!(count, 23);
+    assert_eq!(count, 24);
 }

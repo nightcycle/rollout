@@ -3,11 +3,12 @@
 //! shows.
 //!
 //! No operation reads one thumbnail or one configuration, so both are listed and read from the
-//! list's item. Both are named by the ID Roblox gives (`id: label`). Thumbnails are reported only:
-//! the upload needs repeated binary parts and two maps to find each result, and Roblox's document
-//! does not say a deletion can be undone. A configuration's thumbnails are replaced by the update
-//! call, which keeps its ID and statistics; a create would deactivate the active configuration and
-//! its ID is Roblox's to give, so there is none.
+//! list's item. A thumbnail is the project's own label with the ID Roblox gave it in state: it is made
+//! by an upload of one image (one form part, then a poll that lists the finished operations by ID),
+//! replaced by another upload when the image changes, and removed by a delete whose answer says per ID
+//! whether it was removed. A configuration is named by the ID Roblox gives (`id: label`), and its
+//! thumbnails are replaced by the update call, which keeps its ID and statistics; a create would
+//! deactivate the active configuration and its ID is Roblox's to give, so there is none.
 
 use std::collections::BTreeSet;
 
@@ -243,58 +244,6 @@ fn every_operation_accepts_a_key_or_a_cookie_and_none_is_cookie_only() {
 // ------------------------------------------------------------------ the thumbnails
 
 #[test]
-fn a_thumbnail_is_named_by_its_id_and_listed_by_the_cursor_the_spec_names() {
-    let d = thumbnail();
-    assert_eq!(d.kind, "homepageThumbnail");
-    assert_eq!(d.section.as_deref(), Some("homepageThumbnails"));
-    assert_eq!(d.parent.as_deref(), Some("experience"));
-    assert!(!d.singleton);
-    assert!(d.id_is_label());
-    // The ID is the label, so import needs no label rule, and the reference needs an example.
-    assert!(d.label.is_none());
-    assert_eq!(
-        d.example_label.as_deref(),
-        Some("0f8fad5b-d9cb-469f-a165-70867728950e")
-    );
-    assert!(d.context.is_empty());
-    assert!(d.order.is_none());
-
-    // No operation reads one thumbnail: every property reads from the list's item.
-    assert!(d.read.is_empty());
-    assert!(reads_item(&d, None));
-    assert!(sources_needed(&d, None).is_empty());
-
-    let list = d.list.as_ref().unwrap();
-    assert_eq!(list.op, LIST_THUMBNAILS);
-    assert_eq!(
-        list.params,
-        [("universeId".to_owned(), ParamValue::ExperienceId)]
-    );
-    assert!(!list.anonymous);
-    assert_eq!(list.items, "/homepageThumbnails");
-    assert_eq!(list.id, "/homepageThumbnailId");
-    assert_eq!(
-        list.page,
-        Some(PageDef {
-            param: "nextCursor".to_owned(),
-            next: "/nextCursor".to_owned(),
-        })
-    );
-    assert!(list.filters.is_empty());
-    assert!(list.except.is_empty());
-    assert_eq!(
-        resolve_params(&list.params, &context("ignored")).unwrap(),
-        json!({"universeId": "5"}).as_object().unwrap().clone()
-    );
-    for item in [
-        thumbnail_item("a", 1, "Approved", "Active", "Active"),
-        json!({"homepageThumbnailId": "b"}),
-    ] {
-        assert!(list_item_matches(list, &item, &[]).unwrap());
-    }
-}
-
-#[test]
 fn the_thumbnail_list_takes_the_cursor_under_the_name_the_definition_sends() {
     let spec = Spec::embedded().unwrap();
     let operation = spec.operation(LIST_THUMBNAILS).unwrap();
@@ -421,36 +370,137 @@ fn the_enum_values_are_the_spelling_the_spec_gives_and_nothing_else() {
     }
 }
 
+const UPLOAD: &str =
+    "POST apis/thumbnail-personalization-api/v1/universes/{universeId}/thumbnails/uploads";
+const POLL: &str =
+    "GET apis/thumbnail-personalization-api/v1/universes/{universeId}/thumbnails/uploads/status";
+const DELETE: &str =
+    "DELETE apis/thumbnail-personalization-api/v1/universes/{universeId}/thumbnails";
+
+fn no_id_context<'a>() -> ParamContext<'a> {
+    ParamContext {
+        id: None,
+        experience_id: Some("5"),
+        parent_id: None,
+        value: None,
+        context: &[],
+        fresh: &[],
+    }
+}
+
 #[test]
-fn a_thumbnail_reports_four_read_only_properties_and_nothing_is_writable() {
+fn a_thumbnail_is_the_projects_own_label_and_is_listed_by_the_cursor_the_spec_names() {
+    let d = thumbnail();
+    assert_eq!(d.kind, "homepageThumbnail");
+    assert_eq!(d.section.as_deref(), Some("homepageThumbnails"));
+    assert_eq!(d.parent.as_deref(), Some("experience"));
+    assert!(!d.singleton);
+    // Roblox gives the ID when an upload finishes, so the label is the project's, state holds the ID,
+    // and the reference needs no example label (a label is any name).
+    assert!(!d.id_is_label());
+    assert!(!d.id_is_pieces());
+    assert!(d.example_label.is_none());
+    // Import names one after an asset ID, which is a number, so it is named after the kind.
+    let rule = d.label.as_ref().unwrap();
+    assert!(rule.fixed.is_empty());
+    assert_eq!(
+        rule.from,
+        Some(ReadRef {
+            source: "item".to_owned(),
+            pointer: "/assetId".to_owned(),
+        })
+    );
+    assert!(d.context.is_empty());
+    assert!(d.order.is_none());
+
+    // No operation reads one thumbnail: every property reads from the list's item.
+    assert!(d.read.is_empty());
+    assert!(reads_item(&d, None));
+    assert!(sources_needed(&d, None).is_empty());
+
+    let list = d.list.as_ref().unwrap();
+    assert_eq!(list.op, LIST_THUMBNAILS);
+    assert_eq!(
+        list.params,
+        [("universeId".to_owned(), ParamValue::ExperienceId)]
+    );
+    assert!(!list.anonymous);
+    assert_eq!(list.items, "/homepageThumbnails");
+    assert_eq!(list.id, "/homepageThumbnailId");
+    assert_eq!(
+        list.page,
+        Some(PageDef {
+            param: "nextCursor".to_owned(),
+            next: "/nextCursor".to_owned(),
+        })
+    );
+    assert!(list.filters.is_empty());
+    assert!(list.except.is_empty());
+    assert_eq!(
+        resolve_params(&list.params, &context("ignored")).unwrap(),
+        json!({"universeId": "5"}).as_object().unwrap().clone()
+    );
+    for item in [
+        thumbnail_item("a", 1, "Approved", "Active", "Active"),
+        json!({"homepageThumbnailId": "b"}),
+    ] {
+        assert!(list_item_matches(list, &item, &[]).unwrap());
+    }
+}
+
+#[test]
+fn a_thumbnail_has_an_image_that_replaces_it_and_four_properties_roblox_reports() {
     let d = thumbnail();
     assert_eq!(
         names(&d),
-        ["assetId", "moderation", "status", "personalizationStatus"]
+        [
+            "image",
+            "assetId",
+            "moderation",
+            "status",
+            "personalizationStatus"
+        ]
     );
-    for (name, property) in &d.properties {
-        assert!(property.read_only, "{name}");
-        assert!(property.write.is_empty(), "{name}");
-        assert!(property.write_when.is_empty(), "{name}");
-        assert!(property.flag_writes.is_empty(), "{name}");
-        // Nothing here has been run against Roblox.
-        assert_eq!(property.verified, Verified::Documented, "{name}");
-        assert!(!property.omitted_when_unset, "{name}");
-        assert!(property.omitted_at.is_none(), "{name}");
-        assert!(!property.undocumented, "{name}");
-        assert!(property.default.is_none(), "{name}");
-        assert!(property.doubt.is_none(), "{name}");
-        assert!(property.caution.is_none(), "{name}");
-    }
-    assert_eq!(d.property("assetId").unwrap().kind, PropertyKind::Integer);
+    // The image is the one thing a project writes: through the upload, as a form file part, and a
+    // change to it is a new thumbnail, since Roblox has no call that changes an image.
+    let image = d.property("image").unwrap();
+    assert!(matches!(image.kind, PropertyKind::File { .. }));
     assert_eq!(
-        d.property("assetId").unwrap().read,
+        image.write,
+        [WriteRef {
+            target: "create".to_owned(),
+            pointer: "/files".to_owned(),
+        }]
+    );
+    assert!(image.recreate);
+    assert!(!image.read_only);
+    assert_eq!(
+        image.read,
         [ReadRef {
             source: "item".to_owned(),
             pointer: "/assetId".to_owned(),
         }]
     );
+    assert_eq!(image.grade(), Grade::Identity);
+    // An upload, a replacement and a removal ran on the sandbox on 2026-12-03, and the document leaves a
+    // good deal open still.
+    assert_eq!(image.verified, Verified::Verified);
+    assert!(image.doubt.as_deref().is_some_and(|d| {
+        d.contains("1920 by 1080 PNG")
+            && d.contains("which other image types or sizes")
+            && d.contains("failed state")
+    }));
+    for name in ["assetId", "moderation", "status", "personalizationStatus"] {
+        let property = d.property(name).unwrap();
+        assert!(property.read_only, "{name}");
+        assert!(property.write.is_empty(), "{name}");
+        assert!(!property.recreate, "{name}");
+        assert_eq!(property.verified, Verified::Documented, "{name}");
+        assert!(property.doubt.is_none(), "{name}");
+    }
+    assert_eq!(d.property("assetId").unwrap().kind, PropertyKind::Integer);
     for (name, field) in [
+        ("assetId", "/assetId"),
         ("moderation", "/moderationStatus"),
         ("status", "/homepageThumbnailStatus"),
         ("personalizationStatus", "/personalizedConfigStatus"),
@@ -467,44 +517,123 @@ fn a_thumbnail_reports_four_read_only_properties_and_nothing_is_writable() {
 }
 
 #[test]
-fn a_thumbnail_has_no_create_no_update_and_removal_only_forgets_it() {
+fn an_upload_is_one_create_with_a_wait_that_reads_the_finished_operation_and_a_delete() {
     let d = thumbnail();
-    assert!(d.create.is_none());
-    assert!(
-        plan_create(&d, &[], &context("a"))
-            .unwrap_err()
-            .contains("no `create`")
+    let create = d.create.as_ref().unwrap();
+    assert_eq!(create.op, UPLOAD);
+    assert_eq!(create.body, BodyKind::Multipart);
+    assert_eq!(
+        create.params,
+        [("universeId".to_owned(), ParamValue::ExperienceId)]
     );
+    // The upload answers with a map from the file's name to its operation: the operation is the
+    // map's only member, and the poll lists the finished operations by ID.
+    let wait = create.wait.as_ref().unwrap();
+    assert_eq!(wait.op, POLL);
+    assert_eq!(wait.operation, "/fileToOperationIdDict/$only");
+    assert_eq!(wait.param, "operationIds");
+    assert_eq!(
+        wait.done,
+        Done::Member("/uploadThumbnailStatusDict".to_owned())
+    );
+    assert!(wait.failed.is_none());
+    // The ID is read from the operation's member, not from the top of the poll's answer.
+    assert_eq!(create.id.as_deref(), Some("/homepageThumbnailId"));
+    assert!(create.replace_after_listed);
+    assert!(create.then.is_none() && create.failed.is_none());
     assert!(d.update.is_empty());
-    for (name, _) in &d.properties {
-        let (calls, left) =
-            plan_update(&d, &desired(&[(name, json!("x"))]), &context("a")).unwrap();
-        assert!(calls.is_empty());
-        assert_eq!(left, [name.as_str()]);
-    }
-    // The spec's delete exists, takes the IDs in the query, and says nothing of undoing it, so it
-    // is not used.
-    let spec = Spec::embedded().unwrap();
-    let delete = spec
-        .operation("DELETE apis/thumbnail-personalization-api/v1/universes/{universeId}/thumbnails")
+
+    let RemoveDef::Call(remove) = &d.remove else {
+        panic!("expected a remove call");
+    };
+    assert_eq!(remove.op, DELETE);
+    assert_eq!(remove.body, BodyKind::None);
+    assert_eq!(remove.confirmed_by.as_deref(), Some("/$id"));
+    assert!(remove.caution.as_deref().is_some_and(|c| {
+        c.contains("active personalization configuration") && c.contains("recovered")
+    }));
+    // A 404 is a thumbnail that is gone, as for any removal.
+    assert!(remove.not_found_is_not_gone.is_none());
+}
+
+#[test]
+fn the_create_sends_the_file_as_one_form_part_named_files_and_nothing_else() {
+    let d = thumbnail();
+    let (call, left) = plan_create(
+        &d,
+        &desired(&[("image", json!("art/hero.png"))]),
+        &no_id_context(),
+    )
+    .unwrap();
+    assert!(left.is_empty());
+    assert_eq!(call.op, UPLOAD);
+    assert_eq!(
+        call.params,
+        json!({"universeId": "5"}).as_object().unwrap().clone()
+    );
+    let WriteBody::Multipart { fields, files } = &call.body else {
+        panic!("expected a form, got {:?}", call.body);
+    };
+    // The spec's field is `files`, in lower case, and it is the form's only part.
+    assert!(fields.is_empty());
+    assert_eq!(
+        files,
+        &[FilePart {
+            field: "files".to_owned(),
+            property: "image".to_owned(),
+            path: "art/hero.png".to_owned(),
+        }]
+    );
+    // The wait is carried with the universe resolved, and the operation's parameter left to the poll.
+    let wait = call.wait.as_ref().unwrap();
+    assert_eq!(wait.op, POLL);
+    assert_eq!(
+        wait.params,
+        json!({"universeId": "5"}).as_object().unwrap().clone()
+    );
+    assert_eq!(wait.param, "operationIds");
+    assert_eq!(call.id_pointer.as_deref(), Some("/homepageThumbnailId"));
+
+    // The image is what Roblox requires, and it is the project's to give.
+    let (without, _) = plan_create(&d, &[], &no_id_context()).unwrap();
+    assert_eq!(
+        missing_required(&without, &Spec::embedded().unwrap())
+            .iter()
+            .map(|m| m.pointer.as_str())
+            .collect::<Vec<_>>(),
+        ["/files"]
+    );
+}
+
+#[test]
+fn the_delete_names_the_item_in_the_query_and_has_no_body() {
+    let d = thumbnail();
+    let call = plan_remove(&d, &context("0f8fad5b-d9cb-469f-a165-70867728950e"))
+        .unwrap()
         .unwrap();
+    assert_eq!(call.op, DELETE);
+    assert_eq!(
+        call.params,
+        json!({"universeId": "5", "homepageThumbnailIds": "0f8fad5b-d9cb-469f-a165-70867728950e"})
+            .as_object()
+            .unwrap()
+            .clone()
+    );
+    assert_eq!(call.body, WriteBody::None);
+    // The spec takes the IDs as a list in the query, and requires them.
+    let spec = Spec::embedded().unwrap();
+    let delete = spec.operation(DELETE).unwrap();
     assert!(
         delete.transports[0]
             .parameters
             .iter()
             .any(|p| p.name == "homepageThumbnailIds" && p.required)
     );
-    let raw = operation_document(
-        &spec,
-        "DELETE apis/thumbnail-personalization-api/v1/universes/{universeId}/thumbnails",
-    );
-    assert_eq!(
-        raw["summary"],
-        "Deletes homepage thumbnails from a universe."
-    );
-    assert!(raw.get("description").is_none());
-    assert!(matches!(d.remove, RemoveDef::None));
-    assert!(plan_remove(&d, &context("a")).unwrap().is_none());
+    // The answer is a map from each ID to whether it was removed.
+    let raw = operation_document(&spec, DELETE);
+    let answer = spec.resolve(&raw["responses"]["200"]["content"]["application/json"]["schema"]);
+    assert_eq!(answer["type"], "object");
+    assert_eq!(answer["additionalProperties"]["type"], "boolean");
 }
 
 #[test]
@@ -522,6 +651,8 @@ fn observe_reads_every_property_of_a_listed_thumbnail() {
             )
         ),
         [
+            // A file's identity is text, whatever the field holds.
+            ("image".to_owned(), json!("12345678901")),
             ("assetId".to_owned(), json!(12_345_678_901u64)),
             ("moderation".to_owned(), json!("approved")),
             ("status".to_owned(), json!("active")),
@@ -531,6 +662,7 @@ fn observe_reads_every_property_of_a_listed_thumbnail() {
     assert_eq!(
         known(&d, thumbnail_item("b", 7, "Rejected", "Spammy", "Active")),
         [
+            ("image".to_owned(), json!("7")),
             ("assetId".to_owned(), json!(7)),
             ("moderation".to_owned(), json!("rejected")),
             ("status".to_owned(), json!("spammy")),
@@ -544,7 +676,7 @@ fn observe_reads_every_property_of_a_listed_thumbnail() {
         ("Unspecified", "unspecified"),
     ] {
         let read = known(&d, thumbnail_item("c", 1, wire, "Active", "Active"));
-        assert_eq!(read[1], ("moderation".to_owned(), json!(name)));
+        assert_eq!(read[2], ("moderation".to_owned(), json!(name)));
     }
 }
 
@@ -552,11 +684,13 @@ fn observe_reads_every_property_of_a_listed_thumbnail() {
 fn a_missing_or_mistyped_field_makes_only_that_thumbnail_property_unknown() {
     let d = thumbnail();
     let good = thumbnail_item("a", 12, "Approved", "Active", "Inactive");
-    for (field, property) in [
-        ("assetId", "assetId"),
-        ("moderationStatus", "moderation"),
-        ("homepageThumbnailStatus", "status"),
-        ("personalizedConfigStatus", "personalizationStatus"),
+    // The asset ID feeds two properties, the image's identity and `assetId`. The identity of a file is
+    // text, so the image still reads where the asset ID is text.
+    for (field, properties) in [
+        ("assetId", &["image", "assetId"][..]),
+        ("moderationStatus", &["moderation"][..]),
+        ("homepageThumbnailStatus", &["status"][..]),
+        ("personalizedConfigStatus", &["personalizationStatus"][..]),
     ] {
         for how in ["missing", "object", "text"] {
             let mut row = good.clone();
@@ -575,9 +709,15 @@ fn a_missing_or_mistyped_field_makes_only_that_thumbnail_property_unknown() {
                 }
             }
             let (out, warnings) = read_item(&d, row);
-            assert_eq!(out.len(), 4);
+            assert_eq!(out.len(), 5);
             for (name, observed) in out {
-                if name == property {
+                if name == "image" && field == "assetId" && how == "text" {
+                    assert_eq!(
+                        observed,
+                        Observed::Known(json!("not a number")),
+                        "{field} {how}"
+                    );
+                } else if properties.contains(&name.as_str()) {
                     assert_eq!(observed, Observed::Unknown, "{field} {how}");
                 } else {
                     assert!(
@@ -586,11 +726,12 @@ fn a_missing_or_mistyped_field_makes_only_that_thumbnail_property_unknown() {
                     );
                 }
             }
-            assert_eq!(warnings.len(), 1, "{field} {how}: {warnings:?}");
-            assert_eq!(
-                warnings.iter().next().unwrap().pointer,
-                format!("/{field}"),
-                "{field} {how}"
+            assert!(!warnings.is_empty(), "{field} {how}");
+            assert!(
+                warnings
+                    .iter()
+                    .all(|warning| warning.pointer == format!("/{field}")),
+                "{field} {how}: {warnings:?}"
             );
         }
     }

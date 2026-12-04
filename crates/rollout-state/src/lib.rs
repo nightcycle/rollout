@@ -14,6 +14,8 @@ mod store;
 mod time;
 
 #[cfg(test)]
+mod adopt_tests;
+#[cfg(test)]
 mod bind_tests;
 #[cfg(test)]
 mod datastore_tests;
@@ -34,11 +36,15 @@ mod rollback_tests;
 #[cfg(test)]
 mod tests;
 
-pub use bind::{BindError, Rebound, bind_binding, rebind_binding, unbind_binding};
+pub use bind::{
+    BindError, BindKind, Rebound, bind_binding, bind_binding_as, bind_binding_with_files,
+    rebind_binding, rebind_binding_with_files, unbind_binding,
+};
 pub use datastore::{DATA_STORE_OPERATIONS, DataStoreBackend, DataStoreNames};
 pub use file::FileStore;
 pub use format::{
     FORMAT, FileBinding, LoadWarning, PendingCreate, ResourceState, State, StateError,
+    UNREAD_FILE_IDENTITY, is_record_address,
 };
 pub use lock::{
     SeenLock, acquire_lock, acquire_lock_over, new_lock_owner, release_lock, renew_lock,

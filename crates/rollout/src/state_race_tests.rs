@@ -244,7 +244,7 @@ async fn push_from_refuses_a_fractional_format() {
 
 #[tokio::test]
 async fn push_from_refuses_a_format_rollout_does_not_know() {
-    refused("newer", r#"{"format":2,"resources":{}}"#, "format").await;
+    refused("newer", r#"{"format":3,"resources":{}}"#, "format").await;
     refused("zero", r#"{"format":0,"resources":{}}"#, "format").await;
 }
 

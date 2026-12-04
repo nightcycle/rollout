@@ -2977,3 +2977,129 @@ fn a_campaign_that_cannot_be_judged_fails_the_run_though_another_resource_is_app
         result.out
     );
 }
+
+// -------------------------------------------------------------- round 31: held records and unread files
+
+const THUMBS: &str =
+    "https://apis.roblox.com/thumbnail-personalization-api/v1/universes/100/thumbnails";
+
+fn thumbnail_row(id: &str, asset: u64, moderation: &str) -> Value {
+    json!({
+        "homepageThumbnailId": id, "assetId": asset, "moderationStatus": moderation,
+        "personalizedConfigStatus": "Inactive", "homepageThumbnailStatus": "Active",
+    })
+}
+
+fn thumbnails_listed(rows: Vec<Value>) -> RoutedTransport {
+    let t = RoutedTransport::new();
+    t.route_json(
+        Method::Get,
+        THUMBS,
+        200,
+        json!({"homepageThumbnails": rows, "nextCursor": null}),
+    );
+    t
+}
+
+const HERO_PROJECT: &str = "homepageThumbnails:\n  hero:\n    image: art/hero.png\n";
+
+#[test]
+fn a_held_record_that_needs_a_person_is_a_note_of_plan_json_and_one_that_waits_for_review_is_not() {
+    // The label is in the project and state binds it to nothing: the record waits for a person.
+    let p = Project::with(HERO_PROJECT);
+    p.write("art/hero.png", "HERO-PNG");
+    let mut state = State::new();
+    state.bind("homepageThumbnails.hero~old=t-new", "t-old");
+    runtime().block_on(p.store().write(&state, None)).unwrap();
+    let t = thumbnails_listed(vec![thumbnail_row("t-old", 9000, "Approved")]);
+    let (code, out, err) = plan_command(&p, &["--json"], &t);
+    assert_eq!(code, 0, "{err}");
+    let value: Value = serde_json::from_str(&out).unwrap();
+    let notes = value["notes"].as_array().unwrap();
+    assert_eq!(notes.len(), 1, "{value}");
+    assert!(
+        notes[0]
+            .as_str()
+            .unwrap()
+            .starts_with("homepageThumbnails.hero~old=t-new: "),
+        "{value}"
+    );
+    // The text form says it as a `note:` line under the heading.
+    let (_, text, _) = plan_command(&p, &[], &t);
+    assert!(
+        text.contains("note: homepageThumbnails.hero~old=t-new: "),
+        "{text}"
+    );
+
+    // A record that only waits for Roblox's review is held too, and is no note: it ends by itself.
+    let waiting = Project::with(HERO_PROJECT);
+    waiting.write("art/hero.png", "HERO-PNG");
+    let hash = rollout_engine::file_sha256(&waiting.0.join("art/hero.png")).unwrap();
+    let mut state = State::new();
+    state.bind("homepageThumbnails.hero", "t-new");
+    state.bind_file(
+        "homepageThumbnails.hero",
+        "image",
+        rollout_state::FileBinding::new(&hash, "9002", false),
+    );
+    state.bind("homepageThumbnails.hero~old=t-new", "t-old");
+    runtime()
+        .block_on(waiting.store().write(&state, None))
+        .unwrap();
+    let t = thumbnails_listed(vec![
+        thumbnail_row("t-old", 9000, "Approved"),
+        thumbnail_row("t-new", 9002, "Reviewing"),
+    ]);
+    let (code, out, err) = plan_command(&waiting, &["--json"], &t);
+    assert_eq!(code, 0, "{err}");
+    let value: Value = serde_json::from_str(&out).unwrap();
+    assert!(value.get("notes").is_none(), "{value}");
+    let held = value["resources"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["address"] == "homepageThumbnails.hero~old=t-new")
+        .unwrap();
+    assert!(
+        held["skipped"][0]["reason"]
+            .as_str()
+            .unwrap()
+            .contains("not approved yet"),
+        "{held}"
+    );
+}
+
+#[test]
+fn an_apply_with_no_change_records_the_identity_of_an_unread_file_without_asking_or_writing_to_roblox()
+ {
+    let p = Project::with(HERO_PROJECT);
+    p.write("art/hero.png", "HERO-PNG");
+    let hash = rollout_engine::file_sha256(&p.0.join("art/hero.png")).unwrap();
+    let mut state = State::new();
+    state.bind("homepageThumbnails.hero", "t-1");
+    state.bind_file(
+        "homepageThumbnails.hero",
+        "image",
+        rollout_state::FileBinding::new(&hash, rollout_state::UNREAD_FILE_IDENTITY, false),
+    );
+    runtime().block_on(p.store().write(&state, None)).unwrap();
+    let t = thumbnails_listed(vec![thumbnail_row("t-1", 9001, "Approved")]);
+    // No --yes and no terminal: nothing on Roblox changes, so nothing is asked.
+    let result = p.apply(&["--env", "production"], "", &t, &[]);
+    assert_eq!(result.code, 0, "{}{}", result.out, result.err);
+    assert!(
+        result.out.contains("Nothing on Roblox changes. Recording in state the identity Roblox shows for each file that was recorded without one."),
+        "{}",
+        result.out
+    );
+    assert!(!result.out.contains("Type \"yes\""), "{}", result.out);
+    let saved = runtime().block_on(p.store().read()).unwrap().unwrap().value;
+    assert_eq!(
+        saved.resource("homepageThumbnails.hero").unwrap().files["image"].remote_id,
+        "9001"
+    );
+    // The next apply has nothing to do at all.
+    let again = p.apply(&["--env", "production"], "", &t, &[]);
+    assert_eq!(again.code, 0);
+    assert!(!again.out.contains("Recording in state"), "{}", again.out);
+}

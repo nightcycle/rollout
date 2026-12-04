@@ -203,6 +203,10 @@ fn the_contract_says_it_of_a_definition_built_another_way() {
         judged_by_read: false,
         caution: None,
         not_found_is_not_gone: None,
+        confirmed_by: None,
+        replace_after_listed: false,
+        approved_when: None,
+        warn_when: None,
     });
     assert_eq!(
         contract(&d)

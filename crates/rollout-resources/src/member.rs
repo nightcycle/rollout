@@ -166,3 +166,104 @@ pub(crate) fn holder_lacks(root: &Value, before: &str, id: &str) -> bool {
     };
     matches!(holder, Some(Value::Object(members)) if !members.contains_key(id))
 }
+
+/// The segment that stands for the one member of an object, whatever its key (`wait.operation`:
+/// "Waiting for an operation" in `docs/13`).
+pub(crate) const ONLY_SEGMENT: &str = "$only";
+
+/// A pointer split at its first segment that is exactly `segment`: the pointer to the object that
+/// holds the member (empty for the document itself), and the pointer below the member (empty when
+/// the member itself is read). `None` when the pointer has no such segment.
+pub(crate) fn split_segment<'p>(pointer: &'p str, segment: &str) -> Option<(&'p str, &'p str)> {
+    let marker = format!("/{segment}");
+    pointer.match_indices(&marker).find_map(|(at, found)| {
+        let rest = &pointer[at + found.len()..];
+        (rest.is_empty() || rest.starts_with('/')).then(|| (&pointer[..at], rest))
+    })
+}
+
+/// How many segments of the pointer are exactly `segment`.
+pub(crate) fn count_segments(pointer: &str, segment: &str) -> usize {
+    pointer
+        .split('/')
+        .skip(1)
+        .filter(|found| *found == segment)
+        .count()
+}
+
+/// What a read through a member of an object found ([`through_member`]).
+#[derive(Debug, Clone, PartialEq)]
+pub enum Through<'v> {
+    /// The value at the end of the pointer.
+    Found(&'v Value),
+    /// The object that holds the member is not there (or is null), has no such member, or the
+    /// pointer below the member reaches nothing.
+    Missing,
+    /// What the pointer reaches before the member is not an object.
+    NotAnObject,
+    /// The segment is `$only` and the object has this many members instead of one.
+    Members(usize),
+}
+
+/// Read a pointer in which one segment names a member of an object that the caller knows: `$id`
+/// with the key `Some(id)`, or `$only` with `None`, which takes the object's one member, whatever
+/// its key. Anything else of the pointer is read as RFC 6901 reads it, a segment of digits being a
+/// key in an object. `segment` is `$id` or `$only`.
+pub fn through_member<'v>(
+    root: &'v Value,
+    pointer: &str,
+    segment: &str,
+    key: Option<&str>,
+) -> Through<'v> {
+    let Some((before, after)) = split_segment(pointer, segment) else {
+        return match root.pointer(pointer) {
+            Some(found) => Through::Found(found),
+            None => Through::Missing,
+        };
+    };
+    let holder = if before.is_empty() {
+        Some(root)
+    } else {
+        root.pointer(before)
+    };
+    let members = match holder {
+        None | Some(Value::Null) => return Through::Missing,
+        Some(Value::Object(members)) => members,
+        Some(_) => return Through::NotAnObject,
+    };
+    let member = match key {
+        Some(key) => match members.get(key) {
+            Some(member) => member,
+            None => return Through::Missing,
+        },
+        None => {
+            let mut all = members.values();
+            match (all.next(), all.next()) {
+                (Some(only), None) => only,
+                (None, _) => return Through::Members(0),
+                (Some(_), Some(_)) => return Through::Members(members.len()),
+            }
+        }
+    };
+    if after.is_empty() {
+        return Through::Found(member);
+    }
+    match member.pointer(after) {
+        Some(found) => Through::Found(found),
+        None => Through::Missing,
+    }
+}
+
+/// The member of the object at `map` (a pointer, empty for the document itself) that the key names:
+/// `None` when the object, or the member, is not there, or the member is null.
+pub fn member_of<'v>(root: &'v Value, map: &str, key: &str) -> Option<&'v Value> {
+    let holder = if map.is_empty() {
+        root
+    } else {
+        root.pointer(map)?
+    };
+    holder
+        .as_object()?
+        .get(key)
+        .filter(|member| !member.is_null())
+}

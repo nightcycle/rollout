@@ -1,9 +1,10 @@
 //! Tests for the homepage thumbnail kinds and the Creator Store product, through the engine, over
 //! the built-in definitions.
 //!
-//! The thumbnails and the personalization configuration are listed by one API and are named by the
-//! ID Roblox gives: nothing here creates one, and nothing deletes one. A configuration's thumbnails
-//! can be replaced. A Creator Store product is adopted by its ID and read by that ID; its
+//! The thumbnails and the personalization configuration are listed by one API. A configuration is
+//! named by the ID Roblox gives, and nothing here creates one or deletes one; its thumbnails can be
+//! replaced. The thumbnails themselves (uploaded, replaced, removed, imported) are in
+//! `homepage_upload_tests.rs`. A Creator Store product is adopted by its ID and read by that ID; its
 //! publication and base price are written, and removing it from the project unpublishes it. None of
 //! this has been run against Roblox, and a product is not part of the sandbox experience.
 //!
@@ -33,10 +34,9 @@ use crate::{
     cookie_properties, cookie_writes, operations_used, scopes_needed, write_operations_used,
 };
 
-/// The homepage thumbnails of experience 100, its personalization configurations, the call that
-/// changes one, and one Creator Store product. Routes are by method too, so the personalization
-/// fragment serves the list and the update call apart.
-const THUMBNAILS: &str = "/thumbnail-personalization-api/v1/universes/100/thumbnails";
+/// The personalization configurations of experience 100, the call that changes one, and one Creator
+/// Store product. Routes are by method too, so the personalization fragment serves the list and the
+/// update call apart.
 const CONFIGS: &str = "/thumbnail-personalization-api/v1/universes/100/personalization";
 const CONFIG_UPDATE: &str =
     "/thumbnail-personalization-api/v1/universes/100/personalization/update";
@@ -180,22 +180,6 @@ fn body_of(request: &HttpRequest) -> &Value {
         Body::Json(value) => value,
         other => panic!("expected a JSON body, found {other:?}"),
     }
-}
-
-/// One homepage thumbnail as the list gives it, with every field the spec describes.
-fn thumbnail_row(id: &str, asset: u64, moderation: &str) -> Value {
-    json!({
-        "homepageThumbnailId": id,
-        "assetId": asset,
-        "moderationStatus": moderation,
-        "personalizedConfigStatus": "Active",
-        "homepageThumbnailStatus": "Active",
-    })
-}
-
-/// One page of the thumbnail list.
-fn thumbnail_page(rows: Vec<Value>, next: Option<&str>) -> Value {
-    json!({"homepageThumbnails": rows, "nextCursor": next})
 }
 
 /// The active configuration as the list gives it, showing these thumbnails.
@@ -360,175 +344,6 @@ fn changes(resource: &ResourcePlan) -> Vec<(&str, Option<&Value>, &Value)> {
         .iter()
         .map(|c| (c.name.as_str(), c.from.as_ref(), &c.to))
         .collect()
-}
-
-// ------------------------------------------------------------ homepage thumbnails
-
-#[tokio::test]
-async fn import_lists_every_page_and_names_each_thumbnail_by_its_id() {
-    let env = Env::new("thumbnails-import");
-    // The second page is asked for by its cursor, so its route comes before the list's.
-    env.route(
-        Method::Get,
-        "nextCursor=c2",
-        200,
-        thumbnail_page(vec![thumbnail_row("t-3", 3_333, "Rejected")], None),
-    );
-    env.route(
-        Method::Get,
-        THUMBNAILS,
-        200,
-        thumbnail_page(
-            vec![
-                thumbnail_row("t-1", 1_111, "Approved"),
-                thumbnail_row("t-2", 2_222, "Reviewing"),
-            ],
-            Some("c2"),
-        ),
-    );
-    let imported = run_import(&env, &thumbnails(), &State::new()).await;
-
-    // Every property is Roblox's to report, so a label stands for the item and holds nothing.
-    assert_eq!(
-        Value::Object(imported.sections.clone()),
-        json!({"homepageThumbnails": {"t-1": {}, "t-2": {}, "t-3": {}}})
-    );
-    assert_eq!(
-        imported.bindings,
-        ["t-1", "t-2", "t-3"].map(|id| Binding {
-            address: format!("homepageThumbnails.{id}"),
-            id: id.to_owned()
-        })
-    );
-    assert!(imported.warnings.is_empty(), "{:?}", imported.warnings);
-    // The list is read for the experience, page by page, and nothing else is asked.
-    let reads = env.gets(THUMBNAILS);
-    assert_eq!(reads.len(), 2, "{reads:?}");
-    assert!(
-        reads[0].url.ends_with("/universes/100/thumbnails"),
-        "{}",
-        reads[0].url
-    );
-    assert!(
-        reads[1]
-            .url
-            .ends_with("/universes/100/thumbnails?nextCursor=c2"),
-        "{}",
-        reads[1].url
-    );
-    assert_eq!(env.transport.requests().len(), 2);
-    env.assert_no_writes();
-
-    // What import wrote is what a plan finds.
-    let second = run_plan(
-        &env,
-        &thumbnails(),
-        Value::Object(imported.sections.clone()),
-        &State::new(),
-    )
-    .await;
-    assert!(!second.has_changes(), "{:?}", second.resources);
-    for label in ["t-1", "t-2", "t-3"] {
-        let planned = resource(&second, &format!("homepageThumbnails.{label}"));
-        assert_eq!(planned.action, Action::None);
-        assert_eq!(planned.id.as_deref(), Some(label));
-        assert!(planned.skipped.is_empty(), "{:?}", planned.skipped);
-    }
-}
-
-#[tokio::test]
-async fn a_listed_thumbnail_is_nothing_to_do_and_one_not_listed_cannot_be_created() {
-    let env = Env::new("thumbnails-plan");
-    env.route(
-        Method::Get,
-        THUMBNAILS,
-        200,
-        thumbnail_page(vec![thumbnail_row("t-1", 1_111, "Approved")], None),
-    );
-    let project = json!({"homepageThumbnails": {"t-1": {}, "t-9": {}}});
-    let planned = run_plan(&env, &thumbnails(), project.clone(), &State::new()).await;
-    let listed = resource(&planned, "homepageThumbnails.t-1");
-    assert_eq!(listed.action, Action::None);
-    assert!(listed.changes.is_empty() && listed.skipped.is_empty());
-    // The label is the ID, and the list says there is no such thumbnail. A create would need an
-    // upload, which no definition offers.
-    let missing = resource(&planned, "homepageThumbnails.t-9");
-    assert_eq!(missing.action, Action::None);
-    assert_eq!(missing.id, None);
-    assert!(missing.changes.is_empty());
-    assert_eq!(missing.skipped.len(), 1);
-    assert_eq!(missing.skipped[0].name, "(create)");
-    assert_eq!(
-        missing.skipped[0].reason,
-        "t-9 does not exist on Roblox, and rollout cannot create a homepageThumbnail"
-    );
-    assert!(!planned.has_changes());
-    env.assert_no_writes();
-
-    // Apply says the same and sends nothing.
-    let applied = run_apply(&env, &thumbnails(), project, State::new()).await;
-    assert_eq!(
-        result(&applied, "homepageThumbnails.t-1").outcome,
-        Outcome::Unchanged
-    );
-    let missing = result(&applied, "homepageThumbnails.t-9");
-    assert_eq!(missing.outcome, Outcome::Unchanged);
-    assert_eq!(missing.skipped.len(), 1);
-    assert_eq!(missing.skipped[0].name, "(create)");
-    assert!(applied.state.resource("homepageThumbnails.t-9").is_none());
-    env.assert_no_writes();
-}
-
-#[tokio::test]
-async fn a_thumbnail_removed_from_the_project_is_forgotten_and_nothing_is_deleted() {
-    let env = Env::new("thumbnails-remove");
-    env.route(
-        Method::Get,
-        THUMBNAILS,
-        200,
-        thumbnail_page(vec![thumbnail_row("t-1", 1_111, "Approved")], None),
-    );
-    // The spec has a delete, and it is never made: it says nothing of undoing, and rollout cannot
-    // upload the image again.
-    env.route(Method::Delete, THUMBNAILS, 200, json!({"t-1": true}));
-    let state = bound(&[("homepageThumbnails.t-1", "t-1")]);
-    let planned = run_plan(&env, &thumbnails(), json!({}), &state).await;
-    assert_eq!(
-        resource(&planned, "homepageThumbnails.t-1").action,
-        Action::Remove
-    );
-    let applied = run_apply(&env, &thumbnails(), json!({}), state).await;
-    assert_eq!(
-        result(&applied, "homepageThumbnails.t-1").outcome,
-        Outcome::Removed
-    );
-    assert!(applied.state.resource("homepageThumbnails.t-1").is_none());
-    env.assert_no_writes();
-}
-
-#[tokio::test]
-async fn a_thumbnail_list_roblox_refuses_is_a_skip_with_the_reason_and_nothing_is_sent() {
-    let env = Env::new("thumbnails-refused");
-    env.route(
-        Method::Get,
-        THUMBNAILS,
-        403,
-        json!("Insufficient scope for this universe"),
-    );
-    let project = json!({"homepageThumbnails": {"t-1": {}}});
-    let planned = run_plan(&env, &thumbnails(), project.clone(), &State::new()).await;
-    let item = resource(&planned, "homepageThumbnails.t-1");
-    assert_eq!(item.action, Action::None);
-    assert!(item.changes.is_empty());
-    assert_eq!(item.skipped.len(), 1, "{:?}", item.skipped);
-    assert_eq!(item.skipped[0].name, "(list)");
-    assert!(item.skipped[0].reason.contains("403"), "{:?}", item.skipped);
-    let applied = run_apply(&env, &thumbnails(), project, State::new()).await;
-    assert_ne!(
-        result(&applied, "homepageThumbnails.t-1").outcome,
-        Outcome::Failed
-    );
-    env.assert_no_writes();
 }
 
 // ------------------------------------------------------------ homepage personalization
@@ -893,15 +708,9 @@ async fn the_homepage_kinds_send_only_the_key_and_no_cookie() {
         config_page(vec![config_row("cfg-1", &["t-1"])]),
         config_page(vec![config_row("cfg-1", &["t-2"])]),
     );
-    env.route(
-        Method::Get,
-        THUMBNAILS,
-        200,
-        thumbnail_page(vec![thumbnail_row("t-1", 1_111, "Approved")], None),
-    );
     env.route(Method::Post, CONFIG_UPDATE, 200, json!("cfg-1"));
+    // The thumbnails' own calls are tried with a key only in `homepage_upload_tests.rs`.
     let project = json!({
-        "homepageThumbnails": {"t-1": {}},
         "homepagePersonalizations": {"cfg-1": {"thumbnails": ["t-2"]}}
     });
     let applied = run_apply(&env, &everything(), project, State::new()).await;
@@ -910,7 +719,7 @@ async fn the_homepage_kinds_send_only_the_key_and_no_cookie() {
         Outcome::Updated
     );
     let requests = env.transport.requests();
-    assert!(requests.len() >= 4, "{requests:?}");
+    assert!(requests.len() >= 3, "{requests:?}");
     for request in &requests {
         assert_eq!(header(request, "x-api-key"), Some(KEY), "{}", request.url);
         assert_eq!(header(request, "cookie"), None, "{}", request.url);
@@ -1459,13 +1268,19 @@ fn none_of_the_new_kinds_needs_a_cookie_and_the_scopes_come_from_the_spec() {
         used,
         [
             "GET apis/thumbnail-personalization-api/v1/universes/{universeId}/thumbnails",
+            // A thumbnail's image is downloaded by its asset ID when it is imported.
+            "GET apis/asset-delivery-api/v1/assetId/{assetId}",
             "GET apis/thumbnail-personalization-api/v1/universes/{universeId}/personalization",
             "GET apis/cloud/v2/creator-store-products/{creator_store_product_id}",
         ]
     );
     assert_eq!(
         scopes_needed(&reads),
-        ["creator-store-product:read", "universe.thumbnail:read"]
+        [
+            "creator-store-product:read",
+            "legacy-asset:manage",
+            "universe.thumbnail:read"
+        ]
     );
 
     let writes = write_operations_used(&all, &spec);
@@ -1481,6 +1296,7 @@ fn none_of_the_new_kinds_needs_a_cookie_and_the_scopes_come_from_the_spec() {
     assert_eq!(
         used,
         [
+            "POST apis/thumbnail-personalization-api/v1/universes/{universeId}/thumbnails/uploads",
             "POST apis/thumbnail-personalization-api/v1/universes/{universeId}/personalization/update",
             "PATCH apis/cloud/v2/creator-store-products/{creator_store_product_id}",
         ]

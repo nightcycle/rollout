@@ -661,6 +661,81 @@ Its judgement: **release `dev` as 0.3.0 once finding 1 is fixed, with a test**; 
 
 Round 28, committed at 21:26 after the gate (3,844 tests), fixed all four, each with a test seen to fail first but one (a direct test of the group hold's advice for a bound update, which a plan cannot reach): a `~refused` record is judged by the label it was made for, as state binds it now, and removed only when that label's entry is listed and its plan has no change and no skip; a label reverted to the old entry is told to take it back; while other environments' tables cannot all be told, a removal or replacement in a section that has tables is held and import binds nothing there; the group hold names `rollout state unbind` for a binding to another environment's item.
 
+**The twenty-fifth reading** (received by 23:26 on 2026-12-03), of homepage-thumbnail uploads (`b541d1e`) alone, by an eighteenth Claude Opus agent new to the code. It found no regression in waits, removals or replacements of other kinds. It found, each reproduced but finding 6:
+
+| # | Finding |
+|---|---|
+| 1 | The upload is recorded only if the list read after it shows the new thumbnail; otherwise the next plan uploads the same image again and deletes the first, and with a list that lags every apply uploads once more. The poll's member has `assetId` to record it from. |
+| 2 | A replacement deletes the old, approved thumbnail as soon as the new one is listed, even when the new one is `Rejected`. |
+| 3 | A 0.3.0 project: a label still in the file is no change (not a create, as the decision row says), and a label taken out, which 0.3.0 only forgot, is now a deletion. |
+| 4 | Re-import with the image already on disk records no file, so the rebound label plans a replacement (an upload and a deletion). |
+| 5 | A removal whose answer has no flag for the thumbnail forgets the label without a word, though `docs/13` says the next plan would notice. |
+| 6 | The decision row says a removal of a thumbnail the active configuration shows is warned of; nothing reads it. |
+
+Its judgement: **fit for a supervised live run on the sandbox** (everything harmful shows in the plan first), **not for unattended use** until findings 1, 2 and 5 are fixed; the engine still fit for everything else. All six are in round 29.
+
+Round 29, committed at 00:00 on 2026-12-04 after the gate (3,901 tests), fixed all six, each code fix with a test seen to fail first: the upload is recorded from the poll's `assetId` (`identity`), so no list read decides it; a replacement removes the old thumbnail only once the list shows the new one `Approved` (`approved-when`), and otherwise keeps it as a `~old` record (now general) that a later plan removes once the label's thumbnail is approved, or holds while it is not; a removal answer with no flag, or no body, is warned of and read against the list as `false` is; import that finds a file at its path with no record downloads Roblox's bytes and records the file only if they are the same; a removal of a thumbnail the active configuration shows is warned of at plan and apply (`warn-when`); the decision rows, the contract (`replace-after-listed` refused with `remove: none` or `id: label`) and `image` marked `verified` (the live run above).
+
+**The twenty-sixth reading** (received by 00:16 on 2026-12-04), of both commits (`b541d1e` and round 29, `959091f`), by a nineteenth Claude Opus agent new to the code. Findings 1, 2 and 5 of the reading before it are closed, 4 and 6 only in part; it found no regression in older kinds. It found, each reproduced:
+
+| # | Finding |
+|---|---|
+| 1 | A replacement answered with the old ID records the old item as `~old` while the label binds it too; the next plan deletes the label's own thumbnail. |
+| 2 | The upload is recorded from the poll's `assetId`, which nothing compares with the list's. **Settled by the live run after round 29**: the plan straight after the upload had no changes, so the two are the same. |
+| 3 | Re-import names thumbnails by their place in the list; with the order changed, both are planned as replacements. |
+| 4 | A renamed label is uploaded again after state is lost and re-imported. |
+| 5 | Settling a started upload with `rollout state bind`, as the plan says, leads to a second upload and a deletion (a rebind clears file records); `bind --force` for a replacement leaves the old thumbnail unmanaged. |
+| 6 | A replacement deletes a thumbnail the active configuration shows with no warning. |
+| 7 | A replacement whose deletion of the old thumbnail fails (`false`, no flag, 5xx) loses track of it. |
+| 8 | A `~old` record waits for ever once its label is taken out of the project, and the old thumbnail stays. |
+| 9 | No guard for a record whose label is bound to the old thumbnail again. |
+| 10 | A 404 to the delete forgets the label without reading the list. |
+
+And five passages of the documents that say more than the code does. Its judgement: **fit for a supervised run on the sandbox; not for unattended use** (findings 1, 2, 7 and 8, and every documented recovery uploads again); the engine still fit for everything else. All but finding 2 are in round 30.
+
+Round 30, committed at 00:45 on 2026-12-04 after the gate (3,927 tests), fixed findings 1 and 3 to 10, each behaviour with a test seen to fail first (regression guards and new output excepted, as its report names): a replacement answered with the old ID binds it and removes nothing, and no `~old` record is made or removed for an item another label binds; re-import matches a found item to the project label whose file has the same bytes before naming it by its place; a started create keeps the hashes of the files it sent and, for a replacement, the old ID, so `rollout state bind` carries the file record over (no second upload) and keeps the old item as a record; `warn-when` covers a replacement's deletion; a replacement whose old deletion fails keeps it as a record; a record whose label is gone is removed, one whose label is bound to the old item again is held; a 404 to the delete is read against the list. `docs/06` names the started create's new keys.
+
+**The twenty-seventh reading** (received by 01:03 on 2026-12-04), of the three commits to round 30 (`212fa23`), by a twentieth Claude Opus agent new to the code, told of the live run's re-encoded image. Findings 1, 3, 6, 7 and 8 of the reading before it are closed, 4 and 5 only through `rollout state bind`, 5 and 10's re-import parts not for an image the person supplied. It found, each reproduced:
+
+| # | Finding |
+|---|---|
+| 1 | After state is lost, re-import never matches a thumbnail to the project's image (Roblox re-encodes it), so the next apply uploads every thumbnail again; the guide's adoption recipe (import, `state mv`, point `image` at the file) replaces the adopted thumbnail. |
+| 2 | A record whose label is in the project but bound to nothing has its old thumbnail deleted in the same apply that uploads the label's new one, even when that upload is refused; a record can wait for ever with a plan that says no changes. |
+| 3 | Both ways out the plan gives for a held record (`state bind` back, `state unbind`) upload the image again and delete a thumbnail: a rebind drops the file record. |
+| 4 | Older kinds: a `state bind` after a lost create answer now records the file as `unread`, and the plan never compares it again, so a change in Creator Hub goes unseen. |
+
+It also found that rollout 0.3.0 reads state written by this code but loses a started create's `files` and `replaces` when it saves, and takes an `unread` file record for a file changed on Roblox (a second upload for passes, products, badges and assets). Its judgement: **fit for a supervised run on the sandbox; not for unattended use** (findings 1 to 3); the engine still fit for everything else. All four are in round 31; the release notes must say not to run 0.3.0 against state this version wrote.
+
+Round 31, committed at 01:41 on 2026-12-04 after the gate (3,957 tests), fixed all four, each behaviour with a test seen to fail first but the guards and the new command-line output its report names: `rollout state bind … --file-is-current` adopts a thumbnail by recording the project's files as the item's (identity `unread`); import lists each project label with a file it left unbound, with the commands that adopt, and no longer promises a match by bytes for an image the person supplied; a record whose label is in the project but bound to nothing is held, and a record that needs a person is a `(held record)` note; a replacement keeps the label's old file record with its `~old` record, and binding the label back restores it and records the new item as `~dropped`, which the next plan removes; an `unread` identity is noted by the plan and replaced with the live one by the first apply that reads the item, for every kind with files.
+
+**The twenty-eighth reading** (received by 01:59 on 2026-12-04), of the four commits to round 31 (`1619275`), by a twenty-first Claude Opus agent new to the code, told of the live adoption run. Findings 2, 3 and 4 of the reading before it are closed, and 1 is documented with its way out (`--file-is-current`). It found, each reproduced:
+
+| # | Finding |
+|---|---|
+| 1 | Any `rollout import` overwrites a bound label's file record with one for its own download when the project names the file at another path, so the next plan replaces the thumbnail (an upload, then a deletion), with no note to stop an unattended job. Older than these commits; for a thumbnail it happens every time (the live run's X4). |
+| 2 | A `~old` record made by `rollout state bind <label> <new> --force` from a started replacement keeps no file record, so binding the label back uploads the old image again and deletes the thumbnail the person meant to keep. |
+| 3 | A `~dropped` record is removed with no check that a label is bound to its ID again, so changing one's mind deletes the label's own thumbnail. |
+| 4 | Import writes a `~dropped` record into `rollout.yml` as a label, which every command then refuses. |
+| 5 | Localization entries: binding a label back now also records the new entry as `~dropped`, which the next plan deletes, and the hold's advice no longer works as written. |
+
+On 0.3.0: nothing this code writes is refused; a 0.3.0 save drops a started create's `files` and `replaces`; 0.3.0 refuses a project with a thumbnail `image`, and never deletes a thumbnail. Its judgement: **fit for a supervised run on the sandbox; not for unattended use** (findings 1 to 3); the engine fit for everything else but finding 5 and the older import fault. All five are in round 32.
+
+Round 32, committed at 02:26 on 2026-12-04 after the gate (3,977 tests), fixed all five, each with a test seen to fail first but guards and one new interface: import leaves a bound label's file record alone when the project names its file at another path, for every kind with files (with `--overwrite-files` it writes the download and still records nothing); `state bind --force` from a started replacement copies the label's file records onto the `~old` record; a record of any kind is held while a label of the project is bound to its ID, and binding a label to the ID a `~dropped` record holds forgets that record; one test of "is this a record" (`~` in the label) everywhere, and import skips every record; binding back settles records only for kinds whose replacement waits for the list, so localization entries behave as before round 31.
+
+**The twenty-ninth reading** (received by 02:44 on 2026-12-04), of the five commits to round 32 (`e809512`), by a twenty-second Claude Opus agent new to the code. Findings 1 to 4 of the reading before it are closed, and 5 at the command. **It found nothing by which an apply alone deletes the wrong thumbnail or uploads twice.** It found:
+
+| # | Finding |
+|---|---|
+| 1 | Import during a started replacement binds the new thumbnail under a label of its own (only an unbound started create holds the section); following the advice then deletes both thumbnails, or uploads again. Its warning still says the old one stays unmanaged. Reproduced. |
+| 2 | State written by this code is read by 0.3.0 without refusal but misread: an `unread` file record is taken for a file changed on Roblox (an upload, for every kind with files), and a 0.3.0 save drops a started create's `files` and `replaces`. Traced. |
+| 3 | A replacement whose new thumbnail is `Rejected`, or no longer listed, keeps its record held for ever with no `(held record)` note, so an unattended job goes green. Reproduced. |
+| 4 | `replace-after-listed` keeps the old item with no record on a failed or blocked write, which the built-in kind cannot reach. Traced. |
+| 5 | The documents disagree on whether import matches a thumbnail by its bytes (it does, when a project file holds the bytes Roblox serves); import's skip names the project's path for a record of another file. Reproduced. |
+
+Its judgement: **fit for a supervised run on the sandbox** (no import while an upload is unsettled); **not yet for unattended use** (finding 3, and review delays and rejections not seen live); the engine still fit for everything else, not to be run by 0.3.0 against state this version wrote. All five are in round 33, finding 2 by a new state format, which 0.3.0 refuses.
+
+Round 33, committed at 03:13 on 2026-12-04 after the gate (3,991 tests), fixed all five, each code fix with a test seen to fail first but one path its report names (a replacement of a kind with no table whose create's answer listed a failure): a started create holds its section in import when it has `replaces` or its kind's items have no ID made from the project, and its warning names the `~old` record; **state format 2**, which this version reads alongside 1 and always writes, and which 0.3.0 refuses ("state format 2 is newer than supported format 1", for the data store and the local file alike, traced in the tag's code); a record held for a `Rejected` or vanished new item is a `(held record)` note; a replacement of a `replace-after-listed` kind that keeps the old item after a failed or blocked write keeps it as a record; the documents agree with the code on import and bytes. The director judged a sixth reading not worth its cost for this kind: what is left needs lost state, a rejected image or an older rollout, and is named in the release notes.
+
 ### First live writes on 2026-12-01
 
 With the owner's go-ahead, given the same day. Run by the director through the real binary, built from the commit the reviewer judged fit for it (`27dedcf`, with only documents after it), against the sandbox experience alone, one step at a time with a plan read before each apply. State was kept in a data store in the sandbox throughout. The steps are those of `docs/15-first-live-writes.md`. Steps 16 to 18 were run on a binary built from `6e7dcfa`, which reads with the cookie when the key is refused. Step 20 (a translator) was run later the same day, once the owner had named a second account; it is recorded further down. Step 21 (a plugin) has not been run: it needs the ID of a plugin the test account owns.
@@ -1032,6 +1107,80 @@ With a binary built from `49c0e20` (round 27), against the sandbox, state in its
 | H1 | 20:32 | A player attribute and two scoring configurations, then a signal named `skill` in each | All made and confirmed; each signal in its own configuration; no changes after. |
 | H2 | 20:33 | A third signal naming a scoring configuration the sandbox does not have | **Held at plan time**, with the configurations this experience lists and what to do; nothing sent. |
 | H3 | 20:33 | Everything taken out | Five removals in one apply, children first, no warning; no changes after, nothing left. |
+
+### Homepage-thumbnail uploads, on 2026-12-03
+
+With a binary built from `b541d1e`, against the sandbox, state local in a throwaway project; two plain 1920 by 1080 PNG images made for the run.
+
+| Step | When | What was planned and sent | What it showed |
+|---|---|---|---|
+| U1 | 23:10 | `homepageThumbnails.hero` with `image: art/one.png`: the upload, its poll, the confirming list | **Made in three seconds** and bound; no changes after. |
+| U2 | 23:11 | The file's bytes changed: a replacement | The new image uploaded and bound, the old thumbnail deleted after the list showed the new one; the list then held exactly one thumbnail, `Approved` and `Active`; no changes after. |
+| U3 | 23:11 | The label taken out | Removed; the list was empty after, and the next plan had no changes. |
+
+So a homepage thumbnail is uploaded, replaced and removed through rollout, and `image` can be marked `verified`. Not tried: a thumbnail the active personalization shows, a removal Roblox answers `false`, and an upload whose poll does not finish.
+
+### Homepage-thumbnail uploads after round 29, on 2026-12-04
+
+With a binary built from `959091f`, against the sandbox, state local in a throwaway project; three plain 1920 by 1080 PNG images made for the run. Before each step the list was matched against state, so each thumbnail's moderation status was known by label.
+
+| Step | When | What was planned and sent | What it showed |
+|---|---|---|---|
+| V1 | 00:01 | `homepageThumbnails.hero` created | Made and bound; **state recorded the image from the poll** (no list read decided it); no changes after. |
+| V2 | 00:01 | The file changed: a replacement | The new thumbnail was `Reviewing`, so the old one was **kept** as `hero~old=<new ID>`, the outcome `replaced` with a note. Within seconds the new one was `Approved`; the next plan removed the record and the old thumbnail. |
+| V3 | 00:02 | A second replacement, and a plan straight after | The new thumbnail `Reviewing`: the plan **held the record** (`not approved yet`), with no changes. A few seconds later it was `Approved`, and the next apply removed the old one. |
+| V4 | 00:03 | The label taken out | Removed; the list was empty after, and the next plan had no changes. |
+
+Moderation of these plain images took seconds. Not tried: an image moderation rejects, a removal Roblox answers `false` or without a flag, a thumbnail the active configuration shows, and an upload whose poll does not finish.
+
+### Homepage-thumbnail uploads after round 30, on 2026-12-04
+
+With a binary built from `212fa23`, against the sandbox, state local in a throwaway project; one plain 1920 by 1080 RGB PNG (7,765 bytes) made for the run.
+
+| Step | When | What was planned and sent | What it showed |
+|---|---|---|---|
+| W1 | 00:46 | `homepageThumbnails.hero` created | Made, recorded from the poll; no changes after; `Approved` at once. |
+| W2 | 00:47 | Local state set aside; `rollout import` | **Roblox serves a re-encoded image**: asset delivery gave a 1024 by 576 palette PNG (bit depth 1, 166 bytes), so its bytes are not the uploaded file's. Import named the thumbnail `homepageThumbnail`, wrote the download to `assets/`, and the next plan was `+ homepageThumbnails.hero (create)`: a second upload. |
+| W3 | 00:47 | State put back; the label taken out | Removed; the list empty after. |
+
+So matching a found thumbnail to a project label by the bytes of its file (round 30) and recording a file already at the import's path whose bytes match (round 29) never succeed for a homepage thumbnail: an import after state is lost binds by place, and a label whose file was uploaded is planned as a create. The plan shows it before anything is sent.
+
+### Adopting a homepage thumbnail after round 31, on 2026-12-04
+
+With a binary built from `1619275`, against the sandbox, state local in a throwaway project; one plain 1920 by 1080 PNG made for the run.
+
+| Step | When | What was planned and sent | What it showed |
+|---|---|---|---|
+| X1 | 01:42 | `homepageThumbnails.hero` created | Made, no changes after. |
+| X2 | 01:43 | State set aside; `rollout import` | Bound the thumbnail as `homepageThumbnail` and **printed the note for `hero.image`**: no item bound, the next plan uploads, Roblox re-encodes, and the commands that adopt. The plan was `+ hero (create)`. |
+| X3 | 01:43 | `state mv` to `hero`, `state bind … --file-is-current`, the imported label taken out | The bind said what it recorded. |
+| X4 | 01:44 | `rollout import` a second time (to restore downloads the director had deleted) | **Import replaced the adopted file record** with one for its own download (`assets/homepageThumbnails/hero/image.png`), though `rollout.yml` still names `art/hero.png`; the next plan was `-/+ hero (replace)`, "the local file changed". Not applied. |
+| X5 | 01:44 | `state bind … --file-is-current` again; plan; apply | Plan: no changes, with the `(file identity)` note. **The apply changed nothing on Roblox and recorded the identity**; no `unread` left; the next plan had no changes and no note. |
+| X6 | 01:45 | The label taken out | Removed (the plan named only it); the list empty after. |
+
+So adoption works and uploads nothing; a second import over an adopted label undoes it (X4). Told to the twenty-eighth reading.
+
+### Import over an uploaded homepage thumbnail after round 32, on 2026-12-04
+
+With a binary built from `e809512`, against the sandbox, state local in a throwaway project; one plain 1920 by 1080 PNG made for the run.
+
+| Step | When | What was planned and sent | What it showed |
+|---|---|---|---|
+| Y1 | 02:27 | `homepageThumbnails.hero` created | Made, no changes after. |
+| Y2 | 02:27 | `rollout import`, state kept | **The file record was left as it was** (the same hash before and after, the project's file's), import said why, nothing was downloaded for the thumbnail, `rollout.yml` kept `image: art/hero.png`; the next plan had no changes (the live run's X4 does not happen). |
+| Y3 | 02:28 | The label taken out | The plan named only it; removed; the list empty after. |
+
+### Homepage-thumbnail uploads after round 33, on 2026-12-04
+
+With a binary built from `caee3d6`, against the sandbox; two plain 1920 by 1080 PNG images made for the run.
+
+| Step | When | What was planned and sent | What it showed |
+|---|---|---|---|
+| Z0 | 03:13 | A plan in the earlier test project, whose state is in a data store at format 1 | Read without a word; no changes (a plan writes nothing, so the store stays at format 1). |
+| Z1 | 03:14 | `homepageThumbnails.hero` created, state local | Made; **the state file written at format 2**; no changes after. |
+| Z2 | 03:14 | `rollout import`, state kept | The file record left as it was, with the new words; no changes after. |
+| Z3 | 03:14 | The file changed: a replacement | The new thumbnail `Reviewing`: the old one kept as `hero~old`; once the new one was `Approved`, the next apply removed it. |
+| Z4 | 03:15 | The label taken out | The plan named only it; removed; the list empty after. |
 
 ## Tests
 
