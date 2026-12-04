@@ -128,9 +128,40 @@ pub(crate) fn leftover_of(address: &str) -> Option<Leftover<'_>> {
     (!base.is_empty() && !base.ends_with('.')).then_some(Leftover { base, new, refused })
 }
 
+/// What follows a label in the address that records the item a replacement made, when the label was bound back
+/// to the old item (`rollout state bind --force`): the record is not a leftover, and the plan removes the item as
+/// it removes any item the project does not have. `State::dropped_address` makes it.
+const DROPPED_SUFFIX: &str = "~dropped";
+
+/// The address of the label a record of the item a label bound back to the old item left is for, when `address`
+/// is one (`s.hero~dropped=<ID>`, `s.hero~dropped2=<ID>`).
+pub(crate) fn dropped_of(address: &str) -> Option<&str> {
+    let (base, rest) = address.split_once(RESERVED)?;
+    let rest = rest.strip_prefix(&DROPPED_SUFFIX[RESERVED.len_utf8()..])?;
+    let rest = rest.trim_start_matches(|c: char| c.is_ascii_digit());
+    let id = rest.strip_prefix(NEW_MARK)?;
+    (!id.is_empty() && !base.is_empty() && !base.ends_with('.')).then_some(base)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_record_of_the_item_a_label_was_bound_back_from_is_no_leftover() {
+        let mut state = State::new();
+        let address = state.dropped_address("s.hero", "t-new");
+        assert_eq!(address, "s.hero~dropped=t-new");
+        assert_eq!(dropped_of(&address), Some("s.hero"));
+        assert_eq!(leftover_of(&address), None);
+        state.bind(&address, "t-new");
+        let second = state.dropped_address("s.hero", "t-new");
+        assert_eq!(second, "s.hero~dropped2=t-new");
+        assert_eq!(dropped_of(&second), Some("s.hero"));
+        assert_eq!(dropped_of("s.hero~old=t-new"), None);
+        assert_eq!(dropped_of("s.hero~dropped"), None);
+        assert_eq!(dropped_of("s.hero"), None);
+    }
 
     #[test]
     fn a_record_says_its_label_and_the_entry_that_replaced_it() {

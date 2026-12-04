@@ -564,6 +564,34 @@ impl State {
         candidate
     }
 
+    /// The addresses that record the old item of a replacement of `address`, each with the ID of the item the
+    /// replacement made: `~old=<new ID>` after the address, or `~old2=<new ID>` and so on
+    /// ([`State::kept_old_address`]).
+    pub fn kept_old_records(&self, address: &str) -> Vec<(String, String)> {
+        self.resources
+            .keys()
+            .filter_map(|key| {
+                let tail = key.strip_prefix(address)?.strip_prefix("~old")?;
+                let (number, new_id) = tail.split_once('=')?;
+                (number.chars().all(|c| c.is_ascii_digit()) && !new_id.is_empty())
+                    .then(|| (key.clone(), new_id.to_owned()))
+            })
+            .collect()
+    }
+
+    /// The address that records the item the label of `address` was bound to when it was bound back to the old item of
+    /// a replacement: `~dropped=<ID>` after the address, or `~dropped2=<ID>` when that one is taken. The next plan
+    /// removes it as it removes any item the project does not have.
+    pub fn dropped_address(&self, address: &str, id: &str) -> String {
+        let mut candidate = format!("{address}~dropped={id}");
+        let mut number = 2;
+        while self.resources.contains_key(&candidate) {
+            candidate = format!("{address}~dropped{number}={id}");
+            number += 1;
+        }
+        candidate
+    }
+
     /// Forget the pending create of `address`. Returns whether there was one.
     pub fn clear_pending(&mut self, address: &str) -> bool {
         self.pending.remove(address).is_some()

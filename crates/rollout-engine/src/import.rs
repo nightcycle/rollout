@@ -881,6 +881,31 @@ async fn import_checked<T: Transport, C: Clock>(
             let value = import_resource(client, input, &resource, &sources, &mut result).await;
             labelled.insert(label, value);
         }
+        // A label of the project that names a file and stays unbound: the next plan uploads the file. Import
+        // does not match an item to it (Roblox re-encodes an image, so the bytes it serves are never the
+        // file's), so it says how to adopt one without a second upload ("Adopting a thumbnail" in `docs/13`).
+        let found_here: Vec<(String, String)> = result
+            .bindings
+            .iter()
+            .filter(|binding| input.state.resource(&binding.address).is_none())
+            .filter_map(|binding| {
+                let label = binding.address.strip_prefix(&prefix)?;
+                Some((label.to_owned(), binding.id.clone()))
+            })
+            .collect();
+        for (label, properties) in unadopted_file_labels(
+            definition,
+            section,
+            project_sections,
+            input.state,
+            &found_here,
+        ) {
+            result.notes.push(ImportNote {
+                address: format!("{prefix}{label}"),
+                property: properties.join(", "),
+                text: unadopted_file_text(section, &label, &found_here),
+            });
+        }
         // Said once for the section, whatever number of items it left out.
         if !left_out.is_empty() {
             result.skipped.push(SkippedImport {
@@ -954,6 +979,75 @@ impl UnboundLabel {
             .as_deref()
             == Some(id)
     }
+}
+
+/// The labels of the project in `section` that state binds to nothing and this import gave no item (`found`
+/// has each item it bound to a label of its own, with its ID), that name a file, for a kind whose identity is a
+/// file: the next plan uploads each of them. Each comes with the names of its file properties. Empty when the
+/// import found no item to adopt for them: there is nothing to say.
+fn unadopted_file_labels(
+    definition: &Definition,
+    section: &str,
+    project: Option<&Map<String, Value>>,
+    state: &State,
+    found: &[(String, String)],
+) -> Vec<(String, Vec<String>)> {
+    if found.is_empty()
+        || definition
+            .create
+            .as_ref()
+            .is_none_or(|create| create.identity.is_none())
+    {
+        return Vec::new();
+    }
+    let names: Vec<&str> = definition
+        .properties
+        .iter()
+        .filter(|(_, property)| matches!(property.kind, PropertyKind::File { .. }))
+        .map(|(name, _)| name.as_str())
+        .collect();
+    let Some(Value::Object(items)) = project.and_then(|sections| sections.get(section)) else {
+        return Vec::new();
+    };
+    items
+        .iter()
+        .filter(|(label, _)| {
+            state.resource(&format!("{section}.{label}")).is_none()
+                && !found.iter().any(|(bound, _)| bound == *label)
+        })
+        .filter_map(|(label, item)| {
+            let properties: Vec<String> = names
+                .iter()
+                .filter(|name| get_path(item, name).is_some_and(Value::is_string))
+                .map(|name| (*name).to_owned())
+                .collect();
+            (!properties.is_empty()).then(|| (label.clone(), properties))
+        })
+        .collect()
+}
+
+/// What import says of a label that names a file and stays unbound: what the next plan does, why import did not
+/// choose an item, and the commands that adopt one without uploading.
+fn unadopted_file_text(section: &str, label: &str, found: &[(String, String)]) -> String {
+    let address = format!("{section}.{label}");
+    let how = match found {
+        [(made, id)] => format!(
+            "If the experience's item {id} is the one this label is for, adopt it: rollout state mv {section}.{made} {address}, then rollout state bind {address} {id} --file-is-current, and take {made} out of rollout.yml. Nothing is uploaded, and the next plan has no change for it"
+        ),
+        several => {
+            let items = several
+                .iter()
+                .map(|(made, id)| format!("{section}.{made} is {id}"))
+                .collect::<Vec<_>>()
+                .join("; ");
+            format!(
+                "If one of the items import found is the one this label is for ({items}), adopt it: rollout state mv {section}.<its label> {address}, then rollout state bind {address} <its ID> --file-is-current, and take its label out of rollout.yml. Nothing is uploaded, and the next plan has no change for it"
+            )
+        }
+    };
+    format!(
+        "no item is bound to this label, so the next plan uploads its file as a new item. Import does not choose an item for it: Roblox re-encodes an image it is given, so the image it serves is never the bytes of the file the project holds, and rollout cannot tell which item holds which file. {how}",
+    )
 }
 
 /// The values of the pieces that say where an item is (`places`, see [`place_pieces`]) that the item found has.

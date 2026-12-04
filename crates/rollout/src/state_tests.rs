@@ -2421,3 +2421,269 @@ fn bind_force_of_a_started_upload_says_what_it_recorded() {
         Some("t-old")
     );
 }
+
+// -------------------------------------------------------------- round 31: adopting with the project's file
+
+const WITH_HERO: &str = "\
+environments:
+  production:
+    universe: 100
+    branches: [no-such-branch-xyz]
+state: local
+homepageThumbnails:
+  hero:
+    image: art/hero.png
+  noImage: {}
+";
+
+fn project_with_a_thumbnail_label() -> Project {
+    let project = Project::with_yml(WITH_HERO);
+    project.write("art/hero.png", "HERO-PNG");
+    project
+}
+
+fn file_hash(project: &Project, name: &str) -> String {
+    rollout_engine::file_sha256(&project.0.join(name)).unwrap()
+}
+
+fn saved(project: &Project) -> State {
+    runtime()
+        .block_on(project.store("production").read())
+        .unwrap()
+        .unwrap()
+        .value
+}
+
+#[test]
+fn bind_with_file_is_current_records_the_projects_file_as_the_items_and_says_so() {
+    let project = project_with_a_thumbnail_label();
+    let result = project.state_at(
+        "bind",
+        &[
+            "homepageThumbnails.hero",
+            "t-1",
+            "--file-is-current",
+            "--env",
+            "production",
+        ],
+        DEC_2026,
+    );
+    assert_eq!(result.code, 0, "{}", result.err);
+    assert!(
+        result
+            .out
+            .contains("Bound homepageThumbnails.hero to t-1 in state for production."),
+        "{}",
+        result.out
+    );
+    assert!(
+        result.out.contains("Recorded the file the project names now (image: art/hero.png) as t-1's own, so the next plan has no change for it and uploads nothing."),
+        "{}",
+        result.out
+    );
+    assert!(result.requests().is_empty());
+    let hero = saved(&project)
+        .resource("homepageThumbnails.hero")
+        .cloned()
+        .unwrap();
+    assert_eq!(hero.id, "t-1");
+    assert_eq!(
+        hero.files["image"].sha256,
+        file_hash(&project, "art/hero.png")
+    );
+    assert_eq!(
+        hero.files["image"].remote_id,
+        rollout_state::UNREAD_FILE_IDENTITY
+    );
+}
+
+#[test]
+fn bind_with_file_is_current_replaces_the_file_record_of_a_label_bound_to_the_same_id() {
+    let project = project_with_a_thumbnail_label();
+    let mut state = State::new();
+    state.bind("homepageThumbnails.hero", "t-1");
+    state.bind_file(
+        "homepageThumbnails.hero",
+        "image",
+        FileBinding::new("sha-of-the-download", "9001", false),
+    );
+    runtime()
+        .block_on(project.store("production").write(&state, None))
+        .unwrap();
+    let result = project.state_at(
+        "bind",
+        &[
+            "homepageThumbnails.hero",
+            "t-1",
+            "--file-is-current",
+            "--env",
+            "production",
+        ],
+        DEC_2026,
+    );
+    assert_eq!(result.code, 0, "{}", result.err);
+    let hero = saved(&project)
+        .resource("homepageThumbnails.hero")
+        .cloned()
+        .unwrap();
+    assert_eq!(
+        hero.files["image"].sha256,
+        file_hash(&project, "art/hero.png")
+    );
+    assert_eq!(
+        hero.files["image"].remote_id,
+        rollout_state::UNREAD_FILE_IDENTITY
+    );
+    // Without the flag the same bind is still refused.
+    let again = project.state_at(
+        "bind",
+        &["homepageThumbnails.hero", "t-1", "--env", "production"],
+        DEC_2026,
+    );
+    assert_eq!(again.code, 1, "{}", again.out);
+}
+
+#[test]
+fn bind_with_file_is_current_is_refused_where_there_is_no_file_to_record_and_saves_nothing() {
+    let project = project_with_a_thumbnail_label();
+    let before = directory_listing(&project.state_dir("production"));
+    // A kind with no file property.
+    let none = project.state_at(
+        "bind",
+        &[
+            "homepagePersonalizations.main",
+            "c-1",
+            "--file-is-current",
+            "--env",
+            "production",
+        ],
+        DEC_2026,
+    );
+    assert_eq!(none.code, 1, "{}", none.out);
+    assert!(
+        none.err.contains("--file-is-current is for a label whose kind has a file property, and the kind of homepagePersonalizations (homepagePersonalization) has none"),
+        "{}",
+        none.err
+    );
+    // A label the project does not have.
+    let absent = project.state_at(
+        "bind",
+        &[
+            "homepageThumbnails.other",
+            "t-2",
+            "--file-is-current",
+            "--env",
+            "production",
+        ],
+        DEC_2026,
+    );
+    assert_eq!(absent.code, 1, "{}", absent.out);
+    assert!(
+        absent
+            .err
+            .contains("homepageThumbnails.other is not in rollout.yml for production"),
+        "{}",
+        absent.err
+    );
+    // A label with no file set.
+    let bare = project.state_at(
+        "bind",
+        &[
+            "homepageThumbnails.noImage",
+            "t-3",
+            "--file-is-current",
+            "--env",
+            "production",
+        ],
+        DEC_2026,
+    );
+    assert_eq!(bare.code, 1, "{}", bare.out);
+    assert!(bare.err.contains("names no file (image)"), "{}", bare.err);
+    // A file that is not there.
+    std::fs::remove_file(project.0.join("art/hero.png")).unwrap();
+    let missing = project.state_at(
+        "bind",
+        &[
+            "homepageThumbnails.hero",
+            "t-1",
+            "--file-is-current",
+            "--env",
+            "production",
+        ],
+        DEC_2026,
+    );
+    assert_eq!(missing.code, 1, "{}", missing.out);
+    assert!(
+        missing.err.contains("cannot read art/hero.png"),
+        "{}",
+        missing.err
+    );
+    assert_eq!(directory_listing(&project.state_dir("production")), before);
+    assert!(none.requests().is_empty() && absent.requests().is_empty());
+}
+
+#[test]
+fn binding_a_label_back_to_the_old_thumbnail_says_what_was_put_back_and_what_became_of_the_new_one()
+{
+    let project = project_with_a_thumbnail_label();
+    let mut state = State::new();
+    state.bind("homepageThumbnails.hero", "t-new");
+    state.bind_file(
+        "homepageThumbnails.hero",
+        "image",
+        FileBinding::new("sha-new", "9002", false),
+    );
+    state.bind("homepageThumbnails.hero~old=t-new", "t-old");
+    state.bind_file(
+        "homepageThumbnails.hero~old=t-new",
+        "image",
+        FileBinding::new("sha-old", "9000", false),
+    );
+    runtime()
+        .block_on(project.store("production").write(&state, None))
+        .unwrap();
+    let result = project.state_at(
+        "bind",
+        &[
+            "homepageThumbnails.hero",
+            "t-old",
+            "--force",
+            "--env",
+            "production",
+        ],
+        DEC_2026,
+    );
+    assert_eq!(result.code, 0, "{}", result.err);
+    assert!(
+        result.out.contains("The file record t-old had for it (image) is put back on homepageThumbnails.hero, and the record of the replacement is settled.\n"),
+        "{}",
+        result.out
+    );
+    assert!(
+        result.out.contains("t-new, the item that replaced it, is recorded as homepageThumbnails.hero~dropped=t-new: the next plan removes it, as it removes any item the project does not have. To keep it on Roblox instead, run rollout state unbind homepageThumbnails.hero~dropped=t-new.\n"),
+        "{}",
+        result.out
+    );
+    assert!(
+        !result.out.contains("rollout no longer manages it"),
+        "{}",
+        result.out
+    );
+    assert!(!result.out.contains("stand for one item"), "{}", result.out);
+    let current = saved(&project);
+    assert_eq!(
+        current.resource("homepageThumbnails.hero").unwrap().files["image"].sha256,
+        "sha-old"
+    );
+    assert!(
+        current
+            .resource("homepageThumbnails.hero~old=t-new")
+            .is_none()
+    );
+    assert_eq!(
+        current
+            .resource("homepageThumbnails.hero~dropped=t-new")
+            .map(|b| b.id.as_str()),
+        Some("t-new")
+    );
+}

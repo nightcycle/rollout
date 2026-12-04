@@ -17,7 +17,7 @@ use crate::context::{Loaded, load_context, no_environment_message};
 use crate::import::rfc3339_utc;
 use crate::plan::{
     add_cautions, add_doubts, add_project_notes, add_sent_with_doubts, add_spending,
-    engine_message, error_code, plan_json, print_text_noting, undocumented_properties,
+    engine_message, error_code, notes_of, plan_json, print_text_noting, undocumented_properties,
 };
 
 #[derive(Debug, Args)]
@@ -192,13 +192,14 @@ pub(crate) async fn run<T: Transport, C: Clock>(
     add_cautions(&mut plan_value, &planned, &context.definitions);
     add_sent_with_doubts(&mut plan_value, &planned, &context.definitions);
     add_spending(&mut plan_value, &planned, &context.definitions);
-    add_project_notes(&mut plan_value, &context.notes);
+    let notes = notes_of(&context.notes, &planned);
+    add_project_notes(&mut plan_value, &notes);
     print_text_noting(
         &planned,
         environment,
         &context.definitions,
         &undocumented,
-        &context.notes,
+        &notes,
         if args.json { err } else { out },
     );
     print_warnings(&planned.warnings, err);
@@ -209,7 +210,10 @@ pub(crate) async fn run<T: Transport, C: Clock>(
     // A change that commits money and could not be judged was not sent, and is not passed over
     // either: a plan with nothing to apply still ends in failure for it.
     let unjudged = planned.unjudged_resources();
-    if !planned.has_changes() {
+    // A plan with no change can still have state to write: a file record that `rollout state bind` made has no identity,
+    // and the first run that reads the item records it. Nothing on Roblox is changed, so nothing is asked.
+    let only_identities = !planned.has_changes() && planned.records_identities();
+    if !planned.has_changes() && !only_identities {
         // With nothing to apply the run exits 1 for a create that waits and for a change that
         // commits money that could not be judged, and for nothing else.
         let fails = waiting > 0 || unjudged > 0;
@@ -231,14 +235,20 @@ pub(crate) async fn run<T: Transport, C: Clock>(
         return i32::from(fails);
     }
 
-    if !args.yes && !input_is_terminal {
+    if only_identities {
+        let _ = writeln!(
+            out,
+            "Nothing on Roblox changes. Recording in state the identity Roblox shows for each file that was recorded without one."
+        );
+    }
+    if !args.yes && !input_is_terminal && !only_identities {
         let _ = writeln!(
             out,
             "Not applying: there is no terminal to ask. Run again with --yes to apply this plan without asking."
         );
         return 1;
     }
-    if !args.yes {
+    if !args.yes && !only_identities {
         if write!(
             out,
             "Apply these changes to {environment} (universe {})? Type \"yes\" to continue: ",

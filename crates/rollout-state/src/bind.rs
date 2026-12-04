@@ -1,4 +1,4 @@
-use crate::format::{FileBinding, State, UNREAD_FILE_IDENTITY};
+use crate::format::{FileBinding, ResourceState, State, UNREAD_FILE_IDENTITY};
 use crate::lock::{acquire_lock, release_lock};
 use crate::rollback::RollbackOptions;
 use crate::store::{StateStore, StoreError};
@@ -70,6 +70,17 @@ pub struct Rebound {
     pub kept_old: Option<String>,
     /// The file properties whose record the bind carried over from the create that was started.
     pub carried_files: Vec<String>,
+    /// The file properties the bind recorded as the item's own because it was asked to (`rollout state
+    /// bind --file-is-current`): each has the hash of the file the project names now, and the identity
+    /// [`UNREAD_FILE_IDENTITY`], which the first apply that reads the item replaces with the live one.
+    pub adopted_files: Vec<String>,
+    /// The file properties whose record the bind put back on the label: the label was bound back to the
+    /// old item of a replacement that a record keeps, and the record has the file record the old item had.
+    pub restored_files: Vec<String>,
+    /// The address that now records the item the label was bound to before, when the bind put the old item
+    /// of a replacement back on the label: the item the replacement made is recorded there, and the next
+    /// plan removes it, as it removes any item the project does not have.
+    pub kept_new: Option<String>,
 }
 
 impl BindError {
@@ -186,7 +197,21 @@ pub async fn bind_binding<S: StateStore>(
     id: &str,
     options: &RollbackOptions<'_>,
 ) -> Result<Rebound, BindError> {
-    bind_with(store, address, id, options, false).await
+    bind_with(store, address, id, options, false, &[]).await
+}
+
+/// As [`bind_binding`], and each of `files` (a file property and the SHA-256 of the file the project names
+/// for it now) is recorded as the item's own, with the identity [`UNREAD_FILE_IDENTITY`]. This is what
+/// `rollout state bind --file-is-current` does ("Adopting a thumbnail" in `docs/13`). An address that is
+/// bound to this very ID already is not refused for it: it only has the files recorded.
+pub async fn bind_binding_with_files<S: StateStore>(
+    store: &S,
+    address: &str,
+    id: &str,
+    files: &[(String, String)],
+    options: &RollbackOptions<'_>,
+) -> Result<Rebound, BindError> {
+    bind_with(store, address, id, options, false, files).await
 }
 
 /// As [`bind_binding`], and an address that is bound to another ID is bound to this one instead:
@@ -200,7 +225,18 @@ pub async fn rebind_binding<S: StateStore>(
     id: &str,
     options: &RollbackOptions<'_>,
 ) -> Result<Rebound, BindError> {
-    bind_with(store, address, id, options, true).await
+    bind_with(store, address, id, options, true, &[]).await
+}
+
+/// As [`rebind_binding`] and [`bind_binding_with_files`] together.
+pub async fn rebind_binding_with_files<S: StateStore>(
+    store: &S,
+    address: &str,
+    id: &str,
+    files: &[(String, String)],
+    options: &RollbackOptions<'_>,
+) -> Result<Rebound, BindError> {
+    bind_with(store, address, id, options, true, files).await
 }
 
 async fn bind_with<S: StateStore>(
@@ -209,6 +245,7 @@ async fn bind_with<S: StateStore>(
     id: &str,
     options: &RollbackOptions<'_>,
     replace: bool,
+    files: &[(String, String)],
 ) -> Result<Rebound, BindError> {
     // Whether the label may be blank depends on state, which is read under the lock.
     if !has_section(address) {
@@ -226,7 +263,7 @@ async fn bind_with<S: StateStore>(
         Some("state bind"),
     )
     .await?;
-    let result = bind_locked(store, address, id, options, replace).await;
+    let result = bind_locked(store, address, id, options, replace, files).await;
     let _ = release_lock(store, options.lock_owner).await;
     result
 }
@@ -237,6 +274,7 @@ async fn bind_locked<S: StateStore>(
     id: &str,
     options: &RollbackOptions<'_>,
     replace: bool,
+    files: &[(String, String)],
 ) -> Result<Rebound, BindError> {
     let current = store.read().await?;
     let (mut state, replaced) = match current {
@@ -252,6 +290,8 @@ async fn bind_locked<S: StateStore>(
     let previous_id = match state.resource(address) {
         None => None,
         Some(bound) if bound.id == id && cleared_pending => None,
+        // Recording the files the project names for an item the label stands for already replaces nothing.
+        Some(bound) if bound.id == id && !files.is_empty() => None,
         Some(bound) if bound.id != id && replace => Some(bound.id.clone()),
         Some(bound) => {
             return Err(BindError::AlreadyBound {
@@ -260,6 +300,18 @@ async fn bind_locked<S: StateStore>(
             });
         }
     };
+    // The label is bound back to the old item of a replacement that a record keeps (the record is bound to
+    // that item, and says the item the label is bound to now made the replacement): the record is settled
+    // by it, and what it holds is the label's again.
+    let settled: Option<(String, String, ResourceState)> = state
+        .kept_old_records(address)
+        .into_iter()
+        .find_map(|(record, new)| {
+            state
+                .resource(&record)
+                .filter(|bound| bound.id == id)
+                .map(|bound| (record.clone(), new, bound.clone()))
+        });
     // Another address of the section that stands for this item already: binding this one too makes
     // two labels for one item, and taking one out of the project removes the item the other still
     // wants. Only `--force` does it.
@@ -267,7 +319,12 @@ async fn bind_locked<S: StateStore>(
         .resources
         .iter()
         .find(|(other, bound)| {
-            other.as_str() != address && section_of(other) == section_of(address) && bound.id == id
+            other.as_str() != address
+                && settled
+                    .as_ref()
+                    .is_none_or(|(record, _, _)| record.as_str() != other.as_str())
+                && section_of(other) == section_of(address)
+                && bound.id == id
         })
         .map(|(other, _)| other.clone());
     if let Some(other) = &shared_with
@@ -316,6 +373,36 @@ async fn bind_locked<S: StateStore>(
             kept_old = Some(record);
         }
     }
+    // The old item the label is bound back to has the file record it had when the replacement kept it, so the
+    // label is not planned a replacement of its own image; the item the replacement made is not left without a
+    // record: it is recorded under an address of its own, and the next plan removes it, saying so.
+    let mut restored_files = Vec::new();
+    let mut kept_new = None;
+    if let Some((record, new, kept)) = settled {
+        for (property, binding) in &kept.files {
+            if state.bind_file(address, property, binding.clone()) {
+                restored_files.push(property.clone());
+            }
+        }
+        state.unbind(&record);
+        // The item the label was bound to is the one the replacement made: it is not left unrecorded.
+        if previous_id.as_deref() == Some(new.as_str()) {
+            let dropped = state.dropped_address(address, &new);
+            state.bind(&dropped, &new);
+            kept_new = Some(dropped);
+        }
+    }
+    // What the person asked to be recorded as the item's files: the files the project names now.
+    let mut adopted_files = Vec::new();
+    for (property, sha256) in files {
+        if state.bind_file(
+            address,
+            property,
+            FileBinding::new(sha256, UNREAD_FILE_IDENTITY, false),
+        ) {
+            adopted_files.push(property.clone());
+        }
+    }
     state.stamp(options.written_by, options.written_at);
     let version = store.write(&state, replaced.as_deref()).await?;
     Ok(Rebound {
@@ -328,6 +415,9 @@ async fn bind_locked<S: StateStore>(
         shared_with,
         kept_old,
         carried_files,
+        adopted_files,
+        restored_files,
+        kept_new,
     })
 }
 
@@ -391,5 +481,8 @@ async fn unbind_locked<S: StateStore>(
         shared_with: None,
         kept_old: None,
         carried_files: Vec::new(),
+        adopted_files: Vec::new(),
+        restored_files: Vec::new(),
+        kept_new: None,
     })
 }

@@ -156,6 +156,13 @@ struct BindArgs {
     /// section is bound to (both labels then stand for one item).
     #[arg(long)]
     force: bool,
+    /// Record the file the project names for the label now (its `image`, `icon` and so on) as the
+    /// item's own, so the next plan has no change for it and uploads nothing. Roblox may serve an
+    /// item's image re-encoded, so rollout cannot tell by the bytes which item holds which file:
+    /// this says it. The label must be in rollout.yml, and its kind must have a file property. Also
+    /// works for a label that is bound to this ID already.
+    #[arg(long)]
+    file_is_current: bool,
     #[command(flatten)]
     target: TargetArgs,
 }
@@ -295,6 +302,15 @@ async fn run_command<T: Transport, C: Clock>(
         }
         _ => false,
     };
+    // The files `--file-is-current` records: read before anything is saved, so that a label that has none is
+    // refused with state as it was.
+    let adopted =
+        match (&args.command, &resolved) {
+            (StateCommand::Bind(bind), Some(resolved)) if bind.file_is_current => Some(
+                current_files(&target.project, resolved, environment, &bind.address)?,
+            ),
+            _ => None,
+        };
     let result = match args.command {
         StateCommand::Show(args) => run_show(args, env, &store, out).await.map(|()| 0),
         StateCommand::History(args) => run_history(args, env, &store, out).await.map(|()| 0),
@@ -312,7 +328,7 @@ async fn run_command<T: Transport, C: Clock>(
             &store,
             now,
             (&named, &pieced),
-            in_project,
+            (in_project, adopted.as_deref()),
             out,
             err,
         )
@@ -1061,21 +1077,107 @@ fn named_sections(dir: &Path) -> Vec<String> {
         .collect()
 }
 
+/// The definitions, with the project's patches. `None` when they cannot be loaded.
+fn project_definitions(dir: &Path) -> Option<Vec<Definition>> {
+    let patches = dir.join("patches");
+    let loaded = rollout_overlay::load_spec(patches.is_dir().then_some(patches.as_path())).ok()?;
+    crate::context::definitions(&loaded.overlays).ok()
+}
+
 /// The definitions whose item's ID is made of pieces (`id: pieces`), from the definitions with the project's
 /// patches. Empty when the definitions cannot be loaded: the check is then skipped.
 fn piece_definitions(dir: &Path) -> Vec<Definition> {
-    let patches = dir.join("patches");
-    let Ok(loaded) = rollout_overlay::load_spec(patches.is_dir().then_some(patches.as_path()))
-    else {
-        return Vec::new();
-    };
-    let Ok(definitions) = crate::context::definitions(&loaded.overlays) else {
-        return Vec::new();
-    };
-    definitions
+    project_definitions(dir)
+        .unwrap_or_default()
         .into_iter()
         .filter(|definition| definition.id_is_pieces() && !definition.singleton)
         .collect()
+}
+
+/// A file the project names for a label, with the hash of its bytes now (`--file-is-current`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct CurrentFile {
+    /// The file property, such as `image`.
+    property: String,
+    /// The path the project gives for it.
+    path: String,
+    sha256: String,
+}
+
+/// The files the project names for the label `address` now, for `rollout state bind --file-is-current`: one for
+/// each file property of the label's kind that the project sets. A refusal says why, and nothing is saved: the
+/// label's kind has no file property, the label is not in the project, or it names no file the bind can read.
+fn current_files(
+    dir: &Path,
+    project: &Project,
+    environment: &Environment,
+    address: &str,
+) -> Result<Vec<CurrentFile>, String> {
+    let (section, label) = address
+        .split_once('.')
+        .ok_or_else(|| format!("--file-is-current needs a label such as {address}.<label>"))?;
+    let definitions = project_definitions(dir)
+        .ok_or_else(|| "--file-is-current could not load the resource definitions".to_owned())?;
+    let definition = definitions
+        .iter()
+        .find(|definition| {
+            !definition.singleton
+                && definition.section.as_deref().unwrap_or(&definition.kind) == section
+        })
+        .ok_or_else(|| {
+            format!("--file-is-current: `{section}` is not a section rollout manages, so there is no file to record")
+        })?;
+    let properties: Vec<&str> = definition
+        .properties
+        .iter()
+        .filter(|(_, property)| {
+            matches!(property.kind, rollout_resources::PropertyKind::File { .. })
+        })
+        .map(|(name, _)| name.as_str())
+        .collect();
+    if properties.is_empty() {
+        return Err(format!(
+            "--file-is-current is for a label whose kind has a file property, and the kind of {section} ({}) has none: there is no file to record",
+            definition.kind
+        ));
+    }
+    let sections = project.resolved_sections(environment);
+    let value = sections
+        .get(section)
+        .and_then(Value::as_object)
+        .and_then(|labels| labels.get(label))
+        .ok_or_else(|| {
+            format!("{address} is not in rollout.yml for {}, so there is no file to record: add the label with its file first", environment.name)
+        })?;
+    let mut files = Vec::new();
+    for property in properties {
+        let Some(path) = rollout_engine::get_path(value, property).and_then(Value::as_str) else {
+            continue;
+        };
+        let sha256 = rollout_engine::file_sha256(&dir.join(path))
+            .map_err(|error| format!("--file-is-current cannot read {path}: {error}"))?;
+        files.push(CurrentFile {
+            property: property.to_owned(),
+            path: path.to_owned(),
+            sha256,
+        });
+    }
+    if files.is_empty() {
+        return Err(format!(
+            "--file-is-current: {address} names no file ({}), so there is nothing to record",
+            definition
+                .properties
+                .iter()
+                .filter(|(_, property)| matches!(
+                    property.kind,
+                    rollout_resources::PropertyKind::File { .. }
+                ))
+                .map(|(name, _)| name.as_str())
+                .collect::<Vec<_>>()
+                .join(", ")
+        ));
+    }
+    Ok(files)
 }
 
 /// The definition whose section an address is in, among those with an ID made of pieces.
@@ -1222,7 +1324,7 @@ async fn run_bind(
     store: &impl StateStore,
     now: u64,
     (named, pieced): (&[String], &[Definition]),
-    in_project: bool,
+    (in_project, adopted): (bool, Option<&[CurrentFile]>),
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> i32 {
@@ -1253,10 +1355,15 @@ async fn run_bind(
     let options = write_options(now, &written_by, &written_at, &lock_owner);
     // Binding over a binding is replacing it, and the old item stays on Roblox with nothing to
     // remember it by: only `--force` does it.
+    let files: Vec<(String, String)> = adopted
+        .unwrap_or_default()
+        .iter()
+        .map(|file| (file.property.clone(), file.sha256.clone()))
+        .collect();
     let result = if args.force {
-        rollout_state::rebind_binding(store, &args.address, &id, &options).await
+        rollout_state::rebind_binding_with_files(store, &args.address, &id, &files, &options).await
     } else {
-        rollout_state::bind_binding(store, &args.address, &id, &options).await
+        rollout_state::bind_binding_with_files(store, &args.address, &id, &files, &options).await
     };
     match result {
         Ok(bound) => {
@@ -1267,6 +1374,7 @@ async fn run_bind(
             );
             if let Some(old) = &bound.previous_id
                 && bound.kept_old.is_none()
+                && bound.kept_new.is_none()
             {
                 let _ = writeln!(
                     out,
@@ -1294,6 +1402,38 @@ async fn run_bind(
                     out,
                     "The file the create sent ({}) is recorded as {}'s, so the next plan does not upload it again.",
                     bound.carried_files.join(", "),
+                    bound.id
+                );
+            }
+            // The label was bound back to the old item of a replacement a record kept.
+            if !bound.restored_files.is_empty() {
+                let _ = writeln!(
+                    out,
+                    "The file record {} had for it ({}) is put back on {}, and the record of the replacement is settled.",
+                    bound.id,
+                    bound.restored_files.join(", "),
+                    args.address
+                );
+            }
+            if let (Some(record), Some(new)) = (&bound.kept_new, &bound.previous_id) {
+                let _ = writeln!(
+                    out,
+                    "{new}, the item that replaced it, is recorded as {record}: the next plan removes it, as it removes any item the project does not have. To keep it on Roblox instead, run rollout state unbind {record}."
+                );
+            }
+            // What `--file-is-current` recorded.
+            if let Some(adopted) = adopted
+                && !bound.adopted_files.is_empty()
+            {
+                let named: Vec<String> = adopted
+                    .iter()
+                    .filter(|file| bound.adopted_files.contains(&file.property))
+                    .map(|file| format!("{}: {}", file.property, file.path))
+                    .collect();
+                let _ = writeln!(
+                    out,
+                    "Recorded the file the project names now ({}) as {}'s own, so the next plan has no change for it and uploads nothing. Roblox's identity for it was not read: the next apply reads it from Roblox and records it, and the plan compares it as usual after that.",
+                    named.join(", "),
                     bound.id
                 );
             }

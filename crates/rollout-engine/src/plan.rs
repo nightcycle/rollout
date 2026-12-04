@@ -323,6 +323,36 @@ impl ResourcePlan {
 }
 
 impl Plan {
+    /// Whether an apply of this plan records something even with no change to make: a file record whose identity
+    /// was not read (`rollout state bind` made it) gets the identity Roblox shows, the first time a run reads the
+    /// item ("A file record whose identity was not read" in `docs/13`). It writes state and nothing on Roblox.
+    pub fn records_identities(&self) -> bool {
+        self.resources.iter().any(|resource| {
+            matches!(resource.action, Action::None | Action::Update)
+                && resource
+                    .notes
+                    .iter()
+                    .any(|note| note.name == UNREAD_FILE_NOTE)
+        })
+    }
+
+    /// What a person has to look at before the plan can go on without them: each record of a replacement that is
+    /// held for a reason that does not pass by itself (a label bound back to the old item, a label bound to
+    /// nothing). A job that applies unattended stops when the plan has any (`notes` of `rollout plan --json`). A
+    /// record that only waits for Roblox's review is not one: it is removed by a later plan.
+    pub fn held_record_notes(&self) -> Vec<String> {
+        self.resources
+            .iter()
+            .flat_map(|resource| {
+                resource
+                    .notes
+                    .iter()
+                    .filter(|note| note.name == HELD_RECORD_NOTE)
+                    .map(|note| format!("{}: {}", resource.address, note.text))
+            })
+            .collect()
+    }
+
     /// Whether any resource would be created, replaced, updated or removed, or any section's
     /// order written.
     pub fn has_changes(&self) -> bool {
@@ -959,6 +989,12 @@ async fn plan_existing<T: Transport, C: Clock>(
             // A record `rollout state bind` made from a started create has the hash of the file that
             // was sent and no identity: the item is the one the file made, whatever Roblox reads.
             if remote_id == rollout_state::UNREAD_FILE_IDENTITY {
+                notes.push(Note {
+                    name: UNREAD_FILE_NOTE.to_owned(),
+                    text: format!(
+                        "{name}: the file is recorded as the item's own, but its identity was never read from Roblox (rollout state bind made the record), so it is not compared with what Roblox shows until an apply reads the item, and the plan takes it as the item's own. rollout apply records the identity, and the plan compares it as usual after that"
+                    ),
+                });
                 continue;
             }
             match observed {
@@ -2075,6 +2111,12 @@ fn held_by_another_label(
 /// ([`removal_warning`]); an apply says it again.
 pub(crate) const REPLACE_NOTE: &str = "(replace)";
 
+/// The name of the note a plan has under a resource with a file record whose identity was not read.
+pub const UNREAD_FILE_NOTE: &str = "(file identity)";
+
+/// The name of the note a plan has under a record that is held and needs a person to settle it.
+pub const HELD_RECORD_NOTE: &str = "(held record)";
+
 /// What the kind's `warn-when` says of the item `id`, when the list shows it as the rule names: a
 /// thumbnail the active configuration shows is said so wherever it is removed, under a removal and
 /// under the replacement that removes it.
@@ -2121,7 +2163,7 @@ fn hold_for_pending(state: &State, mut plan: ResourcePlan) -> ResourcePlan {
     // until the new one is approved, the old item as a record that the next plan removes.
     let entry = state.pending.get(address);
     let carried = if entry.is_some_and(|entry| !entry.files.is_empty()) {
-        " The file the create sent is recorded as the new item's, so the next plan does not upload it again."
+        " The file the create sent is recorded as the new item's, so the next plan does not upload it again (--file-is-current records the file the project names now instead)."
     } else {
         ""
     };
@@ -3090,9 +3132,14 @@ async fn plan_checked<T: Transport, C: Clock>(
                             .is_some_and(|bound_to| bound_to.id == *old)
                     })
                     .map(|(_, held, _)| held.clone());
-                let hold = if let Some(holder) = holder {
-                    Some(format!(
-                        "{address} records the item {old}, which is left from replacing {base}, and it is not removed: {holder} is bound to {old}, so removing the record would remove the item the project names. If {holder} is to keep {old}, forget the record with rollout state unbind {address}; if the replacement is to go on, bind {holder} to the item that replaced {old} with rollout state bind {holder} <id> --force, which leaves {old} unmanaged, and bind {old} to a label the project does not have (rollout state bind {section_key}.<a label the project does not have> {old}), which the next plan removes."
+                // The reason a record is held, and whether it stays held until a person settles it: a record that only waits for
+                // Roblox's review is removed by a later plan, and one held for any other reason is not.
+                let hold: Option<(String, bool)> = if let Some(holder) = holder {
+                    Some((
+                        format!(
+                            "{address} records the item {old}, which is left from replacing {base}, and it is not removed: {holder} is bound to {old}, so removing the record would remove the item the project names. If {holder} is to keep {old}, forget the record with rollout state unbind {address} (the label keeps the file record it has; if the plan then wants to upload the project's image for {holder}, run rollout state bind {holder} {old} --file-is-current after that, which records the file the project names as {old}'s own and uploads nothing); if the replacement is to go on, bind {holder} to the item that replaced {old} with rollout state bind {holder} <id> --force --file-is-current, which records the file the project names as that item's own and uploads nothing: this record then waits for the item to be approved and removes {old}."
+                        ),
+                        true,
                     ))
                 } else if let Some((_, entry)) = &judged {
                     let why = match list_once(
@@ -3121,24 +3168,33 @@ async fn plan_checked<T: Transport, C: Clock>(
                             }
                         },
                     };
-                    why.map(|why| format!(
+                    why.map(|why| (format!(
                         "{address} records the item {old}, which is left from replacing {base}, and it is not removed yet: {why}. The next plan removes it once the list shows the item {base} is bound to approved. To keep {old} on Roblox, unmanaged, forget the record with rollout state unbind {address}; to have it removed now, forget the record and bind {old} to a label the project does not have (rollout state bind {section_key}.<a label the project does not have> {old}): the next plan removes it."
-                    ))
+                    ), false))
                 } else if base_in_project && input.state.is_pending(base) {
-                    Some(format!(
-                        "{address} records the item {old}, which is left from replacing {base}, and it is not removed yet: a create for {base} that a run started is not settled, and the item it made may be the one that replaces {old}. Settle {base} first (rollout state bind {base} <id> --force, or rollout state unbind {base}), and the next plan judges this record."
+                    Some((
+                        format!(
+                            "{address} records the item {old}, which is left from replacing {base}, and it is not removed yet: a create for {base} that a run started is not settled, and the item it made may be the one that replaces {old}. Settle {base} first (rollout state bind {base} <id> --force, or rollout state unbind {base}), and the next plan judges this record."
+                        ),
+                        false,
+                    ))
+                } else if base_in_project {
+                    // The label is the project's, and state binds it to nothing: nothing says which item
+                    // replaced the old one, and the apply that follows uploads the label's image, which Roblox
+                    // reviews. The old item is the only one the experience has for the label until that one is
+                    // bound and approved, so it is kept: the record is judged through the label once it is bound.
+                    Some((
+                        format!(
+                            "{address} records the item {old}, which is left from replacing {base}, and it is not removed: {base} is a label of the project but state binds it to nothing (and no label of the project is bound to the item that replaced {old}), so nothing says which item the experience shows for it, and removing {old} could leave it with only an image Roblox has not reviewed or has refused. The next plan judges this record once {base} is bound to an item (an apply that uploads the project's image for it binds it), and removes {old} once that item is approved. To keep {old} on Roblox, unmanaged, forget the record with rollout state unbind {address}; to give {base} the old thumbnail back, bind it with rollout state bind {base} {old}, which settles this record and puts back the file record {old} had; if the project names a different image, the plan then replaces it."
+                        ),
+                        true,
                     ))
                 } else {
-                    // Nothing in the project stands for the item the replacement made.
-                    let said = if base_in_project {
-                        format!(
-                            "{base} is a label of the project but state binds it to nothing (and no label of the project is bound to the item that replaced {old}), so nothing waits for that item to be approved"
-                        )
-                    } else {
-                        format!(
-                            "{base}, the label it was left from, is not in the project (and no label of the project is bound to the item that replaced {old}), so nothing waits for that item to be approved"
-                        )
-                    };
+                    // The label it was left from is not in the project, and nothing else stands for the item the
+                    // replacement made.
+                    let said = format!(
+                        "{base}, the label it was left from, is not in the project (and no label of the project is bound to the item that replaced {old}), so nothing waits for that item to be approved"
+                    );
                     notes.push(Note {
                         name: "(remove)".to_owned(),
                         text: format!(
@@ -3147,8 +3203,8 @@ async fn plan_checked<T: Transport, C: Clock>(
                     });
                     None
                 };
-                if let Some(reason) = hold {
-                    resources.push(skipped_resource(
+                if let Some((reason, needs_a_person)) = hold {
+                    let mut held = skipped_resource(
                         definition,
                         address,
                         Some(&bound.id),
@@ -3157,9 +3213,29 @@ async fn plan_checked<T: Transport, C: Clock>(
                             name: "(remove)".to_owned(),
                             reason,
                         }],
-                    ));
+                    );
+                    if needs_a_person {
+                        held.notes.push(Note {
+                            name: HELD_RECORD_NOTE.to_owned(),
+                            text: format!(
+                                "{address} is held, and nothing removes {old} until a person settles it (see what the plan says under it)"
+                            ),
+                        });
+                    }
+                    resources.push(held);
                     continue;
                 }
+            }
+            // The item the replacement made, which a label bound back to the old item left recorded: it is
+            // removed like any item the project does not have, and the plan says why.
+            if let Some(base) = crate::leftover::dropped_of(address) {
+                notes.push(Note {
+                    name: "(remove)".to_owned(),
+                    text: format!(
+                        "{address} records {id}, the item that replaced the thumbnail of {base} until {base} was bound back to the old item: it is removed like any item the project does not have. To keep it on Roblox, unmanaged, forget the record first with rollout state unbind {address}",
+                        id = bound.id
+                    ),
+                });
             }
             // A thumbnail the active personalization configuration shows is said so under its removal.
             if let Some(text) = removal_warning(

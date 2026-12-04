@@ -155,7 +155,8 @@ pub(crate) async fn run<T: Transport, C: Clock>(
         add_cautions(&mut value, &plan, &context.definitions);
         add_sent_with_doubts(&mut value, &plan, &context.definitions);
         add_spending(&mut value, &plan, &context.definitions);
-        add_project_notes(&mut value, &context.notes);
+        let notes = notes_of(&context.notes, &plan);
+        add_project_notes(&mut value, &notes);
         let text = serde_json::to_string_pretty(&value).unwrap_or_default();
         let _ = writeln!(out, "{text}");
     } else {
@@ -164,7 +165,7 @@ pub(crate) async fn run<T: Transport, C: Clock>(
             &context.environment.name,
             &context.definitions,
             &undocumented,
-            &context.notes,
+            &notes_of(&context.notes, &plan),
             out,
         );
     }
@@ -213,6 +214,14 @@ pub(crate) fn engine_message(
         return named;
     }
     error.to_string()
+}
+
+/// What the plan says to a job that applies unattended: what reading the project had to say, and each record of a
+/// replacement that is held until a person settles it (`Plan::held_record_notes`).
+pub(crate) fn notes_of(project: &[String], plan: &Plan) -> Vec<String> {
+    let mut notes = project.to_vec();
+    notes.extend(plan.held_record_notes());
+    notes
 }
 
 /// Adds `"notes": [...]` to the `--json` form of a plan when reading the project had something to

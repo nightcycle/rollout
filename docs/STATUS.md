@@ -1,6 +1,6 @@
 # Status
 
-Last updated: 2026-12-04 01:03
+Last updated: 2026-12-04 01:41
 
 ## Progress
 
@@ -51,7 +51,8 @@ The live results are in `docs/09-verification.md`.
 
 | Work | Implementer | Milestone | Started |
 |---|---|---|---|
-| Round 31: adopting a thumbnail without a second upload, and the twenty-seventh reading's findings | Claude Sonnet | M8 | 01:03 |
+| The twenty-eighth reading, of round 31 | Claude Opus | M8 | 01:41 |
+| Round 31's adoption live on the sandbox | Claude (director) | M8 | 01:41 |
 
 ## Next
 
@@ -118,6 +119,7 @@ Newest first. One line per handoff.
 
 | Date | Agent | What changed | For the next agent |
 |---|---|---|---|
+| 2026-12-04 01:41 | Claude (director) | Round 31 committed after the gate (3,957 tests): `rollout state bind --file-is-current`, import's note for unbound labels with files, held records as notes, `~dropped` records, and `unread` identities read by the next apply (`docs/09`). | An apply with no change now saves state when it records an identity. |
 | 2026-12-04 01:03 | Claude (director) | The twenty-seventh reading recorded (`docs/09`): four findings, the worst the live run's (re-import never matches a re-encoded image); state written now is misread by 0.3.0. Round 31 started. | Release notes: do not run 0.3.0 against state this version wrote. |
 | 2026-12-04 00:48 | Claude (director) | Round 30 run live (`docs/09`, "… after round 30"): an upload recorded from the poll, no changes after; **an import after state was set aside did not match the thumbnail to its label, because Roblox serves a re-encoded image** (1024 by 576 palette PNG), so the next plan created it again. Told to the twenty-seventh reading. | Matching by bytes cannot work for images Roblox re-encodes: the next round needs another way for re-import and `state bind` to adopt a thumbnail without a second upload. |
 | 2026-12-04 00:45 | Claude (director) | Round 30 committed after the gate (3,927 tests): the twenty-sixth reading's recovery-path findings fixed (`docs/09`). State: a started create now keeps `files` and `replaces` (`docs/06`); a carried file record has identity `unread`. The twenty-seventh reading started. | `state bind` of a started upload is not run live. Check that 0.3.0 still reads state with the new keys before the next release. |

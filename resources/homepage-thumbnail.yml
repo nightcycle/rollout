@@ -3,7 +3,9 @@
 #
 # Roblox gives a thumbnail its ID when the upload finishes, so a label is the project's own and state
 # records the ID. The thumbnails the experience already has, made in Creator Hub or by hand, are
-# adopted by `rollout import` or `rollout state bind`; nothing in Roblox's list says who made one.
+# found by `rollout import` and adopted for a label with `rollout state bind <label> <ID> --file-is-current`:
+# nothing in Roblox's list says who made one, and Roblox re-encodes an uploaded image, so the image it
+# serves is never the project's file and no thumbnail is matched to a label by its bytes.
 kind: homepageThumbnail
 section: homepageThumbnails
 parent: experience

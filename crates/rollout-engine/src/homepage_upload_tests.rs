@@ -1236,3 +1236,6 @@ mod round29;
 
 #[path = "round30_tests.rs"]
 mod round30;
+
+#[path = "round31_tests.rs"]
+mod round31;

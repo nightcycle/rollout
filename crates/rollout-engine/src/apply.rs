@@ -24,8 +24,8 @@ use rollout_resources::{
     writing_uses_context,
 };
 use rollout_state::{
-    FileBinding, SeenLock, SendLimit, State, StateStore, StoreError, acquire_lock_over,
-    release_lock, renew_lock_by, rfc3339_utc,
+    FileBinding, SeenLock, SendLimit, State, StateStore, StoreError, UNREAD_FILE_IDENTITY,
+    acquire_lock_over, release_lock, renew_lock_by, rfc3339_utc,
 };
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
@@ -491,7 +491,7 @@ pub async fn apply_plan_with<T: Transport, C: Clock, S: StateStore>(
     store: &S,
     sealing: &Sealing<'_>,
 ) -> Result<ApplyReport, EngineError> {
-    if !planned.has_changes() {
+    if !planned.has_changes() && !planned.records_identities() {
         return Ok(ApplyReport {
             resources: planned.resources.iter().map(nothing_to_do).collect(),
             orders: Vec::new(),
@@ -1546,6 +1546,57 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
         });
     }
 
+    /// A file record that `rollout state bind` made has the hash of the file and no identity ([`UNREAD_FILE_IDENTITY`]),
+    /// and a plan takes the file as the item's own until a run has read the item. This is that read: for each resource
+    /// the run did not replace, the identity the plan read for the file is recorded in its place, so that the next
+    /// plan compares the file as it does any other (a record is never left unread for good).
+    async fn record_unread_identities(&mut self, planned: &Plan) {
+        let mut recorded = false;
+        for rp in &planned.resources {
+            if !matches!(rp.action, Action::None | Action::Update) {
+                continue;
+            }
+            for upload in &rp.uploads {
+                let LiveFile::Identity(identity) = &upload.live else {
+                    continue;
+                };
+                let Some(binding) = self
+                    .state
+                    .resource(&rp.address)
+                    .and_then(|bound| bound.files.get(&upload.property))
+                    .cloned()
+                else {
+                    continue;
+                };
+                if binding.remote_id != UNREAD_FILE_IDENTITY || binding.sha256 != upload.sha256 {
+                    continue;
+                }
+                let fresh = FileBinding::new(&binding.sha256, identity, binding.lossy);
+                if self.state.bind_file(&rp.address, &upload.property, fresh) {
+                    recorded = true;
+                }
+            }
+        }
+        if !recorded {
+            return;
+        }
+        let why = match self.save().await {
+            Ok(()) => return,
+            Err(SaveStop::RenewedLate) => {
+                self.take_in_hand("", None);
+                self.lost_message()
+            }
+            Err(SaveStop::Error(error)) => error.to_string(),
+        };
+        self.warnings.push(Warning {
+            context: "state".to_owned(),
+            pointer: String::new(),
+            expected: "the identities Roblox shows for the files recorded without one to be saved"
+                .to_owned(),
+            found: format!("could not save that: {why}"),
+        });
+    }
+
     async fn run(
         &mut self,
         planned: &Plan,
@@ -1603,6 +1654,7 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
         self.write_orders(planned, None, &mut written, &mut orders)
             .await;
         self.finish_pending().await;
+        self.record_unread_identities(planned).await;
         Ok((out, orders))
     }
 
@@ -2679,7 +2731,12 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
     /// the new item, or an item Roblox refused, is.
     fn keep_old_item(
         &mut self,
-        (rp, new_id, old_id): (&ResourcePlan, &str, &str),
+        (rp, new_id, old_id, old_files): (
+            &ResourcePlan,
+            &str,
+            &str,
+            &BTreeMap<String, FileBinding>,
+        ),
         because: &str,
         fails: bool,
         result: &mut ResourceResult,
@@ -2688,9 +2745,14 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
         let address = &rp.address;
         let leftover = crate::leftover::leftover_address(self.state, address, new_id, false);
         self.state.bind(&leftover, old_id);
+        // The old item keeps the file records the label had for it, so that the way out that binds the label
+        // back to it puts them back, and nothing is uploaded a second time.
+        for (property, binding) in old_files {
+            self.state.bind_file(&leftover, property, binding.clone());
+        }
         work.unsaved = true;
         let text = format!(
-            "the replacement is not finished: the new item (ID {new_id}) is recorded and {address} is bound to it, and the old item (ID {old_id}) was kept and not removed, because {because}. The old item is recorded as {leftover}: the next plan removes it once the list shows {new_id} approved, and says which item is left until then. To keep the old item instead, forget the record with rollout state unbind {leftover}: the item then stays on Roblox, unmanaged."
+            "the replacement is not finished: the new item (ID {new_id}) is recorded and {address} is bound to it, and the old item (ID {old_id}) was kept and not removed, because {because}. The old item is recorded as {leftover}: the next plan removes it once the list shows {new_id} approved, and says which item is left until then. To keep the old item instead, bind {address} back to it with rollout state bind {address} {old_id} --force: it gets the file record it had, so nothing is uploaded again (point the project at the file it was made from first, or the next plan replaces it again), and {new_id} is recorded for removal; or forget the record with rollout state unbind {leftover}, and the old item then stays on Roblox, unmanaged."
         );
         if fails {
             fail(result, work, text);
@@ -2716,6 +2778,12 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
             fail(result, work, "the plan has no ID".to_owned());
             return Ok(());
         };
+        // What state records of the old item's files, before the new item takes the label.
+        let old_files = self
+            .state
+            .resource(&rp.address)
+            .map(|bound| bound.files.clone())
+            .unwrap_or_default();
         self.create(definition, rp, ctx, result, work).await?;
         if !work.created {
             // Nothing was made, so the old binding and the old item stand.
@@ -2828,7 +2896,13 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
                     let because = format!(
                         "Roblox's list shows the new item as {status}, and it is not approved yet"
                     );
-                    self.keep_old_item((rp, &new_id, &old_id), &because, false, result, work);
+                    self.keep_old_item(
+                        (rp, &new_id, &old_id, &old_files),
+                        &because,
+                        false,
+                        result,
+                        work,
+                    );
                     return Ok(());
                 }
                 Ok(crate::leftover::Review::Refused(status)) => {
@@ -2836,11 +2910,23 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
                         "Roblox's list shows the new item as {status}, so the experience would be left with an image Roblox refused. Change the image to make another replacement: the old item is removed once the item {address} is bound to is approved",
                         address = rp.address
                     );
-                    self.keep_old_item((rp, &new_id, &old_id), &because, true, result, work);
+                    self.keep_old_item(
+                        (rp, &new_id, &old_id, &old_files),
+                        &because,
+                        true,
+                        result,
+                        work,
+                    );
                     return Ok(());
                 }
                 Err(why) => {
-                    self.keep_old_item((rp, &new_id, &old_id), &why, true, result, work);
+                    self.keep_old_item(
+                        (rp, &new_id, &old_id, &old_files),
+                        &why,
+                        true,
+                        result,
+                        work,
+                    );
                     return Ok(());
                 }
             }
@@ -2907,9 +2993,13 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
                 let leftover =
                     crate::leftover::leftover_address(self.state, &rp.address, &new_id, false);
                 self.state.bind(&leftover, &old_id);
+                for (property, binding) in &old_files {
+                    self.state.bind_file(&leftover, property, binding.clone());
+                }
                 work.unsaved = true;
                 message.push_str(&format!(
-                    ". The old item is recorded as {leftover}: the next plan removes it, so a later run asks again. To keep the old item instead, forget the record with rollout state unbind {leftover}: the item then stays on Roblox, unmanaged"
+                    ". The old item is recorded as {leftover}: the next plan removes it, so a later run asks again. To keep the old item instead, bind {address} back to it with rollout state bind {address} {old_id} --force (it gets the file record it had, and {new_id} is recorded for removal), or forget the record with rollout state unbind {leftover}: the item then stays on Roblox, unmanaged",
+                    address = rp.address
                 ));
             }
             fail(result, work, message);
