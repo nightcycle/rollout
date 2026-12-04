@@ -1377,6 +1377,18 @@ What it settles: a draft is what is pending, in the shape of the call that made 
 
 Round 45, committed at 16:49 on 2026-12-04 after the gate (4,411 tests, one run of seven minutes): **before the `PATCH`, nothing is pending only when the draft reads 404 or is the whole published config** (a `PATCH`'s draft with fewer entries holds, since it cannot be told from an overwrite that dropped some); **after the `PATCH`, the draft must be exactly rollout's change** of the draft before it: with none before, only the entries rollout sent, a removal as `null`, and no rules. The tests now use Roblox's shapes from the live record; five failed on the code before it.
 
+**After round 45** (`4d5de2d`), from 16:49 to 16:52, a debug build, with the fifth experiment still running:
+
+| Time | Step | What rollout did | What Roblox did |
+|---|---|---|---|
+| 16:49:41 | `rolloutProbe` changed from `"y"` to `"z"` | The plan: "sent in part: only these entries", with the note naming the running experiment. Apply: the draft read (404), the `PATCH` with no hash, the check after it, the publish; `1 updated`, exit 0; then no changes | Published |
+| 16:50:07 | `rolloutProbe` taken away | The plan: `{"rolloutProbe":null}`, "takes away rolloutProbe". Apply as above; `1 updated`, exit 0; then no changes | Published: only `rolloutTest` remains; no draft left (404) |
+| | `rolloutTest`, the experiment's key, changed with `rolloutProbe` (plan only) | `rolloutTest` held with the note naming the experiment, a `(held write)` note; `rolloutProbe` still sent in part; exit 2 | — |
+| 16:50:46 | `state: completed`, `completeWith: other`, the project's config at the winner's `"2"` | The plan: the experiment, then the config. Apply: the completion, then **no config call** (the published config already held `"2"`); `1 updated`, exit 0; then no changes. Apply printed no line for the config, so its count (1) differs from the plan's (2) without a word | Completed; the completion published `"2"` |
+| 16:51:42 | Back to the base project | The config back to `"1"`; the experiment forgotten; then no changes | — |
+
+What it settles: a config changed and taken away in part while an experiment runs, its own key held, and a completion with its config in one apply with no failure, all as built. Left: apply's silence about an item it found already as the project asks.
+
 ## Tests
 
 ### Unit tests
