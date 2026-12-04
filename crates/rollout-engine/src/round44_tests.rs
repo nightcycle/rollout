@@ -12,22 +12,27 @@ use serde_json::{Value, json};
 use crate::apply::Outcome;
 use crate::plan::Action;
 use crate::round43_tests::{
-    ADDRESS, CONFIG, Env, LIVE, both_bound, completing_project, completion_routes, planned,
-    project, result, run_apply, run_plan, running_experiment, state, whole_draft,
+    ADDRESS, CONFIG, Env, LIVE, both_bound, completing_project, completion_routes, patch_draft,
+    planned, project, result, run_apply, run_plan, running_experiment, state, whole_draft,
 };
 
-/// The live record's 404 of the draft read.
+/// What the live draft read answers with no draft (seen on 2026-12-04): 404 with a problem document.
+fn not_found() -> Value {
+    json!({
+        "type": "https://tools.ietf.org/html/rfc9110#section-15.5.5",
+        "title": "Not Found",
+        "status": 404,
+        "detail": "No draft exists for repository InExperienceConfig in universe 100. A draft is created by updating or overwriting the draft, or by restoring a revision, and is removed when it is published or deleted.",
+        "traceId": "00-0123456789abcdef-01"
+    })
+}
+
 fn no_draft(env: &Env) {
-    env.route(
-        Method::Get,
-        &format!("{CONFIG}/draft"),
-        404,
-        json!({"message": "No draft exists for repository InExperienceConfig in universe 100. A draft is created by updating or overwriting the draft, or by restoring a revision, or by staging a change."}),
-    );
+    env.route(Method::Get, &format!("{CONFIG}/draft"), 404, not_found());
 }
 
 fn published(entries: Value) -> Value {
-    json!({"entries": entries, "conditionalRules": {"rules": {}, "rulesOrder": []}, "metadata": {"configVersion": 3}})
+    json!({"metadata": {"configVersion": 3}, "entries": entries, "conditionalRules": null})
 }
 
 /// The writes of a partial update: the PATCH answers `h2`, the publish is accepted.
@@ -50,14 +55,24 @@ const ENTRIES: fn() -> Value = || json!({"rolloutTest": "1", "probe": "b", "old"
 
 /// Routes for a partial update: the published config reads as `LIVE` until the PATCH and as the project's entries
 /// after (`n` reads), and the draft reads as `before` for the two reads before the call, then as `after`.
-fn partial_routes(env: &Env, (before, after): (Option<Value>, Value), (n, reads): (usize, usize)) {
+fn partial_routes(env: &Env, drafts: (Option<Value>, Value), counts: (usize, usize)) {
+    partial_routes_for(env, drafts, counts, ENTRIES());
+}
+
+/// As `partial_routes`, with the published config reading as `written` once the call is made.
+fn partial_routes_for(
+    env: &Env,
+    (before, after): (Option<Value>, Value),
+    (n, reads): (usize, usize),
+    written: Value,
+) {
     match before {
         Some(draft) => env.route_times(Method::Get, &format!("{CONFIG}/draft"), draft, reads),
         None => no_draft_before(env, reads),
     }
     env.route(Method::Get, &format!("{CONFIG}/draft"), 200, after);
     env.route_times(Method::Get, CONFIG, published(LIVE()), n);
-    env.route(Method::Get, CONFIG, 200, published(ENTRIES()));
+    env.route(Method::Get, CONFIG, 200, published(written));
     writes_accepted(env);
     running_experiment(env);
 }
@@ -68,7 +83,7 @@ fn no_draft_before(env: &Env, reads: usize) {
         Method::Get,
         &format!("{CONFIG}/draft"),
         404,
-        json!({"message": "No draft exists for repository InExperienceConfig in universe 100. A draft is created by updating or overwriting the draft, or by restoring a revision, or by staging a change."}),
+        not_found(),
         reads,
     );
 }
@@ -76,7 +91,11 @@ fn no_draft_before(env: &Env, reads: usize) {
 #[tokio::test]
 async fn a_404_draft_read_means_nothing_is_pending_and_the_partial_update_goes_without_a_hash() {
     let env = Env::new("r44-404");
-    partial_routes(&env, (None, whole_draft("h2", &ENTRIES())), (6, 3));
+    partial_routes(
+        &env,
+        (None, patch_draft("h2", &json!({"probe": "b"}))),
+        (6, 3),
+    );
     let one = run_plan(&env, project(ENTRIES()), &state()).await;
     let config = planned(&one, ADDRESS);
     assert_eq!(config.action, Action::Update, "{config:?}");
@@ -146,6 +165,14 @@ async fn a_draft_that_differs_from_the_published_config_holds_the_update_in_plan
             "missing",
             whole_draft("h1", &json!({"rolloutTest": "1", "probe": "a"})),
         ),
+        ("patched-equal", patch_draft("h1", &json!({"probe": "a"}))),
+        (
+            "patched-all-equal",
+            patch_draft(
+                "h1",
+                &json!({"rolloutTest": "1", "probe": "a", "old": null}),
+            ),
+        ),
     ] {
         let env = Env::new(&format!("r44-differs-{name}"));
         partial_routes(&env, (Some(draft), whole_draft("h2", &ENTRIES())), (6, 3));
@@ -168,9 +195,8 @@ async fn a_draft_that_differs_from_the_published_config_holds_the_update_in_plan
 async fn a_draft_that_changed_between_the_read_and_the_patch_is_not_published() {
     let env = Env::new("r44-changed");
     // Nothing pending when read; after the PATCH, the draft also holds someone's key.
-    let mut after = ENTRIES();
-    after["colleague"] = json!("edit");
-    partial_routes(&env, (None, whole_draft("h2", &after)), (4, 2));
+    let after = patch_draft("h2", &json!({"probe": "b", "colleague": "edit"}));
+    partial_routes(&env, (None, after), (4, 2));
     let applied = run_apply(&env, project(ENTRIES()), state()).await;
     let one = result(&applied, ADDRESS);
     assert_eq!(one.outcome, Outcome::Failed, "{one:?}");
@@ -377,4 +403,161 @@ async fn another_refusal_of_the_publish_is_still_a_failure() {
     let applied = run_apply(&env, project(entries), state()).await;
     assert_eq!(result(&applied, ADDRESS).outcome, Outcome::Failed);
     assert!(!env.writes().iter().any(|w| w.starts_with("DELETE")));
+}
+
+// ---- round 45: a draft made by a PATCH holds only the entries patched (seen live on 2026-12-04)
+
+/// The project's entries with `old` taken away: `probe` changes, `old` goes.
+const GONE: fn() -> Value = || json!({"rolloutTest": "1", "probe": "b"});
+
+#[tokio::test]
+async fn a_partial_update_with_no_draft_before_passes_its_check_with_a_draft_of_only_what_it_sent()
+{
+    let env = Env::new("r45-none-before");
+    // The PATCH made the draft Roblox makes of it: only the entries sent, a removal with a null value, no rules.
+    let after = patch_draft("h2", &json!({"probe": "b", "old": null}));
+    partial_routes_for(&env, (None, after), (4, 2), GONE());
+    let applied = run_apply(&env, project(GONE()), state()).await;
+    let one = result(&applied, ADDRESS);
+    assert_eq!(one.outcome, Outcome::Updated, "{one:?}");
+    assert!(applied.report.succeeded(), "{:?}", applied.report.resources);
+    assert_eq!(
+        env.writes(),
+        [
+            "PATCH /repositories/InExperienceConfig/draft",
+            "POST /repositories/InExperienceConfig/publish"
+        ]
+    );
+    let body = env.body_of(Method::Patch, "InExperienceConfig/draft");
+    assert!(body.get("draftHash").is_none(), "{body}");
+    assert_eq!(body["entries"], json!({"probe": "b", "old": null}));
+    assert_eq!(
+        env.body_of(Method::Post, "publish")["draftHash"],
+        json!("h2")
+    );
+}
+
+#[tokio::test]
+async fn a_partial_update_with_the_whole_published_config_as_the_draft_before_passes_its_check() {
+    for (name, after) in [
+        (
+            "removed-absent",
+            whole_draft("h2", &json!({"rolloutTest": "1", "probe": "b"})),
+        ),
+        (
+            "removed-null",
+            whole_draft(
+                "h2",
+                &json!({"rolloutTest": "1", "probe": "b", "old": null}),
+            ),
+        ),
+    ] {
+        let env = Env::new(&format!("r45-whole-before-{name}"));
+        partial_routes_for(
+            &env,
+            (Some(whole_draft("h1", &LIVE())), after),
+            (4, 2),
+            GONE(),
+        );
+        let applied = run_apply(&env, project(GONE()), state()).await;
+        let one = result(&applied, ADDRESS);
+        assert_eq!(one.outcome, Outcome::Updated, "{name}: {one:?}");
+        assert_eq!(
+            env.writes(),
+            [
+                "PATCH /repositories/InExperienceConfig/draft",
+                "POST /repositories/InExperienceConfig/publish"
+            ],
+            "{name}"
+        );
+        assert_eq!(
+            env.body_of(Method::Patch, "InExperienceConfig/draft")["draftHash"],
+            json!("h1"),
+            "{name}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_whole_draft_after_a_patch_with_no_draft_before_is_not_what_rollout_made_and_is_not_published()
+ {
+    let env = Env::new("r45-whole-after-none");
+    // Roblox does not make the whole config of a PATCH with no draft before it: this is someone's draft.
+    partial_routes(&env, (None, whole_draft("h2", &ENTRIES())), (4, 2));
+    let applied = run_apply(&env, project(ENTRIES()), state()).await;
+    let one = result(&applied, ADDRESS);
+    assert_eq!(one.outcome, Outcome::Failed, "{one:?}");
+    assert_eq!(
+        env.writes(),
+        ["PATCH /repositories/InExperienceConfig/draft"],
+        "no publish"
+    );
+}
+
+#[tokio::test]
+async fn a_draft_that_gains_an_entry_between_the_read_and_the_patch_is_not_published() {
+    for (name, before, after) in [
+        (
+            "none-before-extra",
+            None,
+            patch_draft("h2", &json!({"probe": "b", "colleague": "edit"})),
+        ),
+        ("none-before-rules", None, {
+            let mut draft = patch_draft("h2", &json!({"probe": "b"}));
+            draft["conditionalRules"] = json!({"rules": {"r": {}}, "rulesOrder": ["r"]});
+            draft
+        }),
+        (
+            "whole-before-extra",
+            Some(whole_draft("h1", &LIVE())),
+            whole_draft(
+                "h2",
+                &json!({"rolloutTest": "1", "probe": "b", "old": "x", "colleague": "edit"}),
+            ),
+        ),
+        (
+            "whole-before-edited",
+            Some(whole_draft("h1", &LIVE())),
+            whole_draft("h2", &json!({"rolloutTest": "5", "probe": "b", "old": "x"})),
+        ),
+    ] {
+        let env = Env::new(&format!("r45-gains-{name}"));
+        partial_routes(&env, (before, after), (4, 2));
+        let applied = run_apply(&env, project(ENTRIES()), state()).await;
+        let one = result(&applied, ADDRESS);
+        assert_eq!(one.outcome, Outcome::Failed, "{name}: {one:?}");
+        let message = one.error.clone().unwrap_or_default();
+        assert!(
+            message.contains("not rollout's as well as rollout's"),
+            "{name}: {message}"
+        );
+        assert_eq!(
+            env.writes(),
+            ["PATCH /repositories/InExperienceConfig/draft"],
+            "{name}: no publish"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_patch_draft_with_only_some_entries_holds_the_update_even_when_they_equal_the_published_values()
+ {
+    let env = Env::new("r45-patch-draft-holds");
+    partial_routes(
+        &env,
+        (
+            Some(patch_draft("h1", &json!({"probe": "a"}))),
+            patch_draft("h2", &json!({"probe": "b"})),
+        ),
+        (6, 3),
+    );
+    let one = run_plan(&env, project(ENTRIES()), &state()).await;
+    let config = planned(&one, ADDRESS);
+    assert_eq!(config.action, Action::None, "{config:?}");
+    let reason = config.skipped[0].reason.clone();
+    for part in ["not the whole published config", "PATCH", "overwrite"] {
+        assert!(reason.contains(part), "{part}: {reason}");
+    }
+    run_apply(&env, project(ENTRIES()), state()).await;
+    assert!(env.writes().is_empty(), "{:?}", env.writes());
 }

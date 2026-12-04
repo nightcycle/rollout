@@ -3614,6 +3614,7 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
             // draft was compared with is kept, to check the draft after the call (the publish publishes all of it).
             let mut omit_without_draft: Vec<String> = Vec::new();
             let mut published_before: Option<Value> = None;
+            let mut no_draft_before = false;
             let draft_source = definition
                 .blocked_by
                 .as_ref()
@@ -3643,6 +3644,7 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
                 if draft.absent {
                     omit_without_draft.clone_from(&blocked.draft_omit_when_absent);
                 }
+                no_draft_before = draft.absent;
                 published_before = draft.published;
             }
             // A call that has a guard of its own is judged by what Roblox says of the item now, read just before
@@ -3806,6 +3808,7 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
                             blocked,
                             (id, self.input.universe),
                             (published, sets),
+                            no_draft_before,
                             &mut self.warnings,
                         )
                         .await

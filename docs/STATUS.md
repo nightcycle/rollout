@@ -1,6 +1,6 @@
 # Status
 
-Last updated: 2026-12-04 16:23
+Last updated: 2026-12-04 16:49
 
 ## Progress
 
@@ -51,7 +51,7 @@ The live results are in `docs/09-verification.md`.
 
 | Work | Implementer | Milestone | Started |
 |---|---|---|---|
-| Round 45: the check after a partial update, for a draft made by a `PATCH` | Claude Sonnet | M8 | 16:23 |
+| Round 45 live on the sandbox (a key changed and taken away in part; the experiment's key held; completion then config) | Claude (director) | M8 | 16:49 |
 
 ## Next
 
@@ -118,6 +118,7 @@ Newest first. One line per handoff.
 
 | Date | Agent | What changed | For the next agent |
 |---|---|---|---|
+| 2026-12-04 16:49 | Claude (director) | Round 45 committed after the gate (4,411 tests): the draft before a `PATCH` is nothing pending only at 404 or as the whole published config; after it, exactly rollout's change (`docs/09`). | |
 | 2026-12-04 16:23 | Claude (director) | Round 44 run live (`docs/09`, "After round 44"): the partial update went with no hash, but its check after the `PATCH` refused rollout's own change (a `PATCH`'s draft holds only the patched entries). Probed: a removal is a `null` value; `DELETE …/draft` is accepted; publishing a `PATCH`'s draft merges it. Round 45 started. | A fifth experiment is running on the sandbox for round 45's live check; complete it after. The sandbox config now holds `rolloutProbe: "y"`, as the live project does. |
 | 2026-12-04 16:20 | Claude (director) | Round 44 committed after the gate (4,406 tests): the draft's 404 is nothing pending; a draft is compared with the published config; the draft checked after the `PATCH`; nothing to publish is no failure (`docs/09`). | `DELETE …/draft` has not been run live. |
 | 2026-12-04 15:45 | Claude (director) | Round 43 run live (`docs/09`, "After round 43"): round 42's crash fix and forget words hold; the completion goes before the config. Three things round 43 got wrong about the draft: no draft reads 404 (so every partial update was held), a draft is the whole config, and a publish after the completion already published the value is refused `EmptyDraft`. Round 44 started. | The sandbox is back to its base project; four completed experiments stay on Roblox, unbound. |

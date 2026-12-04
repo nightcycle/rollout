@@ -285,7 +285,7 @@ pub(crate) fn draft_reason(blocked: &BlockedBy, id: &str, draft: &Draft) -> Opti
         )),
         Ok(found) if found.is_empty() => None,
         Ok(found) => Some(format!(
-            "held: the draft of {id} differs from the published config, so it holds changes that are not published (at {}): a partial update merges into it and the publish would publish them too, so nothing is sent until the draft is published or reset in the Creator Hub. {}",
+            "held: the draft of {id} exists and is not the whole published config (it differs at {}), so it may hold changes that are not published: a partial update merges into it and the publish would publish them too, so nothing is sent until the draft is published or reset in the Creator Hub. A draft made by a PATCH holds only the entries it touched, so a draft with fewer entries than the published config cannot be told from an overwrite that dropped some. {}",
             found.join(", "),
             blocked.draft_text
         )),
@@ -359,6 +359,19 @@ fn differences(blocked: &BlockedBy, draft: &Value, against: &Value) -> Vec<Strin
         })
         .map(|compare| compare.draft.clone())
         .collect()
+}
+
+/// A map without its `null` members (a removed entry reads as `null` or is absent).
+fn without_nulls(value: &Value) -> Value {
+    match value {
+        Value::Object(map) => Value::Object(
+            map.iter()
+                .filter(|(_, member)| !member.is_null())
+                .map(|(key, member)| (key.clone(), member.clone()))
+                .collect(),
+        ),
+        other => other.clone(),
+    }
 }
 
 /// The published config's map as it is once the partial call's `sets` are made: a `null` takes the key away.
@@ -473,8 +486,10 @@ pub(crate) async fn read_draft<T: Transport, C: Clock>(
     }
 }
 
-/// After the partial call and before the publish: read the draft again, and check that it is the published config as
-/// it was read before the call, with rollout's changes (`sets`) and nothing else. `Err` is the whole message for the
+/// After the partial call and before the publish: read the draft again, and check that it is what rollout's call makes
+/// of the draft before it, and nothing else: with no draft before (`no_draft_before`), only the entries rollout sent
+/// (`sets`, a removal as `null`) and no rules; with the whole published config before, that config as it was read
+/// (`published`) with rollout's changes. `Err` is the whole message for the
 /// item: the draft now holds changes that are not rollout's (or could not be read), and nothing was published.
 pub(crate) async fn check_after_call<T: Transport, C: Clock>(
     client: &Client<T, C>,
@@ -482,6 +497,7 @@ pub(crate) async fn check_after_call<T: Transport, C: Clock>(
     blocked: &BlockedBy,
     (id, universe): (&str, &str),
     (published, sets): (&Value, &Map<String, Value>),
+    no_draft_before: bool,
     warnings: &mut Warnings,
 ) -> Result<(), String> {
     let context = ReadContext {
@@ -524,11 +540,26 @@ pub(crate) async fn check_after_call<T: Transport, C: Clock>(
         .filter(|compare| {
             let held = unwrapped(root.pointer(&compare.draft), compare.each.as_deref());
             let before = published.pointer(&compare.published);
-            let expected = match &compare.property {
-                Some(property) if *property == blocked.property => Some(with_sets(before, sets)),
-                _ => before.cloned(),
-            };
-            !same_config(held.as_ref(), expected.as_ref())
+            let changed = compare
+                .property
+                .as_ref()
+                .is_some_and(|property| *property == blocked.property);
+            match (no_draft_before, changed) {
+                // No draft before: the PATCH made one that holds only what it sent, a removal as `null`.
+                (true, true) => !held
+                    .as_ref()
+                    .is_some_and(|held| value_eq(held, &Value::Object(sets.clone()))),
+                // No draft before: nothing else is in the draft the PATCH made.
+                (true, false) => !same_config(held.as_ref(), None),
+                // The whole published config before: that config with rollout's changes, a removed entry `null`
+                // or absent.
+                (false, true) => {
+                    let held = held.as_ref().map(without_nulls);
+                    let expected = without_nulls(&with_sets(before, sets));
+                    !same_config(held.as_ref(), Some(&expected))
+                }
+                (false, false) => !same_config(held.as_ref(), before),
+            }
         })
         .map(|compare| compare.draft.clone())
         .collect();

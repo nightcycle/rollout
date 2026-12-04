@@ -74,10 +74,9 @@ impl Env {
     }
 
     /// The draft of the repository (before the published read, whose fragment it contains), the published config, and the
-    /// two writes. A draft given as only a hash is the draft Roblox keeps when it equals the published config: the whole
-    /// config, every entry wrapped (`whole_draft`).
+    /// two writes. The draft is given as Roblox answers it: the whole config after an overwrite (`whole_draft`), or only the entries
+    /// a PATCH touched (`patch_draft`).
     pub(crate) fn config(&self, draft: Value, published_entries: Value) {
-        let draft = draft_like(draft, &published_entries);
         self.route(Method::Get, &format!("{CONFIG}/draft"), 200, draft);
         self.route(
             Method::Get,
@@ -111,7 +110,6 @@ impl Env {
         let body = |entries: Value| json!({"entries": entries, "conditionalRules": {"rules": {}, "rulesOrder": []}, "metadata": {"configVersion": 3}});
         // The draft reads as given for the plan's, apply's own plan's and the call's reads before it, and as the config the call left
         // behind for the read after it, before the publish.
-        let draft = draft_like(draft, &before);
         self.route_times(Method::Get, &format!("{CONFIG}/draft"), draft, 3);
         self.route(
             Method::Get,
@@ -185,20 +183,19 @@ pub(crate) fn whole_draft(hash: &str, entries: &Value) -> Value {
         .as_object()
         .map(|map| {
             map.iter()
-                .map(|(key, value)| (key.clone(), json!({"value": value})))
+                .map(|(key, value)| (key.clone(), json!({"value": value, "description": ""})))
                 .collect()
         })
         .unwrap_or_default();
     json!({"entries": wrapped, "conditionalRules": {"rules": {}, "rulesOrder": []}, "draftHash": hash})
 }
 
-/// A draft that is only a hash stands for the draft that equals the published config.
-fn draft_like(draft: Value, published_entries: &Value) -> Value {
-    if draft.get("entries").is_some() {
-        return draft;
-    }
-    let hash = draft["draftHash"].as_str().unwrap_or("h1").to_owned();
-    whole_draft(&hash, published_entries)
+/// What `GET .../draft` answers when the draft was made by a PATCH: only the entries it touched, each wrapped as
+/// `{"value": ..., "description": ""}`, a removal with a `null` value, and no rules (seen live on 2026-12-04).
+pub(crate) fn patch_draft(hash: &str, touched: &Value) -> Value {
+    let mut draft = whole_draft(hash, touched);
+    draft["conditionalRules"] = Value::Null;
+    draft
 }
 
 pub(crate) fn row(id: &str, state: &str) -> Value {
@@ -342,7 +339,7 @@ pub(crate) const LIVE: fn() -> Value = || json!({"rolloutTest": "1", "probe": "a
 #[tokio::test]
 pub(crate) async fn with_no_experiment_running_the_update_is_the_overwrite_with_every_entry() {
     let env = Env::new("whole");
-    env.config(json!({"draftHash": "h1"}), LIVE());
+    env.config(whole_draft("h1", &LIVE()), LIVE());
     no_experiment(&env);
     let entries = json!({"rolloutTest": "1", "probe": "b", "old": "x"});
     let one = run_plan(&env, project(entries.clone()), &state()).await;
@@ -382,7 +379,7 @@ pub(crate) async fn with_an_experiment_running_the_update_is_partial_with_only_t
  {
     let env = Env::new("partial");
     let entries = json!({"rolloutTest": "1", "probe": "b", "fresh": 7});
-    env.config_then(json!({"draftHash": "h1"}), (LIVE(), entries.clone()), 6);
+    env.config_then(whole_draft("h1", &LIVE()), (LIVE(), entries.clone()), 6);
     running_experiment(&env);
     // `probe` changes, `old` is taken out of the project, `fresh` is new, `rolloutTest` (the experiment's key) is the same.
     let one = run_plan(&env, project(entries.clone()), &state()).await;
@@ -429,7 +426,7 @@ pub(crate) async fn a_change_to_a_key_a_running_experiment_uses_is_held_and_the_
     let entries = json!({"rolloutTest": "9", "probe": "b", "old": "x"});
     // Once written, Roblox has the entry the experiment uses as it was, and the others as the project says.
     let after = json!({"rolloutTest": "1", "probe": "b", "old": "x"});
-    env.config_then(json!({"draftHash": "h1"}), (LIVE(), after), 6);
+    env.config_then(whole_draft("h1", &LIVE()), (LIVE(), after), 6);
     let one = run_plan(&env, project(entries.clone()), &state()).await;
     let config = planned(&one, ADDRESS);
     assert_eq!(config.changes.len(), 1, "{config:?}");
@@ -470,7 +467,7 @@ pub(crate) async fn a_change_to_a_key_a_running_experiment_uses_is_held_and_the_
 #[tokio::test]
 pub(crate) async fn a_change_to_the_rules_is_held_while_an_experiment_runs() {
     let env = Env::new("rules");
-    env.config(json!({"draftHash": "h1"}), LIVE());
+    env.config(whole_draft("h1", &LIVE()), LIVE());
     running_experiment(&env);
     let project = json!({"configs": {"InExperienceConfig": {
         "entries": LIVE(),
@@ -495,7 +492,7 @@ pub(crate) async fn a_change_to_the_rules_is_held_while_an_experiment_runs() {
 pub(crate) async fn an_experiment_the_project_does_not_manage_still_counts() {
     // The project has no `experiments` section and state binds none: the list still shows it running.
     let env = Env::new("unmanaged");
-    env.config(json!({"draftHash": "h1"}), LIVE());
+    env.config(whole_draft("h1", &LIVE()), LIVE());
     running_experiment(&env);
     let one = run_plan(
         &env,
@@ -511,10 +508,7 @@ pub(crate) async fn an_experiment_the_project_does_not_manage_still_counts() {
 #[tokio::test]
 pub(crate) async fn a_draft_with_unpublished_changes_holds_the_update_in_the_plan_and_the_apply() {
     let env = Env::new("draft-held");
-    env.config(
-        json!({"draftHash": "h1", "entries": {"colleague": {"value": "edit"}}}),
-        LIVE(),
-    );
+    env.config(patch_draft("h1", &json!({"colleague": "edit"})), LIVE());
     running_experiment(&env);
     let entries = json!({"rolloutTest": "1", "probe": "b", "old": "x"});
     let one = run_plan(&env, project(entries.clone()), &state()).await;
@@ -544,7 +538,7 @@ pub(crate) async fn a_draft_that_cannot_be_read_holds_the_update_too() {
         500,
         json!({"message": "down"}),
     );
-    env.config(json!({"draftHash": "h1"}), LIVE());
+    env.config(whole_draft("h1", &LIVE()), LIVE());
     running_experiment(&env);
     let entries = json!({"rolloutTest": "1", "probe": "b", "old": "x"});
     let one = run_plan(&env, project(entries.clone()), &state()).await;
@@ -562,7 +556,7 @@ pub(crate) async fn a_draft_that_changed_since_the_read_is_refused_and_the_apply
         409,
         json!({"message": "draft hash does not match"}),
     );
-    env.config(json!({"draftHash": "h1"}), LIVE());
+    env.config(whole_draft("h1", &LIVE()), LIVE());
     running_experiment(&env);
     let entries = json!({"rolloutTest": "1", "probe": "b", "old": "x"});
     let applied = run_apply(&env, project(entries), state()).await;
@@ -654,10 +648,7 @@ pub(crate) fn completion_routes(env: &Env) {
 pub(crate) async fn a_completion_goes_before_the_config_update_and_the_config_is_then_written_whole()
  {
     let env = Env::new("completion-first");
-    env.config(
-        json!({"draftHash": "h1"}),
-        json!({"rolloutTest": "1", "probe": "a", "old": "x"}),
-    );
+    env.config(whole_draft("h1", &LIVE()), LIVE());
     completion_routes(&env);
     let project = completing_project("2");
     let one = run_plan(&env, project.clone(), &both_bound()).await;
@@ -688,10 +679,7 @@ pub(crate) async fn a_completion_goes_before_the_config_update_and_the_config_is
 #[tokio::test]
 pub(crate) async fn a_start_goes_after_the_config_update() {
     let env = Env::new("start-after");
-    env.config(
-        json!({"draftHash": "h1"}),
-        json!({"rolloutTest": "1", "probe": "a", "old": "x"}),
-    );
+    env.config(whole_draft("h1", &LIVE()), LIVE());
     env.route(
         Method::Get,
         LIST,

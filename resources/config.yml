@@ -13,9 +13,14 @@ read:
 
   # The draft, read only for a write made in part (`blocked-by` below): whether it differs from the published config, and
   # the hash a partial update must quote. Not read for the properties, and not read when nothing blocks the overwrite.
-  # Seen live on 2026-12-04: with nothing pending it does not exist and the read answers 404 ("No draft exists for
-  # repository InExperienceConfig ..."), the normal state after a publish; when one exists, it holds the whole config
-  # (every entry, wrapped as {"value": ...}, the rules and `draftHash`), not only what is pending.
+  # Seen live on 2026-12-04: with nothing pending it does not exist and the read answers 404 with a problem document
+  # ("title": "Not Found", "detail": "No draft exists for repository InExperienceConfig in universe <id>. A draft is created
+  # by updating or overwriting the draft, or by restoring a revision, and is removed when it is published or deleted."),
+  # the normal state after a publish; `DELETE .../draft` was accepted (200, `{}`) and the draft then read 404. A draft made
+  # by an overwrite holds the whole config (every entry as {"value": ..., "description": ""}, the rules and `draftHash`);
+  # a draft made by a PATCH holds only the entries patched ({"entries": {"k": {"value": ..., "description": ""}},
+  # "conditionalRules": null, `draftHash`}), a removal as {"value": null}. Publishing a PATCH's draft merges it into the
+  # published config. The records: "After round 43", "After round 44" and "After round 45" in `docs/09-verification.md`.
   draft:
     op: GET apis/creator-configs-public-api/v1/configs/universes/{universeId}/repositories/{repository}/draft
     params: { universeId: $experience.id, repository: $id }
@@ -118,9 +123,12 @@ blocked-by:
   property: entries
   call: { whole: overwrite, partial: patch }
   # PATCH merges into the draft that is there and the publish publishes all of it, where the overwrite replaced it: a draft
-  # that differs from the published config (someone's edits in the Creator Hub) is not published by rollout. Seen live on
-  # 2026-12-04 (15:42 to 15:45): with nothing pending the draft's read answers 404, and a draft that exists holds the whole
-  # config, so "unpublished changes" are judged by comparing it with the published config.
+  # that is pending (someone's edits in the Creator Hub) is not published by rollout. Nothing is pending only when the
+  # draft reads 404 (`absent-on`), or is the whole published config: every published entry in it with its published value,
+  # no other entry, the rules equal or null. Any other draft holds the update, including a PATCH's draft whose entries all
+  # equal their published values: from the draft alone, an overwrite that dropped an entry cannot be told from a PATCH
+  # that left it alone, and publishing either would do different things. (Seen live on 2026-12-04: a draft made by a
+  # PATCH holds only the entries patched.)
   draft:
     source: draft
     # A draft that does not exist is a draft with nothing pending: the partial update goes, without a hash to quote.
@@ -128,7 +136,9 @@ blocked-by:
     omit-when-absent: [/draftHash]
     # What the draft is compared with, and by what: each pair is equal when the values are (absent, null, {} and [] are
     # the same). The draft wraps each entry's value as {"value": ...}. `property` marks what rollout's partial call
-    # changes: after it, the draft must be the published config with exactly those changes, or nothing is published.
+    # changes: after it, the draft must be exactly what the call makes of the draft before it, or nothing is published: with
+    # no draft before, only the entries rollout sent (each with rollout's value, a removal with a `null` value) and no rules;
+    # with the whole published config before, that config with rollout's values set and a removed entry `null` or absent.
     against: published
     compare:
       - { draft: /entries, published: /entries, each: /value, property: entries }

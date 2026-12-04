@@ -1375,6 +1375,8 @@ Round 44, committed at 16:20 on 2026-12-04 after the gate (4,406 tests): **a dra
 
 What it settles: a draft is what is pending, in the shape of the call that made it: an overwrite's draft is the whole config (seen at 15:43), a `PATCH`'s only the entries patched, a removal as a `null` value; publishing a `PATCH`'s draft merges it; `DELETE …/draft` resets a draft. Round 44's check after the `PATCH` must expect the entries rollout patched and nothing else when there was no draft before; that is round 45.
 
+Round 45, committed at 16:49 on 2026-12-04 after the gate (4,411 tests, one run of seven minutes): **before the `PATCH`, nothing is pending only when the draft reads 404 or is the whole published config** (a `PATCH`'s draft with fewer entries holds, since it cannot be told from an overwrite that dropped some); **after the `PATCH`, the draft must be exactly rollout's change** of the draft before it: with none before, only the entries rollout sent, a removal as `null`, and no rules. The tests now use Roblox's shapes from the live record; five failed on the code before it.
+
 ## Tests
 
 ### Unit tests
