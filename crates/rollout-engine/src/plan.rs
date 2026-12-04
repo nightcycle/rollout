@@ -1813,10 +1813,10 @@ fn could_not_tell(what: &str, reason: &str) -> String {
     format!("could not tell whether {what} exists: {reason}")
 }
 
-/// Says once for the kind, in a warning, that the response of its list lacked a list of items there.
-fn warn_of_gap_once(
-    definition: &Definition,
-    gap: &Gap,
+/// Says once for the kind, in a warning, that its list is not whole: its response lacked a list of items there, or
+/// the read stopped short (a full page, an offset not proven against its total).
+fn warn_of_doubt_once(
+    warning: rollout_lenient::Warning,
     listed: &mut Option<Listed>,
     warnings: &mut Warnings,
 ) {
@@ -1824,24 +1824,53 @@ fn warn_of_gap_once(
         && !listed.warned
     {
         listed.warned = true;
-        warnings.push(gap_warning(definition, gap));
+        warnings.push(warning);
     }
 }
 
-/// What a plan says of an item that the kind's list does not show when the response of the list lacked
-/// its list of items ("A list in groups" in `docs/13`): the item may be in the part that was not there, so
-/// nothing says it does not exist, and the plan says it could not tell, with the missing field named once
-/// for the kind. A kind named by the project, and a bound item, are told the same way. `None` when the
-/// list has no gap: the caller then knows what it knew. It is for an item the list was read for and does
-/// not show.
+/// What a plan warns when a list was read in part and not whole: the kind and why.
+fn partial_warning(definition: &Definition, why: &str) -> rollout_lenient::Warning {
+    rollout_lenient::Warning {
+        context: format!("list {}", definition.kind),
+        pointer: String::new(),
+        expected: "the whole list".to_owned(),
+        found: format!("{why}; the list is not complete"),
+    }
+}
+
+/// Why a read that stopped short leaves an item's existence open.
+fn partial_reason(why: &str) -> String {
+    format!("{why}, so a list read in part proves nothing of an item it does not show")
+}
+
+/// The warning and the reason when the kind's list is not whole (a gap, or a read that stopped short), for an item
+/// it does not show: nothing says the item is gone. `None` when the list is whole, or was not read.
+fn doubt_of_list(
+    definition: &Definition,
+    listed: &Option<Listed>,
+) -> Option<(rollout_lenient::Warning, String)> {
+    let listed = listed.as_ref()?;
+    if let Some(gap) = &listed.gap {
+        return Some((gap_warning(definition, gap), gap_reason(gap)));
+    }
+    let why = listed.partial.as_ref()?;
+    Some((partial_warning(definition, why), partial_reason(why)))
+}
+
+/// What a plan says of an item that the kind's list does not show when the list is not whole: the response of the
+/// list lacked its list of items ("A list in groups" in `docs/13`), or the read stopped short of the rows Roblox
+/// lists (a full page of the one-page form, an offset not proven against its total). The item may be in the part
+/// that was not read, so nothing says it does not exist, and the plan says it could not tell, with the doubt named
+/// once for the kind. A kind named by the project, and a bound item, are told the same way. `None` when the list is
+/// whole: the caller then knows what it knew. It is for an item the list was read for and does not show.
 fn unknown_for_a_gap(
     definition: &Definition,
     address: &str,
     (listed, warnings): (&mut Option<Listed>, &mut Warnings),
 ) -> Option<String> {
-    let gap = listed.as_ref().and_then(|l| l.gap.clone())?;
-    warn_of_gap_once(definition, &gap, listed, warnings);
-    Some(could_not_tell(address, &gap_reason(&gap)))
+    let (warning, reason) = doubt_of_list(definition, listed)?;
+    warn_of_doubt_once(warning, listed, warnings);
+    Some(could_not_tell(address, &reason))
 }
 
 /// The names as a list that ends in "or": `a`, `a or b`, `a, b or c`.
@@ -2065,9 +2094,9 @@ async fn refuse_known_id<T: Transport, C: Clock>(
     if let Some(reason) = failure {
         return skip(plan, "(list)", could_not_tell(&what, &reason));
     }
-    if let Some(gap) = listed.as_ref().and_then(|l| l.gap.clone()) {
-        warn_of_gap_once(definition, &gap, listed, warnings);
-        return skip(plan, "(list)", could_not_tell(&what, &gap_reason(&gap)));
+    if let Some((warning, reason)) = doubt_of_list(definition, listed) {
+        warn_of_doubt_once(warning, listed, warnings);
+        return skip(plan, "(list)", could_not_tell(&what, &reason));
     }
     plan
 }
@@ -3765,6 +3794,9 @@ struct Listed {
     /// The first page or group of the response that had no list of items. The items are those of the
     /// parts that were there, and an item that is not among them may be in the part that was not.
     gap: Option<Gap>,
+    /// Why the read was not whole though every page had its list (a full page in the one-page form, an offset not
+    /// proven against its total): the plan holds what the list does not show, as it does for a gap.
+    partial: Option<String>,
     /// The plan has said so, once for the kind.
     warned: bool,
     /// The values of a list made for each value whose call failed, each with why: an item of such a value is
@@ -3834,6 +3866,7 @@ async fn list_once<'l, T: Transport, C: Clock>(
                 Ok(listing) => Listed {
                     items: Ok(listing.items),
                     gap: listing.gap,
+                    partial: listing.partial,
                     warned: false,
                     unlisted: listing.unlisted,
                     groups: listing.groups,
@@ -3841,6 +3874,7 @@ async fn list_once<'l, T: Transport, C: Clock>(
                 Err(error) => Listed {
                     items: Err(error.to_string()),
                     gap: None,
+                    partial: None,
                     warned: false,
                     unlisted: Vec::new(),
                     groups: Vec::new(),
@@ -3852,6 +3886,7 @@ async fn list_once<'l, T: Transport, C: Clock>(
         .get_or_insert_with(|| Listed {
             items: Err("the list was not read".to_owned()),
             gap: None,
+            partial: None,
             warned: false,
             unlisted: Vec::new(),
             groups: Vec::new(),

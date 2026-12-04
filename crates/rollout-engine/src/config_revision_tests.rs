@@ -839,8 +839,19 @@ async fn a_second_import_unbinds_a_revision_no_longer_shown_and_those_of_a_confi
     env.assert_no_writes();
 }
 
+/// The version numbers of the revisions state binds, from their labels.
+fn kept_versions(state: &State, config: &str) -> Vec<u32> {
+    let prefix = format!("configRevisions.{config}");
+    let mut versions: Vec<u32> = kept(state)
+        .iter()
+        .filter_map(|address| address.strip_prefix(&prefix)?.parse().ok())
+        .collect();
+    versions.sort_unstable();
+    versions
+}
+
 #[tokio::test]
-async fn an_import_whose_read_of_a_config_was_not_whole_changes_nothing_for_that_config() {
+async fn a_full_page_of_a_config_binds_the_newest_five_and_lets_go_of_the_older_ones() {
     let env = Env::new("not-whole");
     env.history("InExperienceConfig", run_of(1, 3));
     let mut state = bound(&["InExperienceConfig"]);
@@ -848,20 +859,89 @@ async fn an_import_whose_read_of_a_config_was_not_whole_changes_nothing_for_that
     crate::import::apply_to_state(&mut state, &first);
     assert_eq!(kept(&state).len(), 3);
 
-    // A full page: there may be more than the call can reach, and the read says it was not whole.
+    // A full page, newest first as Roblox answers (docs/09, the probe of 2026-12-04): there may be more than the
+    // call can reach, so the count is "at least", but the first rows read are the newest there are, so the
+    // five shown are the ones state keeps and the older ones go.
     let env = Env::new("not-whole-again");
-    env.history("InExperienceConfig", run_of(1, 100));
+    env.page(
+        "InExperienceConfig",
+        200,
+        listing(run_of(1, 100).into_iter().rev().collect()),
+    );
+    let second = run_import(&env, &state).await;
+    assert_eq!(second.observed[0].total, 100);
+    assert!(second.observed[0].incomplete.is_some());
+    crate::import::apply_to_state(&mut state, &second);
+    assert_eq!(
+        kept_versions(&state, "inExperienceConfig"),
+        [96, 97, 98, 99, 100],
+        "{:?}",
+        kept(&state)
+    );
+    // The count still says it is not the whole.
+    assert!(
+        second.observed[0].lines()[0].contains("at least 100"),
+        "{:?}",
+        second.observed[0].lines()
+    );
+}
+
+#[tokio::test]
+async fn a_config_at_a_hundred_revisions_and_a_config_state_dropped_leave_state_with_the_newest_five_only()
+ {
+    let env = Env::new("hundred-dropped");
+    env.history("InExperienceConfig", run_of(1, 3));
+    env.history("DataStoresConfig", run_of(1, 2));
+    let mut state = bound(&["InExperienceConfig", "DataStoresConfig"]);
+    let first = run_import(&env, &state).await;
+    crate::import::apply_to_state(&mut state, &first);
+    assert_eq!(kept(&state).len(), 5);
+
+    state.unbind("configs.DataStoresConfig");
+    let env = Env::new("hundred-dropped-again");
+    env.page(
+        "InExperienceConfig",
+        200,
+        listing(run_of(1, 100).into_iter().rev().collect()),
+    );
     let second = run_import(&env, &state).await;
     crate::import::apply_to_state(&mut state, &second);
-    assert_eq!(kept(&state).len(), 3, "{:?}", kept(&state));
+    assert_eq!(
+        kept_versions(&state, "inExperienceConfig"),
+        [96, 97, 98, 99, 100]
+    );
+    assert!(
+        kept_versions(&state, "dataStoresConfig").is_empty(),
+        "{:?}",
+        kept(&state)
+    );
+    assert_eq!(kept(&state).len(), 5, "{:?}", kept(&state));
+}
+
+#[tokio::test]
+async fn a_full_page_with_a_row_that_has_no_revision_id_is_not_known_and_changes_nothing() {
+    let env = Env::new("not-known");
+    env.history("InExperienceConfig", run_of(1, 3));
+    let mut state = bound(&["InExperienceConfig"]);
+    let first = run_import(&env, &state).await;
+    crate::import::apply_to_state(&mut state, &first);
+
+    let mut rows: Vec<Value> = run_of(1, 100).into_iter().rev().collect();
+    rows[40] = json!({"version": 41});
+    let env = Env::new("not-known-again");
+    env.page("InExperienceConfig", 200, listing(rows));
+    let second = run_import(&env, &state).await;
+    assert!(second.unbound.is_empty(), "{:?}", second.unbound);
     assert!(
         second
-            .skipped
+            .bindings
             .iter()
-            .any(|s| s.address == "configRevisions" && s.reason.contains("was not read in full")),
+            .all(|b| !b.address.starts_with("configRevisions.")),
         "{:?}",
-        second.skipped
+        second.bindings
     );
+    crate::import::apply_to_state(&mut state, &second);
+    assert_eq!(kept_versions(&state, "inExperienceConfig"), [1, 2, 3]);
 }
 
 #[tokio::test]

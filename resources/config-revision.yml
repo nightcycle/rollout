@@ -50,7 +50,14 @@ list:
 # What a person is shown: the newest five revisions of each repository (ordered by `time`, whatever order
 # Roblox answers in), and how many there are in all. Only one page is read, so a repository with 100 revisions
 # or more is told "at least 100". (`pages`, the bound on a list that has pages, does not apply to one page.)
-observed: { sort: /time, show: 5 }
+#
+# `newest-first` says Roblox lists the newest revisions first, so that when the page is full the 100 rows read are
+# the newest there are, and the five shown are the newest five whatever lies behind them. Import then keeps in state
+# exactly the revisions shown, and lets go of the others, as it does for a history read whole. The order was seen
+# in the live probe of 2026-12-04 (docs/09-verification.md: Roblox lists revisions newest first and takes the
+# newest `MaxPageSize`); the document does not say so. A read that is not known to hold the newest (a row with no
+# `revisionId`, a response with no `revisions`) changes nothing in state, as before.
+observed: { sort: /time, show: 5, newest-first: true }
 
 # Doubts, from the document and from the live probe of 2026-12-04 (see docs/09-verification.md):
 #   - The most `MaxPageSize` allows is not known: 1000 was accepted with three revisions, so a cap below that

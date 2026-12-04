@@ -443,6 +443,10 @@ pub struct Listing {
     /// In a list in groups, what each group the response had keeps of itself (`list.keep`, as name and value), a group
     /// with no items included: the places Roblox has for this experience ([`ListRead::groups`]).
     pub groups: Vec<Vec<(String, Value)>>,
+    /// Why the read is not the whole of what Roblox lists though every page had its list of items (a full page
+    /// in the one-page form, an offset not proven against its total, the pages used up), when it is not: an item
+    /// that is not among `items` is not shown to be gone, as with a [`Gap`].
+    pub partial: Option<String>,
 }
 
 /// As [`list_items_whole`], and also where the response lacked its list of items. A caller that
@@ -463,8 +467,15 @@ pub async fn list_items_noted<T: Transport, C: Clock>(
                 .to_owned(),
         });
     }
+    let partial: Vec<String> = read
+        .shortfalls
+        .iter()
+        .filter(|(_, shortfall)| shortfall.is_partial())
+        .map(|(_, shortfall)| shortfall.describe())
+        .collect();
     Ok(Listing {
         items: read.items,
+        partial: (!partial.is_empty()).then(|| partial.join("; ")),
         gap: read.gap,
         unlisted: read.unlisted,
         groups: read.groups,
@@ -545,6 +556,42 @@ pub enum Shortfall {
         pointer: String,
         group: Option<usize>,
     },
+}
+
+impl Shortfall {
+    /// What the read fell short of, in words.
+    pub fn describe(&self) -> String {
+        match self {
+            Shortfall::RowWithoutId => {
+                "a row of the list had no usable ID, so it is not counted".to_owned()
+            }
+            Shortfall::PageLimit(pages) => {
+                format!("only the first {pages} pages were read, so there may be more than these")
+            }
+            Shortfall::PageFull { rows, size } => format!(
+                "the list is read as one page of {size} and this page was full ({rows} rows), so there may be more that one call cannot reach"
+            ),
+            Shortfall::Unproven(why) => why.clone(),
+            Shortfall::NoList { pointer, group } => match group {
+                None => format!(
+                    "the response had no `{pointer}` list, so what it holds could not be read in full"
+                ),
+                Some(group) => format!(
+                    "the response had no `{pointer}` list in group {group}, so what it holds could not be read in full"
+                ),
+            },
+        }
+    }
+
+    /// The read stopped short of the rows Roblox lists, though what it did read had every page's list: a full
+    /// page, an offset not proven against its total, or the pages an observed kind may read used up. An item
+    /// the read does not show may be among the rows it did not reach.
+    pub fn is_partial(&self) -> bool {
+        matches!(
+            self,
+            Shortfall::PageLimit(_) | Shortfall::PageFull { .. } | Shortfall::Unproven(_)
+        )
+    }
 }
 
 impl ListRead {

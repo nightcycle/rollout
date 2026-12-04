@@ -1346,7 +1346,9 @@ pub fn no_parent_bound_reason(section: &str, parent: &str) -> String {
 /// show are bound under their labels, so that `rollout outputs` lists them, and none is written to the project.
 /// State keeps only what is shown: whenever the read of a place (an asset's history) was complete, the items
 /// of the kind bound for that place and no longer shown are unbound. A read that was not complete (a place that
-/// could not be listed, a row with no ID, the pages the kind may read used up) changes nothing for its place.
+/// could not be listed, a row with no ID, the pages the kind may read used up) changes nothing for its place,
+/// unless the kind lists the newest first (`observed.newest-first`) and the only shortfall is a full page or the
+/// page bound: the items shown are then the newest there are, and are kept like those of a whole read.
 async fn import_observed<T: Transport, C: Clock>(
     client: &Client<T, C>,
     input: &ImportInput<'_>,
@@ -1403,7 +1405,9 @@ async fn import_observed<T: Transport, C: Clock>(
                 property: None,
                 reason: format!("could not be listed{place}: {why}"),
             });
-        } else if let Some(why) = &observation.incomplete {
+        } else if let Some(why) = &observation.incomplete
+            && !observation.newest_known
+        {
             every_place_complete = false;
             result.skipped.push(SkippedImport {
                 address: section.to_owned(),
@@ -1413,6 +1417,17 @@ async fn import_observed<T: Transport, C: Clock>(
                 ),
             });
         } else {
+            // A read that stopped short of an end the kind's order puts at the old items (`newest_known`) binds the
+            // items shown, as a whole read does: the count says "at least", and state keeps what plan shows.
+            if let Some(why) = &observation.incomplete {
+                result.skipped.push(SkippedImport {
+                    address: section.to_owned(),
+                    property: None,
+                    reason: format!(
+                        "the list{place} was not read in full ({why}); it lists the newest first, so the ones shown are the newest there are, and state keeps those and lets go of the rest"
+                    ),
+                });
+            }
             for item in &observation.shown {
                 kept.insert(format!("{prefix}{}", item.label));
                 result.bindings.push(Binding {

@@ -112,6 +112,8 @@ mod settle_tests;
 #[cfg(test)]
 mod shared_source_tests;
 #[cfg(test)]
+mod short_list_tests;
+#[cfg(test)]
 mod signal_id_tests;
 #[cfg(test)]
 mod spending_tests;

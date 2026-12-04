@@ -44,6 +44,12 @@ pub struct Observation {
     /// what it says of how many there are; the items shown are the newest of those read. `None` when every page
     /// was read to its end and every row counted.
     pub incomplete: Option<String>,
+    /// The read is not whole, but only because a page was full or the pages it may read were used up, and the
+    /// kind lists the newest items first (`observed.newest-first`): the items read, and so the ones shown, are the
+    /// newest there are. The count still says "at least". For state they are as good as a whole read: import keeps
+    /// the items shown and lets go of the others. False when the read was whole (then `incomplete` is `None`) and
+    /// when anything else is wrong with it (a row with no ID, a page with no list, an offset not proven).
+    pub newest_known: bool,
 }
 
 /// One item of a report, with every value that can be read of it.
@@ -205,6 +211,7 @@ pub async fn observe_kind<T: Transport, C: Clock>(
         items: Vec::new(),
         failed: Some(why),
         incomplete: None,
+        newest_known: false,
     };
     let mut ctx = ContextRead::default();
     let mut places: Vec<String> = Vec::new();
@@ -314,6 +321,7 @@ pub async fn observe_kind<T: Transport, C: Clock>(
             items,
             failed: None,
             incomplete: incomplete_of(&read, value.unwrap_or("")),
+            newest_known: observed.newest_first && newest_known_of(&read, value.unwrap_or("")),
         });
     }
     out
@@ -348,6 +356,26 @@ fn label_for(
     label
 }
 
+/// The read of one place stopped short, and only because a page was full or the pages it may read were used up:
+/// nothing else is missing from what was read there ([`ListRead::shortfalls`]). Only a kind that lists the newest
+/// items first may take what was read for the newest there are.
+fn newest_known_of(read: &ListRead, place: &str) -> bool {
+    let here: Vec<&Shortfall> = read
+        .shortfalls
+        .iter()
+        .filter(|(at, _)| at == place)
+        .map(|(_, shortfall)| shortfall)
+        .collect();
+    !here.is_empty()
+        && here.iter().all(|shortfall| {
+            matches!(
+                shortfall,
+                Shortfall::PageFull { .. } | Shortfall::PageLimit(_)
+            )
+        })
+        && read.gap.is_none()
+}
+
 /// Why a read of one place is not the whole of what Roblox lists there, from what the read fell short of
 /// ([`ListRead::shortfalls`], where a list with no scope is the place `""`). `None` when it was whole.
 fn incomplete_of(read: &ListRead, place: &str) -> Option<String> {
@@ -355,26 +383,7 @@ fn incomplete_of(read: &ListRead, place: &str) -> Option<String> {
         .shortfalls
         .iter()
         .filter(|(at, _)| at == place)
-        .map(|(_, shortfall)| match shortfall {
-            Shortfall::RowWithoutId => {
-                "a row of the list had no usable ID, so it is not counted".to_owned()
-            }
-            Shortfall::PageLimit(pages) => format!(
-                "only the first {pages} pages were read, so there may be more than these"
-            ),
-            Shortfall::PageFull { rows, size } => format!(
-                "the list is read as one page of {size} and this page was full ({rows} rows), so there may be more that one call cannot reach"
-            ),
-            Shortfall::Unproven(why) => why.clone(),
-            Shortfall::NoList { pointer, group } => match group {
-                None => format!(
-                    "the response had no `{pointer}` list, so what it holds could not be read in full"
-                ),
-                Some(group) => format!(
-                    "the response had no `{pointer}` list in group {group}, so what it holds could not be read in full"
-                ),
-            },
-        })
+        .map(|(_, shortfall)| shortfall.describe())
         .collect();
     (!reasons.is_empty()).then(|| reasons.join("; "))
 }

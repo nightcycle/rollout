@@ -836,6 +836,7 @@ fn a_report_of_a_place_that_failed_says_why_and_a_short_one_does_not_say_newest(
         items: Vec::new(),
         failed: Some("HTTP 500".to_owned()),
         incomplete: None,
+        newest_known: false,
     };
     assert_eq!(failed.lines(), ["  asset 9: could not be listed: HTTP 500"]);
     let json = failed.to_json();
@@ -1082,6 +1083,36 @@ async fn an_import_of_an_asset_with_2500_versions_holds_five_and_reads_no_more_p
         "{:?}",
         kept_versions(&state)
     );
+}
+
+#[tokio::test]
+async fn an_asset_history_at_its_page_bound_changes_nothing_in_state() {
+    // The order of asset versions is not documented and was not probed (`observed.newest-first` is not set for
+    // them), so a history cut at the page bound is not known to hold the newest: state is left as it is.
+    let env = Env::new("bound-changes-nothing");
+    env.versions("123", listing(run_of("123", 1, 3)));
+    let mut state = bound(&[("logo", "123")]);
+    let first = run_import(&env, &state).await;
+    crate::import::apply_to_state(&mut state, &first);
+    assert_eq!(kept_versions(&state).len(), 3);
+
+    let env = Env::new("bound-changes-nothing-again");
+    long_history(&env, "123", 50);
+    let second = run_import(&env, &state).await;
+    assert!(second.unbound.is_empty(), "{:?}", second.unbound);
+    assert!(
+        second
+            .bindings
+            .iter()
+            .all(|b| !b.address.starts_with("assetVersions.")),
+        "{:?}",
+        second.bindings
+    );
+    assert!(second.observed[0].incomplete.is_some());
+    assert!(!second.observed[0].newest_known);
+    let before = kept_versions(&state);
+    crate::import::apply_to_state(&mut state, &second);
+    assert_eq!(kept_versions(&state), before);
 }
 
 #[tokio::test]

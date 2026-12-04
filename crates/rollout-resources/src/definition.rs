@@ -62,6 +62,11 @@ pub struct ObservedDef {
     /// bounded, and when more remain the count is "at least" what was read ([`DEFAULT_OBSERVED_PAGES`] when
     /// the definition does not say).
     pub pages: usize,
+    /// Roblox lists the newest items first, so the first rows a read gets are the newest there are, however many
+    /// more there are behind them (`observed.newest-first`). Then a read that stopped short only because a page was
+    /// full or the page bound was reached still holds the newest items, and state may keep exactly the ones shown.
+    /// It is set only for a list whose order was seen to be newest first.
+    pub newest_first: bool,
 }
 
 /// How many pages of its list an observed kind reads for each value of its scope when its definition does not
@@ -2050,7 +2055,7 @@ fn parse_scope(value: &Value, loc: &str) -> Parsed<ScopeDef> {
     })
 }
 
-/// `observed`: `{ sort: /createTime, show: 5 }` ("A kind that is only observed" in `docs/13`).
+/// `observed`: `{ sort: /createTime, show: 5, pages: 3, newest-first: true }` ("A kind that is only observed" in `docs/13`).
 fn parse_observed(value: &Value) -> Parsed<ObservedDef> {
     let mut o = Obj::new(value, "observed")?;
     let sort = o.pointer("sort")?;
@@ -2086,8 +2091,14 @@ fn parse_observed(value: &Value) -> Parsed<ObservedDef> {
         }
         None => DEFAULT_OBSERVED_PAGES,
     };
+    let newest_first = o.boolean("newest-first")?.unwrap_or(false);
     o.finish()?;
-    Ok(ObservedDef { sort, show, pages })
+    Ok(ObservedDef {
+        sort,
+        show,
+        pages,
+        newest_first,
+    })
 }
 
 /// What is wrong with a kind that says `observed` ("A kind that is only observed" in `docs/13`): it is a report

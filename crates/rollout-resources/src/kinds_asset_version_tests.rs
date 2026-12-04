@@ -108,7 +108,8 @@ fn the_shape_is_a_report_on_the_versions_of_each_asset() {
         Some(ObservedDef {
             sort: Some("/createTime".to_owned()),
             show: 5,
-            pages: 3
+            pages: 3,
+            newest_first: false
         })
     );
 }
@@ -393,8 +394,20 @@ fn observed_says_how_many_to_show_and_what_orders_them() {
         Some(ObservedDef {
             sort: None,
             show: 3,
-            pages: DEFAULT_OBSERVED_PAGES
+            pages: DEFAULT_OBSERVED_PAGES,
+            newest_first: false
         })
+    );
+    // The order of a list is said only where it was seen: nothing says it by default.
+    assert!(!definition.observed.unwrap().newest_first);
+    let definition = load(&inline("observed: { show: 3, newest-first: true }\n", "")).unwrap();
+    assert!(definition.observed.unwrap().newest_first);
+    assert!(
+        load(&inline(
+            "observed: { show: 3, newest-first: yes please }\n",
+            ""
+        ))
+        .is_err()
     );
     let definition = load(&inline("observed: { sort: /createTime, show: 1 }\n", "")).unwrap();
     assert_eq!(
@@ -499,6 +512,7 @@ fn the_contract_finds_a_sort_pointer_the_response_does_not_have() {
         sort: Some("/madeAt".to_owned()),
         show: 5,
         pages: 3,
+        newest_first: false,
     });
     let problems = validate(&definition, &Spec::embedded().unwrap());
     assert_eq!(problems.len(), 1, "{problems:?}");
