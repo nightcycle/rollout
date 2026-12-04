@@ -24,6 +24,7 @@ use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
 
 use crate::apply::show_value;
+use crate::observed::{observe_kind, observed_values};
 use crate::plan::identifying_source;
 use crate::project::{
     Environment, INCLUDE_KEY, Origins, Project, get_path, leaves_for, remove_path, set_path,
@@ -90,6 +91,9 @@ pub struct ImportResult {
     /// What import did that is worth saying and is not a skip: the value it wrote is not the one
     /// Roblox reports now. See [`ImportNote`].
     pub notes: Vec<ImportNote>,
+    /// What was found of each kind that is only observed: every item of it is bound (in `bindings`) and none
+    /// is in `sections`. See [`crate::observed`].
+    pub observed: Vec<crate::observed::Observation>,
     pub warnings: Warnings,
 }
 
@@ -390,6 +394,7 @@ async fn import_checked<T: Transport, C: Clock>(
         files: Vec::new(),
         skipped: Vec::new(),
         notes: Vec::new(),
+        observed: Vec::new(),
         warnings: Warnings::new(),
     };
     for definition in input.definitions {
@@ -456,6 +461,11 @@ async fn import_checked<T: Transport, C: Clock>(
         }
 
         let section = definition.section.as_deref().unwrap_or(&definition.kind);
+        // A kind that is only observed is bound and reported, and never written to the project.
+        if definition.observed.is_some() {
+            import_observed(client, input, definition, section, &mut result).await;
+            continue;
+        }
         let context = ReadContext {
             experience_id: input.universe,
             parent_id: match definition.parent.as_deref() {
@@ -1320,6 +1330,67 @@ fn join_with_and(items: &[String]) -> String {
 
 /// What a person knows the item by: the text the kind's label rule reads from it, when it reads
 /// one and the item has it.
+/// Why import finds nothing of a kind that is only observed when state binds none of its parent's items: its
+/// list is made for each of them (`list.scope.of-parent`).
+pub fn no_parent_bound_reason(section: &str, parent: &str) -> String {
+    format!(
+        "no {parent} is bound in state, so there is nothing to list {section} for: adopt one with rollout state bind (or create one with rollout apply), then import again"
+    )
+}
+
+/// Import of a kind that is only observed ("A kind that is only observed" in `docs/13`): every item found is
+/// bound under its label, so that `rollout outputs` lists it, and none is written to the project. The
+/// report keeps the newest ones for the person to see.
+async fn import_observed<T: Transport, C: Clock>(
+    client: &Client<T, C>,
+    input: &ImportInput<'_>,
+    definition: &Definition,
+    section: &str,
+    result: &mut ImportResult,
+) {
+    let parent = definition.parent.as_deref().unwrap_or("item");
+    if observed_values(input.definitions, definition, input.state).is_some_and(|v| v.is_empty()) {
+        result.skipped.push(SkippedImport {
+            address: section.to_owned(),
+            property: None,
+            reason: no_parent_bound_reason(section, parent),
+        });
+        return;
+    }
+    let observations = observe_kind(
+        client,
+        input.definitions,
+        definition,
+        input.state,
+        input.universe,
+        &mut result.warnings,
+    )
+    .await;
+    for observation in observations {
+        if let Some(why) = &observation.failed {
+            let place = observation
+                .place
+                .as_ref()
+                .map_or_else(String::new, |(property, value)| {
+                    format!(" for {property} {value}")
+                });
+            result.skipped.push(SkippedImport {
+                address: section.to_owned(),
+                property: None,
+                reason: format!("could not be listed{place}: {why}"),
+            });
+        } else {
+            result
+                .bindings
+                .extend(observation.items.iter().map(|(label, id)| Binding {
+                    address: format!("{section}.{label}"),
+                    id: id.clone(),
+                }));
+        }
+        result.observed.push(observation);
+    }
+}
+
 fn item_name(definition: &Definition, sources: &Sources) -> Option<String> {
     let reference = definition.label.as_ref()?.from.as_ref()?;
     let json = sources.get(&reference.source)?;

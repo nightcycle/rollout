@@ -3,7 +3,7 @@
 use crate::definition::{Definition, DefinitionError};
 
 /// Each built-in file as `(kind, text)`, in the order `builtin` returns them.
-const FILES: [(&str, &str); 33] = [
+const FILES: [(&str, &str); 34] = [
     (
         "experience",
         include_str!(concat!(
@@ -115,6 +115,14 @@ const FILES: [(&str, &str); 33] = [
         include_str!(concat!(
             env!("CARGO_MANIFEST_DIR"),
             "/../../resources/asset.yml"
+        )),
+    ),
+    // After the asset it belongs to: a version is listed for each asset state binds.
+    (
+        "assetVersion",
+        include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../resources/asset-version.yml"
         )),
     ),
     (

@@ -42,6 +42,22 @@ pub struct Definition {
     /// A valid label for the generated reference, only for a kind with `id: label`.
     /// Whole numbers in YAML are stored as text. This does not affect resource behaviour.
     pub example_label: Option<String>,
+    /// The kind is a report: Roblox's record of something, shown by the plan and by import and never
+    /// written ("A kind that is only observed" in `docs/13`).
+    pub observed: Option<ObservedDef>,
+}
+
+/// What a kind's `observed` key says: how much of the report a person is shown ("A kind that is only
+/// observed" in `docs/13`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ObservedDef {
+    /// Pointer, within an item, to the time that orders the items, newest first: an RFC 3339 text. An item
+    /// with no time that can be read comes after every item that has one, in the order Roblox listed them.
+    /// Without it the items are shown in the order Roblox listed them.
+    pub sort: Option<String>,
+    /// How many items the plan and import show for each value of the list's scope (or for the whole list,
+    /// when it has none), the first ones after sorting. The rest are counted.
+    pub show: usize,
 }
 
 impl Definition {
@@ -50,6 +66,21 @@ impl Definition {
         let value: Value =
             serde_yaml_ng::from_str(text).map_err(|e| DefinitionError::Yaml(e.to_string()))?;
         parse_definition(&value)
+    }
+
+    /// For a list made once for each item of the kind's `parent` that state binds (`list.scope.of-parent`): the
+    /// key of the section the parent's items are in, which state's addresses begin with. `None` for any other
+    /// kind, and when `definitions` has no kind of the parent's name.
+    pub fn parent_section<'a>(&self, definitions: &'a [Definition]) -> Option<&'a str> {
+        if !self.list.as_ref()?.scope.as_ref()?.of_parent {
+            return None;
+        }
+        let parent = self.parent.as_deref()?;
+        let found = definitions.iter().find(|d| d.kind == parent)?;
+        if found.singleton {
+            return Some(found.kind.as_str());
+        }
+        Some(found.section.as_deref().unwrap_or(found.kind.as_str()))
     }
 
     /// Whether an item's Roblox ID is the name it has in the project (`id: label`).
@@ -150,6 +181,10 @@ pub struct ScopeDef {
     /// The property is a `uuid`: the values are kept in one form (lower case), wherever they come from, so
     /// that a table written two ways is one table. Set when the definition is loaded.
     pub uuid: bool,
+    /// The values are the IDs of the items of the kind's `parent` that state binds (`of-parent`), not the
+    /// project's values of a property: Roblox has no list of the parent's items, and the kind's own
+    /// items are never named by the project. The kind then needs no `id: pieces`.
+    pub of_parent: bool,
 }
 
 impl ListDef {
@@ -887,7 +922,14 @@ pub(crate) fn pieces_problems(definition: &Definition) -> Vec<CreateIdProblem> {
     {
         let member = format!("/{}", scope.property);
         let at = "list.scope.property";
-        if !pieces {
+        if scope.of_parent {
+            if definition.parent.is_none() {
+                say(
+                    "list.scope.of-parent",
+                    "a list made for each item of the parent needs a `parent`".to_owned(),
+                );
+            }
+        } else if !pieces {
             say(
                 "list.scope",
                 "a list made for each value takes the value back out of the IDs state holds, so the kind has `id: pieces`"
@@ -1466,6 +1508,7 @@ fn parse_definition(value: &Value) -> Parsed<Definition> {
     let remove_value = o.raw("remove");
     let order_value = o.raw("order");
     let id_value = o.raw("id");
+    let observed_value = o.raw("observed");
     let example_label = match o.raw("example-label") {
         None => None,
         Some(Value::String(text)) => Some(text.clone()),
@@ -1581,6 +1624,7 @@ fn parse_definition(value: &Value) -> Parsed<Definition> {
         }
     }
 
+    let observed = observed_value.map(parse_observed).transpose()?;
     let definition = Definition {
         kind,
         section,
@@ -1597,7 +1641,11 @@ fn parse_definition(value: &Value) -> Parsed<Definition> {
         order,
         id,
         example_label,
+        observed,
     };
+    if let Some(problem) = observed_problems(&definition).into_iter().next() {
+        return invalid(problem.location, problem.message);
+    }
     // An ID of pieces, a list made for each value and `$id.<n>` agree with each other, or a call would
     // be made with a piece that is not there.
     if let Some(problem) = pieces_problems(&definition).into_iter().next() {
@@ -1814,6 +1862,7 @@ fn parse_scope(value: &Value, loc: &str) -> Parsed<ScopeDef> {
     let param = o.required_string("param")?;
     let property_loc = o.at("property");
     let property = o.required_string("property")?;
+    let of_parent = o.boolean("of-parent")?.unwrap_or(false);
     o.finish()?;
     if !valid_context_name(&property) {
         return invalid(
@@ -1825,7 +1874,116 @@ fn parse_scope(value: &Value, loc: &str) -> Parsed<ScopeDef> {
         param,
         property,
         uuid: false,
+        of_parent,
     })
+}
+
+/// `observed`: `{ sort: /createTime, show: 5 }` ("A kind that is only observed" in `docs/13`).
+fn parse_observed(value: &Value) -> Parsed<ObservedDef> {
+    let mut o = Obj::new(value, "observed")?;
+    let sort = o.pointer("sort")?;
+    let show_loc = o.at("show");
+    let show = match o.raw("show") {
+        Some(Value::Number(number)) => match number.as_u64() {
+            Some(n) if n >= 1 => n as usize,
+            _ => {
+                return invalid(show_loc, "expected a whole number of one or more");
+            }
+        },
+        Some(other) => {
+            return invalid(
+                show_loc,
+                format!("expected a whole number, found {}", describe(other)),
+            );
+        }
+        None => return invalid(show_loc, "required key is missing"),
+    };
+    o.finish()?;
+    Ok(ObservedDef { sort, show })
+}
+
+/// What is wrong with a kind that says `observed` ("A kind that is only observed" in `docs/13`): it is a report
+/// of what Roblox lists, so it has a `list` to read from and nothing that writes, and a value in it that a
+/// project could set would be a way to write to what the report shows.
+pub(crate) fn observed_problems(definition: &Definition) -> Vec<CreateIdProblem> {
+    let mut out = Vec::new();
+    let Some(observed) = &definition.observed else {
+        return out;
+    };
+    let mut say = |location: &str, message: String| {
+        out.push(CreateIdProblem {
+            location: location.to_owned(),
+            message,
+        });
+    };
+    if definition.singleton {
+        say("observed", "a singleton is not a list to report".to_owned());
+    }
+    if definition.list.is_none() {
+        say(
+            "observed",
+            "a report is made of what the `list` returns, so the kind needs a `list`".to_owned(),
+        );
+    }
+    if definition.create.is_some() {
+        say(
+            "create",
+            "an observed kind is never written, so it has no `create`".to_owned(),
+        );
+    }
+    if !definition.update.is_empty() {
+        say(
+            "update",
+            "an observed kind is never written, so it has no `update`".to_owned(),
+        );
+    }
+    if !matches!(definition.remove, RemoveDef::None) {
+        say(
+            "remove",
+            "an observed kind is never written, so it has no `remove` call".to_owned(),
+        );
+    }
+    if definition.order.is_some() {
+        say(
+            "order",
+            "an observed kind is never written, so it has no `order`".to_owned(),
+        );
+    }
+    if definition.id_is_label() {
+        say(
+            "id",
+            "an observed kind is not named by the project, so it has no `id: label`".to_owned(),
+        );
+    }
+    if !definition.context.is_empty() {
+        say(
+            "context",
+            "an observed kind's list is read with nothing but its scope, so it has no `context`"
+                .to_owned(),
+        );
+    }
+    for (name, property) in &definition.properties {
+        let writes = !property.write.is_empty()
+            || !property.write_when.is_empty()
+            || !property.flag_writes.is_empty();
+        if writes {
+            say(
+                &format!("properties.{name}.write"),
+                "an observed kind is never written, so no property of it has a `write`".to_owned(),
+            );
+        } else if !property.read_only {
+            say(
+                &format!("properties.{name}.read-only"),
+                "every property of an observed kind is `read-only: true`: nothing in the project may set one".to_owned(),
+            );
+        }
+    }
+    if let Some(sort) = &observed.sort
+        && !sort.starts_with('/')
+    {
+        say("observed.sort", "a pointer starts with `/`".to_owned());
+    }
+    out
 }
 
 /// `list.keep`: what an item keeps of the group it sits in, as a mapping from the name the kept

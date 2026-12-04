@@ -672,6 +672,30 @@ assets:
 | `moderation` | enum | `reviewing`, `rejected`, `approved` |  | read-only |
 | `revisionTime` | time |  |  | read-only |
 
+## `assetVersions`
+
+The versions of an asset: its history, reported and never written.
+
+A project does not name these: the section is reported and never written, and a project that has it is refused. Each item's label is rollout's, derived by `rollout import` from `item` at `/path` in lower camel case; it is what `rollout outputs` lists the item under.
+
+`rollout plan` and `rollout import` read these for each asset that state binds, and show the 5 newest of each, newest first by `/createTime` with a count. `rollout import` binds every one in state, so that `rollout outputs` lists them, and writes none of them to `rollout.yml`.
+rollout never creates, changes or removes one.
+
+```yaml
+# assetVersions is reported and never written: leave it out of rollout.yml.
+```
+
+| Property | Type | Values | Default | Notes |
+|---|---|---|---|---|
+| `asset` | string |  |  | read-only |
+| `path` | string |  |  | read-only |
+| `published` | boolean |  | `false` | read-only; Roblox leaves it out while unset |
+| `createTime` | time |  |  | read-only |
+| `moderation` | enum | `reviewing`, `rejected`, `approved` |  | read-only |
+| `creator.user` | string |  |  | read-only; Roblox leaves it out while unset |
+| `creator.group` | string |  |  | read-only; Roblox leaves it out while unset |
+| `creator.experience` | string |  |  | read-only; Roblox leaves it out while unset |
+
 ## `configs`
 
 A named config repository whose published runtime settings are replaced through a draft.

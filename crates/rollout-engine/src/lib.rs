@@ -9,6 +9,7 @@ mod groups;
 mod idempotency;
 pub mod import;
 mod leftover;
+pub mod observed;
 mod other_tables;
 pub mod plan;
 pub mod project;
@@ -22,6 +23,8 @@ mod ad_tests;
 mod add_only_tests;
 #[cfg(test)]
 mod asset_tests;
+#[cfg(test)]
+mod asset_version_tests;
 #[cfg(test)]
 mod config_tests;
 #[cfg(test)]
@@ -139,8 +142,9 @@ pub use doctor::{
 pub use import::{
     Binding, ImportInput, ImportNote, ImportOptions, ImportResult, ImportedFile, LeftAlone, Merged,
     SkippedImport, apply_to_state, import, import_in_project, import_staged, merge_into_sections,
-    merge_into_sections_for, merge_into_written_for, unnamed_scope_reason,
+    merge_into_sections_for, merge_into_written_for, no_parent_bound_reason, unnamed_scope_reason,
 };
+pub use observed::{Observation, ObservedItem, observe_kind, observed_values};
 pub use other_tables::{
     OtherTables, tables_of_other_environments, tables_of_other_environments_from,
 };

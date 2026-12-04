@@ -959,6 +959,18 @@ fn builtins_generate_in_order_every_example_parses_and_repository_page_is_curren
         }
     }
     for (definition, yaml) in definitions.iter().zip(examples) {
+        // A kind that is only observed is never written: its example is a comment saying so.
+        if definition.observed.is_some() {
+            assert_eq!(
+                yaml,
+                format!(
+                    "# {} is reported and never written: leave it out of rollout.yml.
+",
+                    coverage::section(definition)
+                )
+            );
+            continue;
+        }
         assert_example(definition, yaml);
         if definition.id_is_label() {
             let project = Project::from_yaml_str(&format!(

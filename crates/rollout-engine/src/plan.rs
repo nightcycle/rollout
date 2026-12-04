@@ -72,6 +72,10 @@ pub struct Plan {
     /// create for it now. The ones a resource holds back are on that resource, and
     /// [`Plan::pending_creates`] counts both. In address order.
     pub unsettled: Vec<UnsettledCreate>,
+    /// What was found of each kind that is only observed (`observed` in its definition): for each asset state
+    /// binds, the newest versions and how many there are. Nothing in it is a change, and apply does nothing
+    /// with it. Empty when no kind is observed, and in a plan made to be applied. See [`crate::observed`].
+    pub observed: Vec<crate::observed::Observation>,
 }
 
 /// A create an earlier run started and never recorded, which no resource of the plan holds back
@@ -430,13 +434,24 @@ impl Plan {
             .iter()
             .map(|entry| json!({"address": entry.address, "reason": entry.reason}))
             .collect();
-        json!({
+        let mut value = json!({
             "universe": self.universe,
             "resources": resources,
             "orders": orders,
             "unsettledCreates": unsettled,
             "warnings": warnings,
-        })
+        });
+        // Only when a kind is observed and something was read, as `spendsMoney` is: a plan of a project
+        // with no such kind has no such key.
+        if !self.observed.is_empty() {
+            value["observed"] = Value::Array(
+                self.observed
+                    .iter()
+                    .map(crate::observed::Observation::to_json)
+                    .collect(),
+            );
+        }
+        value
     }
 }
 
@@ -2559,7 +2574,9 @@ pub async fn plan_for_apply<T: Transport, C: Clock, S: StateStore>(
         }
         LockSeen::Free | LockSeen::Expired { .. } => {}
     }
-    let mut plan = plan_with(client, input, sealing).await?;
+    // What an observed kind would report is no part of a plan that is going to be applied: nothing is applied
+    // for it, and its lists are not read for nothing.
+    let mut plan = plan_inner(client, input, sealing, false).await?;
     plan.lock = Some(lock);
     Ok(plan)
 }
@@ -2570,6 +2587,16 @@ pub async fn plan_with<T: Transport, C: Clock>(
     client: &Client<T, C>,
     input: &PlanInput<'_>,
     sealing: &Sealing<'_>,
+) -> Result<Plan, EngineError> {
+    plan_inner(client, input, sealing, true).await
+}
+
+/// As [`plan_with`], and `observing` says whether a kind that is only observed is read for the report.
+async fn plan_inner<T: Transport, C: Clock>(
+    client: &Client<T, C>,
+    input: &PlanInput<'_>,
+    sealing: &Sealing<'_>,
+    observing: bool,
 ) -> Result<Plan, EngineError> {
     // An ID that state holds with its table in capitals is the ID with the table in small letters: the
     // plan compares and lists the one form ("A table written two ways is one table" in `docs/13`).
@@ -2583,9 +2610,9 @@ pub async fn plan_with<T: Transport, C: Clock>(
             other_tables: input.other_tables,
             unknown_tables: input.unknown_tables,
         };
-        return plan_checked(client, &canonical, sealing).await;
+        return plan_checked(client, &canonical, sealing, observing).await;
     }
-    plan_checked(client, input, sealing).await
+    plan_checked(client, input, sealing, observing).await
 }
 
 /// `state` with each ID of a kind whose list is made for each `uuid` written in its one form (lower case), or
@@ -2617,6 +2644,7 @@ async fn plan_checked<T: Transport, C: Clock>(
     client: &Client<T, C>,
     input: &PlanInput<'_>,
     sealing: &Sealing<'_>,
+    observing: bool,
 ) -> Result<Plan, EngineError> {
     let known: Vec<&str> = input
         .definitions
@@ -2658,6 +2686,27 @@ async fn plan_checked<T: Transport, C: Clock>(
             continue;
         }
 
+        // A kind that is only observed is not named by the project: a section for it is a way to ask for a
+        // write, and it is refused before anything is read ("A kind that is only observed" in `docs/13`).
+        if definition.observed.is_some() {
+            let empty = match section {
+                Value::Null => true,
+                Value::Object(map) => map.is_empty(),
+                _ => false,
+            };
+            if !empty {
+                return Err(EngineError::Invalid {
+                    location: section_key.to_owned(),
+                    message: format!(
+                        "{section_key} is what Roblox reports of each {parent} rollout manages, and rollout never writes it: remove the section from rollout.yml (`rollout plan` shows the newest {kind} items, and `rollout import` binds them in state)",
+                        parent = definition.parent.as_deref().unwrap_or("item"),
+                        kind = definition.kind,
+                    ),
+                });
+            }
+            checked.push((definition, section_key, Vec::new()));
+            continue;
+        }
         let labels: Vec<(&String, &Value)> = match section {
             Value::Null => Vec::new(),
             Value::Object(map) => map.iter().collect(),
@@ -2715,10 +2764,28 @@ async fn plan_checked<T: Transport, C: Clock>(
     let mut resources = Vec::new();
     let mut orders = Vec::new();
     let mut contexts: Vec<(String, ContextValues)> = Vec::new();
+    let mut observed: Vec<crate::observed::Observation> = Vec::new();
     for (definition, section_key, parsed) in &checked {
         let definition = *definition;
         let section_key = *section_key;
         let mut cache = ContextCache::new();
+        // A kind that is only observed has no item of the project and none to remove: it is read for the report.
+        if definition.observed.is_some() {
+            if observing {
+                observed.extend(
+                    crate::observed::observe_kind(
+                        client,
+                        input.definitions,
+                        definition,
+                        input.state,
+                        input.universe,
+                        &mut warnings,
+                    )
+                    .await,
+                );
+            }
+            continue;
+        }
         if definition.singleton {
             for (_, address, desired) in parsed {
                 resources.push(
@@ -3437,6 +3504,7 @@ async fn plan_checked<T: Transport, C: Clock>(
         contexts,
         lock: None,
         unsettled,
+        observed,
     })
 }
 

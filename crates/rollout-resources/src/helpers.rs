@@ -306,9 +306,18 @@ pub fn scope_values<'a>(
             _ => None,
         })
         .map(one_form);
+    // The IDs of the parent's items are the values themselves; the IDs of the kind's own items carry
+    // theirs as a piece.
+    let of_parent = list.scope.as_ref().is_some_and(|scope| scope.of_parent);
     let from_state = ids
         .into_iter()
-        .filter_map(|id| list.scope_of_id(id))
+        .filter_map(|id| {
+            if of_parent {
+                Some(id.to_owned())
+            } else {
+                list.scope_of_id(id)
+            }
+        })
         .map(one_form);
     for value in from_project.chain(from_state) {
         if !value.is_empty() && !out.contains(&value) {

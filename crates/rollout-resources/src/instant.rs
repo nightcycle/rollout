@@ -43,6 +43,12 @@ fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
     era * 146_097 + doe - 719_468
 }
 
+/// The moment an RFC 3339 text names, as something that orders: whole seconds and nanoseconds, so that two
+/// spellings of one moment are equal. `None` when the text is not one.
+pub fn instant_key(text: &str) -> Option<(i64, u32)> {
+    parse_instant(text).map(|instant| (instant.seconds, instant.nanos))
+}
+
 /// Read an RFC 3339 date and time, such as `2026-12-20T18:00:00Z` or
 /// `2026-12-20T13:00:00.5-05:00`. `None` when it is not one.
 pub(crate) fn parse_instant(text: &str) -> Option<Instant> {

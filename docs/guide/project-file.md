@@ -130,7 +130,7 @@ Changing the setting does not move existing state. Run `rollout state push --env
 
 ## Sections and properties
 
-Each section holds one kind of resource. There are thirty-three built-in kinds. The [resource reference](reference.md) lists every built-in section and property, its type, allowed values, default, cookie requirements and lifecycle, with YAML examples. It is generated from the definitions in `resources/`. The [README coverage table](../../README.md#what-rollout-implements-today) marks the properties that completed a write/read-back round trip in the sandbox on 2026-12-01 as `verified`; the rest remain `documented` or `probed`.
+Each section holds one kind of resource. There are thirty-four built-in kinds. The [resource reference](reference.md) lists every built-in section and property, its type, allowed values, default, cookie requirements and lifecycle, with YAML examples. It is generated from the definitions in `resources/`. The [README coverage table](../../README.md#what-rollout-implements-today) marks the properties that completed a write/read-back round trip in the sandbox on 2026-12-01 as `verified`; the rest remain `documented` or `probed`.
 
 There are two shapes of section.
 
@@ -516,6 +516,27 @@ homepagePersonalizations:
 - **A configuration is not created.** Roblox assigns its ID, which here is the label, and the document says a create deactivates the active configuration and starts new statistics. Make one in Creator Hub and run `rollout import`. If another configuration becomes active, the label in the file is no longer an item: the plan says `<id> does not exist on Roblox, and rollout cannot create a homepagePersonalization`, and `rollout import` finds the new one.
 - **In doubt, and why.** The plan marks `image` in doubt: the document does not say which image types or sizes an upload accepts, what makes an upload fail, or whether a thumbnail whose image moderation rejects is still made. The upload's status has no failed state (the ID of a finished operation is nullable, which rollout reads as a failure), its aggregate status is a number the document does not explain (rollout never reads it), and the poll lists the finished operations only, so an operation that fails and is never listed is waited for until the five minutes end. The upload's rate is 50 a minute.
 - **What has not been run.** The personalization update and a configuration the sandbox does not have. `rollout state bind --file-is-current`, a label bound back to the old thumbnail of a replacement, a held record that waits for a person, and the first apply that records the identity of an `unread` file have not been run against Roblox (round 31). The upload, the poll, the list, the replacement and the delete ran on the sandbox on 2026-12-03, with images Roblox approved at once; a review that takes time or ends in a rejection was not seen.
+
+## An asset's history
+
+Status: **Proposed**, built 2026-12-04. Nothing here has been run against Roblox.
+
+Roblox keeps every version of an asset. rollout reports them and **never writes one**: there is no `assetVersions` section to write in `rollout.yml`, and a project that has one is refused before anything is read (`assetVersions is what Roblox reports of each asset rollout manages, and rollout never writes it: remove the section from rollout.yml`). Nothing in a project leads to a call that changes a version. A new version is made by changing an asset's `file`, as before.
+
+- **What the plan shows.** For each asset that state binds under `assets`, the newest five versions (newest first by the time each was made, since Roblox's document does not say what order it lists them in) and how many there are in all. It is a report, not a change: the summary line does not count it, and `--detailed-exitcode` is not affected by it.
+
+  ```text
+  Observed (rollout reads these and never writes them):
+    asset 123: 7 in all, the newest 5 shown
+      assets123Versions7 (assets/123/versions/7): published: true, createTime: 2026-12-01T10:07:00Z, moderation: approved, creator.user: 42
+      assets123Versions6 (assets/123/versions/6): published: false, createTime: 2026-12-01T10:06:00Z, moderation: approved, creator.user: 42
+  ```
+
+- **What import does.** `rollout import` binds **every** version of each bound asset in state, as `assetVersions.<label>`, and writes none to `rollout.yml`. The label is the version's path in camel case (`assets/123/versions/5` is `assets123Versions5`, since the document gives the number only in the path); the ID is the path. `rollout outputs` then lists them. Import does **not** download a past version's file.
+- **Only assets state binds.** Roblox lists an asset's versions and has no list of assets: bind an existing asset first (`rollout state bind assets.logo <id>`), or let `rollout apply` create it. With none bound, import says so and makes no call.
+- **A history that fails.** Roblox answers at most 50 versions a page and rollout follows every page. If one page fails, that asset's history is shown as `could not be listed: <why>`, with nothing of it, and the other assets are read as usual. It never fails the plan or the import.
+- **A damaged value.** A field of a version that is not the type the document says is shown as `unknown` for that version and property alone, with a warning.
+- **Rollback is not built.** The documented call that makes an older version current (`POST .../versions:rollback`, which takes the version's path) is not sent by anything. A later rollback would name one of these versions by the ID import bound.
 
 ## Creator Store products
 

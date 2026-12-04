@@ -1,0 +1,78 @@
+# The versions of an asset: its history, reported and never written.
+# The format is documented in docs/13-resource-definitions.md.
+#
+# Roblox's document has no call that creates, changes or removes a version on its own: a new
+# version is made by uploading to the asset (`asset.file`), and rolling back is a call of its own
+# that this kind does not make. So nothing here is written, and a project does not name a version:
+# `rollout plan` reports the newest versions of each asset state binds, and `rollout import` binds
+# every version it finds (so `rollout outputs` lists them) without writing them to rollout.yml.
+kind: assetVersion
+section: assetVersions
+parent: asset
+
+# The label is the version's path, in camel case: `assets/123/versions/5` is `assets123Versions5`.
+# The path is the only place the document gives the version number, and a number alone would not be
+# unique across assets. The ID is the path itself, as the document's rollback call takes it.
+label:
+  from: item:/path
+
+# Roblox lists the versions of one asset, and nothing lists the assets: the list is made once for
+# each asset that state binds under `assets` (`of-parent`), with the asset's ID in `assetId`.
+list:
+  op: GET apis/assets/v1/assets/{assetId}/versions
+  # The most the document allows (1 to 50; it defaults to 8).
+  params: { maxPageSize: 50 }
+  scope: { param: assetId, property: asset, of-parent: true }
+  items: /assetVersions
+  id: /path
+  page: { param: pageToken, next: /nextPageToken }
+
+# What a person is shown: the newest five versions of each asset, ordered by the time each was made
+# (the document says nothing of the order the list comes in), and how many there are in all.
+observed: { sort: /createTime, show: 5 }
+
+properties:
+  # The asset the version belongs to, kept from the call that listed it.
+  asset:
+    type: string
+    read: item:/asset
+    read-only: true
+  # The version's resource path, `assets/{assetId}/versions/{version}`: what a rollback names.
+  path:
+    type: string
+    read: item:/path
+    read-only: true
+  # The document says a version that omits `published` is not published.
+  published:
+    type: boolean
+    read: item:/published
+    omitted-when-unset: true
+    default: false
+    read-only: true
+  createTime:
+    type: time
+    read: item:/createTime
+    read-only: true
+  moderation:
+    type: enum
+    read: item:/moderationResult/moderationState
+    read-only: true
+    values:
+      - { name: reviewing, wire: Reviewing }
+      - { name: rejected, wire: Rejected }
+      - { name: approved, wire: Approved }
+  creator.user:
+    type: string
+    read: item:/creationContext/creator/userId
+    omitted-when-unset: true
+    read-only: true
+  creator.group:
+    type: string
+    read: item:/creationContext/creator/groupId
+    omitted-when-unset: true
+    read-only: true
+  creator.experience:
+    type: string
+    read: item:/creationContext/creator/experienceId
+    omitted-when-unset: true
+    read-only: true

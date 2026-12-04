@@ -872,6 +872,7 @@ async fn apply_still_skips_a_create_of_a_kind_that_has_none_when_the_plan_asks_f
             contexts: Vec::new(),
             lock: Some(crate::plan::LockSeen::Free),
             unsettled: Vec::new(),
+            observed: Vec::new(),
         };
         let input = ApplyInput {
             definitions: &definitions,

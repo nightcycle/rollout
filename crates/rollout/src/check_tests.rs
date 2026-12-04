@@ -708,7 +708,18 @@ fn no_filter_checks_every_builtin_kind_even_when_lists_fail() {
         result.json()["kinds"].as_array().unwrap().len(),
         rollout_resources::builtin().unwrap().len()
     );
-    assert!(result.requests.len() >= rollout_resources::builtin().unwrap().len());
+    // A kind whose list is made for each value the project names, or for each item of its parent, reads
+    // nothing without a project and its state (check says it is unavailable), so it makes no request.
+    let unlisted = rollout_resources::builtin()
+        .unwrap()
+        .iter()
+        .filter(|d| d.list.as_ref().is_some_and(|list| list.scope.is_some()))
+        .count();
+    assert!(
+        result.requests.len() >= rollout_resources::builtin().unwrap().len() - unlisted,
+        "{} requests",
+        result.requests.len()
+    );
 }
 
 #[test]
@@ -1703,7 +1714,14 @@ fn inline_check(
         ),
         Credentials::from_lookup(both_credentials),
     );
-    let kind = runtime.block_on(check_kind(&client, definition, "100", 5, project));
+    let kind = runtime.block_on(check_kind(
+        &client,
+        std::slice::from_ref(definition),
+        definition,
+        "100",
+        5,
+        project,
+    ));
     let report = Report {
         universe: "100".to_owned(),
         environment: None,
@@ -2068,4 +2086,27 @@ fn a_list_whose_last_page_has_a_cursor_ends_at_a_repeated_cursor_in_check_too() 
     assert!(result.out.contains("secrets"), "{}", result.out);
     assert!(!result.out.contains("came back twice"), "{}", result.out);
     assert_eq!(result.requests.len(), 3, "{:?}", result.requests);
+}
+
+#[test]
+fn a_history_has_nothing_to_read_without_a_project_and_asks_nothing() {
+    let project = Project::new();
+    let result = project.run(
+        &["--universe", "100", "--kind", "assetVersion"],
+        RoutedTransport::new(),
+    );
+    assert!(result.out.contains("assetVersions"), "{}", result.out);
+    assert!(result.out.contains("pass --project"), "{}", result.out);
+    assert!(result.requests.is_empty());
+}
+
+#[test]
+fn a_history_with_no_asset_bound_in_state_is_none_bound_and_asks_nothing() {
+    let project = Project::with_project();
+    let result = project.run(
+        &["--env", "production", "--kind", "assetVersion"],
+        RoutedTransport::new(),
+    );
+    assert!(result.out.contains("none bound in state"), "{}", result.out);
+    assert!(result.requests.is_empty());
 }

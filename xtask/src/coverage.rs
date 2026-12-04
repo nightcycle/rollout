@@ -72,6 +72,13 @@ pub(super) fn section(definition: &Definition) -> &str {
 }
 
 fn lifecycle(definition: &Definition) -> String {
+    // A report: read for each item of the parent, shown by the plan and import, bound by import, never written.
+    if definition.observed.is_some() {
+        return format!(
+            "Can be listed. Reported only: rollout reads these for each {parent} state binds, shows the newest in `rollout plan` and `rollout import`, and binds every one in state. A project does not name one, and rollout never creates, updates or removes one.",
+            parent = definition.parent.as_deref().unwrap_or("item")
+        );
+    }
     let mut actions = Vec::new();
     if definition.list.is_some() {
         actions.push("listed");

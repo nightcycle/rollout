@@ -541,6 +541,8 @@ fn money_line(plan: &Plan, definitions: &[Definition]) -> Option<String> {
 
 /// The heading of the list of creates an earlier run started and never recorded that no resource of
 /// the plan holds back (`Plan::unsettled`).
+/// What the plan says above what a kind that is only observed found.
+const OBSERVED_HEADING: &str = "Observed (rollout reads these and never writes them):";
 const UNSETTLED_HEADING: &str = "Creates an earlier run started and never recorded:";
 
 const DOUBT_NOTE: &str =
@@ -623,6 +625,16 @@ pub(crate) fn print_text_noting(
         let _ = writeln!(out, "{UNSETTLED_HEADING}");
         for entry in &plan.unsettled {
             let _ = writeln!(out, "  {}: {}", entry.address, entry.reason);
+        }
+        let _ = writeln!(out);
+    }
+    // What a kind that is only observed found: no change, and nothing here is written.
+    if !plan.observed.is_empty() {
+        let _ = writeln!(out, "{OBSERVED_HEADING}");
+        for observation in &plan.observed {
+            for line in observation.lines() {
+                let _ = writeln!(out, "{line}");
+            }
         }
         let _ = writeln!(out);
     }
@@ -931,6 +943,7 @@ mod json_tests {
             contexts: Vec::new(),
             lock: None,
             unsettled: Vec::new(),
+            observed: Vec::new(),
         };
         let mut output = Vec::new();
         print_text(
@@ -982,6 +995,7 @@ mod json_tests {
             contexts: Vec::new(),
             lock: None,
             unsettled: Vec::new(),
+            observed: Vec::new(),
         };
         // Not a change: `--detailed-exitcode` has nothing to report, and the summary has no create.
         assert!(!plan.has_changes());
@@ -1075,6 +1089,7 @@ mod order_text_tests {
             contexts: Vec::new(),
             lock: None,
             unsettled: Vec::new(),
+            observed: Vec::new(),
         };
         assert_eq!(
             text(&plan),
@@ -1099,6 +1114,7 @@ mod order_text_tests {
             contexts: Vec::new(),
             lock: None,
             unsettled: Vec::new(),
+            observed: Vec::new(),
         };
         assert!(plan.has_changes());
         assert_eq!(
@@ -1119,6 +1135,7 @@ mod order_text_tests {
             contexts: Vec::new(),
             lock: None,
             unsettled: Vec::new(),
+            observed: Vec::new(),
         };
         assert!(!plan.has_changes());
         assert_eq!(
@@ -1139,6 +1156,7 @@ mod order_text_tests {
             contexts: Vec::new(),
             lock: None,
             unsettled: Vec::new(),
+            observed: Vec::new(),
         };
         assert_eq!(
             text(&plan),
@@ -1156,6 +1174,7 @@ mod order_text_tests {
             contexts: Vec::new(),
             lock: None,
             unsettled: Vec::new(),
+            observed: Vec::new(),
         };
         let value = plan_json(&plan, "production", &Undocumented::new());
         assert_eq!(value["resources"][0]["action"], "replace");
@@ -1249,6 +1268,7 @@ mod doubt_tests {
             contexts: Vec::new(),
             lock: None,
             unsettled: Vec::new(),
+            observed: Vec::new(),
         }
     }
 
@@ -1428,6 +1448,7 @@ mod caution_tests {
             contexts: Vec::new(),
             lock: None,
             unsettled: Vec::new(),
+            observed: Vec::new(),
         }
     }
 
@@ -1629,6 +1650,7 @@ mod sent_with_tests {
             contexts: Vec::new(),
             lock: None,
             unsettled: Vec::new(),
+            observed: Vec::new(),
         }
     }
 
@@ -1793,6 +1815,7 @@ mod spending_tests {
             contexts: Vec::new(),
             lock: None,
             unsettled: Vec::new(),
+            observed: Vec::new(),
         }
     }
 
@@ -2040,6 +2063,7 @@ mod notes_tests {
             contexts: Vec::new(),
             lock: None,
             unsettled: Vec::new(),
+            observed: Vec::new(),
         }
     }
 
@@ -2165,6 +2189,7 @@ mod homepage_thumbnail_tests {
             contexts: Vec::new(),
             lock: None,
             unsettled: Vec::new(),
+            observed: Vec::new(),
         };
         let mut output = Vec::new();
         print_text(
