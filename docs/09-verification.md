@@ -1364,6 +1364,17 @@ What it settles: round 42's fix of the crash and its words for a forget, and the
 
 Round 44, committed at 16:20 on 2026-12-04 after the gate (4,406 tests): **a draft read that answers 404 means nothing is pending** (`absent-on`), and the partial update goes with no `draftHash`; **a draft with unpublished changes is one that differs from the published config** (`against`, `compare`: entries, by each entry's value, and the rules); **after the `PATCH`, the draft is read again** and published only if it is the published config with rollout's changes and nothing else, else the item fails with nothing published; **nothing to publish is no failure**: apply sends no config call when the published config already is what the project asks (after a completion that published the winner), and a publish refused `EmptyDraft` is a success followed by `DELETE …/draft` (`then.nothing-to-publish`). Seven of its nine engine tests failed on the code before it; the other two hold either way.
 
+**After round 44** (`f5980b2`), from 16:21 to 16:23, a debug build, with a fifth experiment started at 16:21:17 (create and start in one apply, exit 0) and left running:
+
+| Time | Step | What rollout or the probe did | What Roblox did |
+|---|---|---|---|
+| 16:21 | A key the experiment does not use (`rolloutProbe: "y"`) added (plan) | "entries: {"rolloutProbe":"y"} (sent in part: only these entries)", with the note naming the running experiment | — |
+| 16:22:03 | Applied | The draft read answered 404, so the `PATCH` went with no hash; then **the check after it failed**: "the draft … now holds changes that are not rollout's as well as rollout's (at /entries)"; nothing published; `1 failed` | **A draft started by a `PATCH` holds only the patched entries**: `{"entries": {"rolloutProbe": {"value": "y", "description": ""}}, "conditionalRules": null}`, while round 44 expected the whole config |
+| 16:23:10 | Probe outside rollout, documented calls only: the pending draft (only rollout's patch) published | — | Accepted; **the patch is merged into the published config** (`rolloutTest: "1"`, `rolloutProbe: "y"`); the draft then reads 404, with the problem document `{"type", "title", "status": 404, "detail": "No draft exists for repository InExperienceConfig in universe <id>. A draft is created by updating or overwriting the draft, or by restoring a revision, and is removed when it is published or deleted.", "traceId"}` |
+| | Probe: `PATCH` with `{"entries": {"rolloutProbe": null}}`, the draft read, then `DELETE …/draft` | — | The `PATCH` accepted; **a removal reads `{"value": null, "description": ""}`** in the draft; **`DELETE …/draft` accepted** (200, `{}`), and the draft then reads 404; nothing published |
+
+What it settles: a draft is what is pending, in the shape of the call that made it: an overwrite's draft is the whole config (seen at 15:43), a `PATCH`'s only the entries patched, a removal as a `null` value; publishing a `PATCH`'s draft merges it; `DELETE …/draft` resets a draft. Round 44's check after the `PATCH` must expect the entries rollout patched and nothing else when there was no draft before; that is round 45.
+
 ## Tests
 
 ### Unit tests
