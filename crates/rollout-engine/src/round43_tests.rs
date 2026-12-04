@@ -19,14 +19,14 @@ use crate::apply::{ApplyInput, ApplyOptions, ApplyReport, Outcome, ResourceResul
 use crate::plan::{Action, Plan, PlanInput, ResourcePlan};
 use crate::testing::{RoutedClient, definition, plan, routed_client_with_clock};
 
-const CONFIG: &str = "/configs/universes/100/repositories/InExperienceConfig";
-const EXPERIMENTS: &str = "/experimentation/universes/100";
-const LIST: &str = "/experimentation/universes/100/experiments?maxPageSize=100";
-const RUNNING: &str = "EXPERIMENT_STATE_RUNNING";
-const COMPLETED: &str = "EXPERIMENT_STATE_COMPLETED";
-const DRAFT_STATE: &str = "EXPERIMENT_STATE_DRAFT";
+pub(crate) const CONFIG: &str = "/configs/universes/100/repositories/InExperienceConfig";
+pub(crate) const EXPERIMENTS: &str = "/experimentation/universes/100";
+pub(crate) const LIST: &str = "/experimentation/universes/100/experiments?maxPageSize=100";
+pub(crate) const RUNNING: &str = "EXPERIMENT_STATE_RUNNING";
+pub(crate) const COMPLETED: &str = "EXPERIMENT_STATE_COMPLETED";
+pub(crate) const DRAFT_STATE: &str = "EXPERIMENT_STATE_DRAFT";
 
-fn dir(name: &str) -> PathBuf {
+pub(crate) fn dir(name: &str) -> PathBuf {
     static NEXT: AtomicUsize = AtomicUsize::new(0);
     let unique = format!(
         "{name}-{}-{}",
@@ -41,20 +41,20 @@ fn dir(name: &str) -> PathBuf {
     dir
 }
 
-fn defs() -> Vec<Definition> {
+pub(crate) fn defs() -> Vec<Definition> {
     vec![definition("config"), definition("experiment")]
 }
 
-struct Env {
-    client: RoutedClient,
-    transport: RoutedTransport,
+pub(crate) struct Env {
+    pub(crate) client: RoutedClient,
+    pub(crate) transport: RoutedTransport,
     #[allow(dead_code)]
-    clock: FakeClock,
-    dir: PathBuf,
+    pub(crate) clock: FakeClock,
+    pub(crate) dir: PathBuf,
 }
 
 impl Env {
-    fn new(name: &str) -> Self {
+    pub(crate) fn new(name: &str) -> Self {
         let (client, transport, clock) = routed_client_with_clock();
         Self {
             client,
@@ -64,18 +64,20 @@ impl Env {
         }
     }
 
-    fn route(&self, method: Method, fragment: &str, status: u16, body: Value) {
+    pub(crate) fn route(&self, method: Method, fragment: &str, status: u16, body: Value) {
         self.transport.route_json(method, fragment, status, body);
     }
 
-    fn route_times(&self, method: Method, fragment: &str, body: Value, times: usize) {
+    pub(crate) fn route_times(&self, method: Method, fragment: &str, body: Value, times: usize) {
         self.transport
             .route_json_times(method, fragment, 200, body, times);
     }
 
     /// The draft of the repository (before the published read, whose fragment it contains), the published config, and the
-    /// two writes.
-    fn config(&self, draft: Value, published_entries: Value) {
+    /// two writes. A draft given as only a hash is the draft Roblox keeps when it equals the published config: the whole
+    /// config, every entry wrapped (`whole_draft`).
+    pub(crate) fn config(&self, draft: Value, published_entries: Value) {
+        let draft = draft_like(draft, &published_entries);
         self.route(Method::Get, &format!("{CONFIG}/draft"), 200, draft);
         self.route(
             Method::Get,
@@ -105,9 +107,18 @@ impl Env {
 
     /// As `config`, except that the published entries read as `before` for `n` reads and as `after` from then on (what the
     /// write left behind).
-    fn config_then(&self, draft: Value, (before, after): (Value, Value), n: usize) {
+    pub(crate) fn config_then(&self, draft: Value, (before, after): (Value, Value), n: usize) {
         let body = |entries: Value| json!({"entries": entries, "conditionalRules": {"rules": {}, "rulesOrder": []}, "metadata": {"configVersion": 3}});
-        self.route(Method::Get, &format!("{CONFIG}/draft"), 200, draft);
+        // The draft reads as given for the plan's, apply's own plan's and the call's reads before it, and as the config the call left
+        // behind for the read after it, before the publish.
+        let draft = draft_like(draft, &before);
+        self.route_times(Method::Get, &format!("{CONFIG}/draft"), draft, 3);
+        self.route(
+            Method::Get,
+            &format!("{CONFIG}/draft"),
+            200,
+            whole_draft("h2", &after),
+        );
         self.route_times(Method::Get, CONFIG, body(before), n);
         self.route(Method::Get, CONFIG, 200, body(after));
         for (method, fragment, answer) in [
@@ -131,12 +142,12 @@ impl Env {
         }
     }
 
-    fn requests(&self) -> Vec<HttpRequest> {
+    pub(crate) fn requests(&self) -> Vec<HttpRequest> {
         self.transport.requests()
     }
 
     /// `METHOD tail` of each request that changes something, in order.
-    fn writes(&self) -> Vec<String> {
+    pub(crate) fn writes(&self) -> Vec<String> {
         self.requests()
             .into_iter()
             .filter(|r| r.method != Method::Get)
@@ -147,7 +158,7 @@ impl Env {
             .collect()
     }
 
-    fn body_of(&self, method: Method, containing: &str) -> Value {
+    pub(crate) fn body_of(&self, method: Method, containing: &str) -> Value {
         let request = self
             .requests()
             .into_iter()
@@ -159,7 +170,7 @@ impl Env {
         }
     }
 
-    fn gets(&self, containing: &str) -> usize {
+    pub(crate) fn gets(&self, containing: &str) -> usize {
         self.requests()
             .iter()
             .filter(|r| r.method == Method::Get && r.url.contains(containing))
@@ -167,7 +178,30 @@ impl Env {
     }
 }
 
-fn row(id: &str, state: &str) -> Value {
+/// What `GET .../draft` answers when a draft exists: the whole config, every entry wrapped as `{"value": ...}`, the
+/// rules and the hash (seen live on 2026-12-04).
+pub(crate) fn whole_draft(hash: &str, entries: &Value) -> Value {
+    let wrapped: Map<String, Value> = entries
+        .as_object()
+        .map(|map| {
+            map.iter()
+                .map(|(key, value)| (key.clone(), json!({"value": value})))
+                .collect()
+        })
+        .unwrap_or_default();
+    json!({"entries": wrapped, "conditionalRules": {"rules": {}, "rulesOrder": []}, "draftHash": hash})
+}
+
+/// A draft that is only a hash stands for the draft that equals the published config.
+fn draft_like(draft: Value, published_entries: &Value) -> Value {
+    if draft.get("entries").is_some() {
+        return draft;
+    }
+    let hash = draft["draftHash"].as_str().unwrap_or("h1").to_owned();
+    whole_draft(&hash, published_entries)
+}
+
+pub(crate) fn row(id: &str, state: &str) -> Value {
     json!({
         "id": id, "name": "RunningTest", "state": state, "createdTime": "2026-12-04T10:00:00Z",
         "durationSeconds": 1_209_600, "productType": "EXPERIMENT_PRODUCT_TYPE_IN_GAME_CONFIGS"
@@ -175,7 +209,7 @@ fn row(id: &str, state: &str) -> Value {
 }
 
 /// What `GET .../experiments/{id}` answers for an in-game config experiment on `key`.
-fn experiment_read(id: &str, state: &str, key: &str) -> Value {
+pub(crate) fn experiment_read(id: &str, state: &str, key: &str) -> Value {
     json!({"experiment": {
         "id": id, "name": "RunningTest", "state": state, "exposurePercent": 20,
         "durationSeconds": 1_209_600, "operationalStatus": "OPERATIONAL_STATUS_READY",
@@ -193,7 +227,7 @@ fn experiment_read(id: &str, state: &str, key: &str) -> Value {
 }
 
 /// An experiment is running on `rolloutTest`, as Roblox lists and reads it.
-fn running_experiment(env: &Env) {
+pub(crate) fn running_experiment(env: &Env) {
     env.route(
         Method::Get,
         LIST,
@@ -208,7 +242,7 @@ fn running_experiment(env: &Env) {
     );
 }
 
-fn no_experiment(env: &Env) {
+pub(crate) fn no_experiment(env: &Env) {
     env.route(
         Method::Get,
         LIST,
@@ -217,21 +251,21 @@ fn no_experiment(env: &Env) {
     );
 }
 
-fn project(entries: Value) -> Value {
+pub(crate) fn project(entries: Value) -> Value {
     json!({"configs": {"InExperienceConfig": {"entries": entries}}})
 }
 
-fn state() -> State {
+pub(crate) fn state() -> State {
     let mut state = State::new();
     state.bind("configs.InExperienceConfig", "InExperienceConfig");
     state
 }
 
-fn sections(project: Value) -> Map<String, Value> {
+pub(crate) fn sections(project: Value) -> Map<String, Value> {
     project.as_object().cloned().unwrap()
 }
 
-async fn run_plan(env: &Env, project: Value, state: &State) -> Plan {
+pub(crate) async fn run_plan(env: &Env, project: Value, state: &State) -> Plan {
     let defs = defs();
     let sections = sections(project);
     plan(
@@ -250,11 +284,11 @@ async fn run_plan(env: &Env, project: Value, state: &State) -> Plan {
     .unwrap()
 }
 
-struct Applied {
-    report: ApplyReport,
+pub(crate) struct Applied {
+    pub(crate) report: ApplyReport,
 }
 
-async fn run_apply(env: &Env, project: Value, state: State) -> Applied {
+pub(crate) async fn run_apply(env: &Env, project: Value, state: State) -> Applied {
     let defs = defs();
     let sections = sections(project);
     let input = ApplyInput {
@@ -284,14 +318,14 @@ async fn run_apply(env: &Env, project: Value, state: State) -> Applied {
     Applied { report }
 }
 
-fn planned<'a>(plan: &'a Plan, address: &str) -> &'a ResourcePlan {
+pub(crate) fn planned<'a>(plan: &'a Plan, address: &str) -> &'a ResourcePlan {
     plan.resources
         .iter()
         .find(|r| r.address == address)
         .unwrap()
 }
 
-fn result<'a>(applied: &'a Applied, address: &str) -> &'a ResourceResult {
+pub(crate) fn result<'a>(applied: &'a Applied, address: &str) -> &'a ResourceResult {
     applied
         .report
         .resources
@@ -300,13 +334,13 @@ fn result<'a>(applied: &'a Applied, address: &str) -> &'a ResourceResult {
         .unwrap()
 }
 
-const ADDRESS: &str = "configs.InExperienceConfig";
-const LIVE: fn() -> Value = || json!({"rolloutTest": "1", "probe": "a", "old": "x"});
+pub(crate) const ADDRESS: &str = "configs.InExperienceConfig";
+pub(crate) const LIVE: fn() -> Value = || json!({"rolloutTest": "1", "probe": "a", "old": "x"});
 
 // ---- decision 1: the update is the overwrite with no experiment running, and a partial one while one runs
 
 #[tokio::test]
-async fn with_no_experiment_running_the_update_is_the_overwrite_with_every_entry() {
+pub(crate) async fn with_no_experiment_running_the_update_is_the_overwrite_with_every_entry() {
     let env = Env::new("whole");
     env.config(json!({"draftHash": "h1"}), LIVE());
     no_experiment(&env);
@@ -344,11 +378,11 @@ async fn with_no_experiment_running_the_update_is_the_overwrite_with_every_entry
 }
 
 #[tokio::test]
-async fn with_an_experiment_running_the_update_is_partial_with_only_the_changed_entries_and_the_draft_hash()
+pub(crate) async fn with_an_experiment_running_the_update_is_partial_with_only_the_changed_entries_and_the_draft_hash()
  {
     let env = Env::new("partial");
     let entries = json!({"rolloutTest": "1", "probe": "b", "fresh": 7});
-    env.config_then(json!({"draftHash": "h1"}), (LIVE(), entries.clone()), 3);
+    env.config_then(json!({"draftHash": "h1"}), (LIVE(), entries.clone()), 6);
     running_experiment(&env);
     // `probe` changes, `old` is taken out of the project, `fresh` is new, `rolloutTest` (the experiment's key) is the same.
     let one = run_plan(&env, project(entries.clone()), &state()).await;
@@ -389,13 +423,13 @@ async fn with_an_experiment_running_the_update_is_partial_with_only_the_changed_
 }
 
 #[tokio::test]
-async fn a_change_to_a_key_a_running_experiment_uses_is_held_and_the_other_entries_go() {
+pub(crate) async fn a_change_to_a_key_a_running_experiment_uses_is_held_and_the_other_entries_go() {
     let env = Env::new("held");
     running_experiment(&env);
     let entries = json!({"rolloutTest": "9", "probe": "b", "old": "x"});
     // Once written, Roblox has the entry the experiment uses as it was, and the others as the project says.
     let after = json!({"rolloutTest": "1", "probe": "b", "old": "x"});
-    env.config_then(json!({"draftHash": "h1"}), (LIVE(), after), 3);
+    env.config_then(json!({"draftHash": "h1"}), (LIVE(), after), 6);
     let one = run_plan(&env, project(entries.clone()), &state()).await;
     let config = planned(&one, ADDRESS);
     assert_eq!(config.changes.len(), 1, "{config:?}");
@@ -434,7 +468,7 @@ async fn a_change_to_a_key_a_running_experiment_uses_is_held_and_the_other_entri
 }
 
 #[tokio::test]
-async fn a_change_to_the_rules_is_held_while_an_experiment_runs() {
+pub(crate) async fn a_change_to_the_rules_is_held_while_an_experiment_runs() {
     let env = Env::new("rules");
     env.config(json!({"draftHash": "h1"}), LIVE());
     running_experiment(&env);
@@ -458,7 +492,7 @@ async fn a_change_to_the_rules_is_held_while_an_experiment_runs() {
 }
 
 #[tokio::test]
-async fn an_experiment_the_project_does_not_manage_still_counts() {
+pub(crate) async fn an_experiment_the_project_does_not_manage_still_counts() {
     // The project has no `experiments` section and state binds none: the list still shows it running.
     let env = Env::new("unmanaged");
     env.config(json!({"draftHash": "h1"}), LIVE());
@@ -475,7 +509,7 @@ async fn an_experiment_the_project_does_not_manage_still_counts() {
 // ---- decision 2: a partial update never publishes what the project did not ask for
 
 #[tokio::test]
-async fn a_draft_with_unpublished_changes_holds_the_update_in_the_plan_and_the_apply() {
+pub(crate) async fn a_draft_with_unpublished_changes_holds_the_update_in_the_plan_and_the_apply() {
     let env = Env::new("draft-held");
     env.config(
         json!({"draftHash": "h1", "entries": {"colleague": {"value": "edit"}}}),
@@ -502,7 +536,7 @@ async fn a_draft_with_unpublished_changes_holds_the_update_in_the_plan_and_the_a
 }
 
 #[tokio::test]
-async fn a_draft_that_cannot_be_read_holds_the_update_too() {
+pub(crate) async fn a_draft_that_cannot_be_read_holds_the_update_too() {
     let env = Env::new("draft-unread");
     env.route(
         Method::Get,
@@ -520,7 +554,7 @@ async fn a_draft_that_cannot_be_read_holds_the_update_too() {
 }
 
 #[tokio::test]
-async fn a_draft_that_changed_since_the_read_is_refused_and_the_apply_says_so() {
+pub(crate) async fn a_draft_that_changed_since_the_read_is_refused_and_the_apply_says_so() {
     let env = Env::new("hash-refused");
     env.route(
         Method::Patch,
@@ -549,14 +583,14 @@ async fn a_draft_that_changed_since_the_read_is_refused_and_the_apply_says_so() 
 
 // ---- decision 3: a completion goes before the config update it would collide with
 
-fn greeting_variants() -> Value {
+pub(crate) fn greeting_variants() -> Value {
     json!([
         {"variantMeta": {"label": "control", "isBaseline": true, "weight": 50}, "configEntry": {"key": "rolloutTest"}},
         {"variantMeta": {"label": "other", "isBaseline": false, "weight": 50}, "configEntry": {"key": "rolloutTest", "entryValue": "2"}}
     ])
 }
 
-fn completing_project(config_value: &str) -> Value {
+pub(crate) fn completing_project(config_value: &str) -> Value {
     json!({
         "configs": {"InExperienceConfig": {"entries": {"rolloutTest": config_value, "probe": "a", "old": "x"}}},
         "experiments": {"greeting": {
@@ -568,14 +602,14 @@ fn completing_project(config_value: &str) -> Value {
     })
 }
 
-fn both_bound() -> State {
+pub(crate) fn both_bound() -> State {
     let mut state = state();
     state.bind("experiments.greeting", "exp-1");
     state
 }
 
 /// The live run's case: the experiment completes, and the project's config holds the winner's value.
-fn completion_routes(env: &Env) {
+pub(crate) fn completion_routes(env: &Env) {
     // The experiment's own reads (the plan's, the guards', the winner's ID) answer running, and then, once the
     // completion is made, completed; the list says running for as long as the experiment runs.
     env.route_times(
@@ -617,7 +651,8 @@ fn completion_routes(env: &Env) {
 }
 
 #[tokio::test]
-async fn a_completion_goes_before_the_config_update_and_the_config_is_then_written_whole() {
+pub(crate) async fn a_completion_goes_before_the_config_update_and_the_config_is_then_written_whole()
+ {
     let env = Env::new("completion-first");
     env.config(
         json!({"draftHash": "h1"}),
@@ -651,7 +686,7 @@ async fn a_completion_goes_before_the_config_update_and_the_config_is_then_writt
 }
 
 #[tokio::test]
-async fn a_start_goes_after_the_config_update() {
+pub(crate) async fn a_start_goes_after_the_config_update() {
     let env = Env::new("start-after");
     env.config(
         json!({"draftHash": "h1"}),

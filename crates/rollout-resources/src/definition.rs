@@ -61,6 +61,22 @@ pub struct Definition {
     pub blocked_by: Option<BlockedBy>,
 }
 
+/// One thing the draft is compared with the published config by: the draft holds it as `draft` says, the published
+/// config as `published` says, and they are equal when the values are (an absent or null one, `{}` and `[]` are the
+/// same: nothing).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DraftCompare {
+    /// Pointer in the draft's read.
+    pub draft: String,
+    /// Pointer in the published read.
+    pub published: String,
+    /// The draft wraps each member of a map in an object, and the value is at this pointer in it (`/value`).
+    pub each: Option<String>,
+    /// A property of the kind whose partial call changes this: the draft after the call is the published config with
+    /// those changes.
+    pub property: Option<String>,
+}
+
 /// What a kind's `blocked-by` says: which items of another kind block a whole write of this kind's items, which
 /// entries they use, which call is made in part instead, and what to check before it ("A write that is refused while
 /// another item runs" in `docs/13`).
@@ -82,10 +98,17 @@ pub struct BlockedBy {
     /// The update target a blocked item is not written by (`overwrite`), and the one that is called in its place (`patch`).
     pub whole: String,
     pub partial: String,
-    /// What the partial call merges into: the source read for it, the pointers in it that must be empty, and the sentence.
+    /// What the partial call merges into: the source read for it, and the sentence.
     pub draft_source: String,
-    pub draft_empty: Vec<String>,
     pub draft_text: String,
+    /// The statuses of the draft's read that mean there is no draft, which is a draft with nothing pending (`404`).
+    pub draft_absent_on: Vec<u16>,
+    /// The body fields of the partial call that are left out when there is no draft (the draft's hash, which there is
+    /// none to quote).
+    pub draft_omit_when_absent: Vec<String>,
+    /// The source the draft is compared with (the published config), and what is compared.
+    pub draft_against: String,
+    pub draft_compare: Vec<DraftCompare>,
     /// A property of the other kind and the values a plan's change to it ends the block with (`state`: `completed`): the
     /// other kind's item goes before this kind's updates, and no longer blocks them.
     pub freed_property: String,
@@ -2730,10 +2753,36 @@ fn parse_blocked_by(
     call.finish()?;
     let mut draft = Obj::new(need(draft_value, &draft_loc)?, &draft_loc)?;
     let draft_source = draft.required_string("source")?;
-    let empty_loc = draft.at("empty");
-    let draft_empty = texts_of(draft.raw("empty"), &empty_loc)?;
+    let absent_loc = draft.at("absent-on");
+    let absent_value = draft.raw("absent-on");
+    let omit_loc = draft.at("omit-when-absent");
+    let omit_value = draft.raw("omit-when-absent");
+    let draft_against = draft.required_string("against")?;
+    let compare_loc = draft.at("compare");
+    let compare_value = draft.raw("compare");
     let draft_text = draft.required_string("text")?;
     draft.finish()?;
+    let draft_absent_on = match absent_value {
+        None => return invalid(absent_loc, "required key is missing"),
+        Some(Value::Array(items)) if !items.is_empty() => items
+            .iter()
+            .map(
+                |item| match item.as_u64().and_then(|n| u16::try_from(n).ok()) {
+                    Some(status) if (400..600).contains(&status) => Ok(status),
+                    _ => invalid(
+                        absent_loc.clone(),
+                        format!("expected an HTTP error status such as 404, found {item}"),
+                    ),
+                },
+            )
+            .collect::<Parsed<Vec<u16>>>()?,
+        Some(_) => return invalid(absent_loc, "expected a list of statuses, such as [404]"),
+    };
+    let draft_omit_when_absent = match omit_value {
+        None => Vec::new(),
+        Some(_) => texts_of(omit_value, &omit_loc)?,
+    };
+    let draft_compare = parse_draft_compare(compare_value, &compare_loc)?;
     let mut freed = Obj::new(need(freed_value, &freed_loc)?, &freed_loc)?;
     let freed_property = freed.required_string("property")?;
     let freed_is_loc = freed.at("is");
@@ -2742,9 +2791,27 @@ fn parse_blocked_by(
         .map(Value::String)
         .collect();
     freed.finish()?;
-    for pointer in draft_empty.iter().chain([&running_at, &uses_key]) {
+    for pointer in draft_omit_when_absent
+        .iter()
+        .chain([&running_at, &uses_key])
+        .chain(
+            draft_compare
+                .iter()
+                .flat_map(|c| [&c.draft, &c.published].into_iter().chain(c.each.as_ref())),
+        )
+    {
         if let Some(message) = pointer_problem(pointer, false) {
             return invalid(draft_loc, message);
+        }
+    }
+    for compare in &draft_compare {
+        if let Some(name) = &compare.property
+            && !properties.iter().any(|(property, _)| property == name)
+        {
+            return invalid(
+                join(&compare_loc, "property"),
+                format!("there is no property `{name}`"),
+            );
         }
     }
     match properties.iter().find(|(name, _)| *name == property) {
@@ -2785,11 +2852,13 @@ fn parse_blocked_by(
             ),
         );
     }
-    if !read.iter().any(|(name, _)| *name == draft_source) {
-        return invalid(
-            join(&draft_loc, "source"),
-            format!("there is no source `{draft_source}` under `read`"),
-        );
+    for (key, name) in [("source", &draft_source), ("against", &draft_against)] {
+        if !read.iter().any(|(source, _)| source == name) {
+            return invalid(
+                join(&draft_loc, key),
+                format!("there is no source `{name}` under `read`"),
+            );
+        }
     }
     Ok(BlockedBy {
         kind,
@@ -2802,13 +2871,46 @@ fn parse_blocked_by(
         whole,
         partial,
         draft_source,
-        draft_empty,
         draft_text,
+        draft_absent_on,
+        draft_omit_when_absent,
+        draft_against,
+        draft_compare,
         freed_property,
         freed_is,
         text,
         doubt,
     })
+}
+
+/// `blocked-by.draft.compare`: a list of `{ draft, published, each?, property? }`.
+fn parse_draft_compare(value: Option<&Value>, loc: &str) -> Parsed<Vec<DraftCompare>> {
+    let Some(Value::Array(items)) = value else {
+        return invalid(
+            loc.to_owned(),
+            "expected a list of what the draft is compared by",
+        );
+    };
+    if items.is_empty() {
+        return invalid(loc.to_owned(), "needs a value, and the list is empty");
+    }
+    let mut out = Vec::new();
+    for (index, item) in items.iter().enumerate() {
+        let here = format!("{loc}[{index}]");
+        let mut o = Obj::new(item, &here)?;
+        let draft = o.required_pointer("draft")?;
+        let published = o.required_pointer("published")?;
+        let each = o.pointer("each")?;
+        let property = o.string("property")?;
+        o.finish()?;
+        out.push(DraftCompare {
+            draft,
+            published,
+            each,
+            property,
+        });
+    }
+    Ok(out)
 }
 
 /// `gone-when`: `{ property: state, is: deleted }`. `is` goes through the check the project's own values do.

@@ -8,8 +8,8 @@ use crate::definition::{
 };
 use crate::helpers::{FreshValue, ParamContext, fresh_value, resolve_params};
 use crate::writes::{
-    BodyKind, Done, FixedValue, RemoveDef, TargetDef, ThenDef, UnknownWhen, WHOLE_BODY, WaitDef,
-    WriteRef, is_position, segments,
+    BodyKind, Done, FixedValue, NothingToPublish, RemoveDef, TargetDef, ThenDef, UnknownWhen,
+    WHOLE_BODY, WaitDef, WriteRef, is_position, segments,
 };
 
 /// One call an apply would make.
@@ -98,6 +98,71 @@ pub struct ThenCall {
     pub fixed: Vec<(String, ThenField)>,
     /// As `WriteCall::failed`, for the follow-up call.
     pub failed: Option<String>,
+    /// What a refusal of the call with a given status and code means ("A publish with nothing to publish" in `docs/13`).
+    pub nothing_to_publish: Option<NothingToPublishCall>,
+}
+
+/// `NothingToPublish` with the reset call's parameters resolved.
+#[derive(Debug, Clone, PartialEq)]
+pub struct NothingToPublishCall {
+    pub status: u16,
+    pub code: String,
+    pub text: String,
+    /// The operation that resets the draft and its parameters, when the definition names one.
+    pub reset: Option<(String, Map<String, Value>)>,
+}
+
+impl ThenCall {
+    /// Whether a failure of this call (the status, and the text of the error it was reported with) is the refusal
+    /// `nothing-to-publish` names: the status is the one named, and the body has a `"code"` member with the code.
+    pub fn refused_with_nothing_to_publish(&self, status: Option<u16>, message: &str) -> bool {
+        let Some(nothing) = &self.nothing_to_publish else {
+            return false;
+        };
+        status == Some(nothing.status) && has_code_member(message, &nothing.code)
+    }
+
+    /// The call that resets the draft after a publish that had nothing to publish, with no body.
+    pub fn reset_call(&self) -> Option<WriteCall> {
+        let (op, params) = self.nothing_to_publish.as_ref()?.reset.as_ref()?;
+        Some(WriteCall {
+            target: format!("{}.then.reset", self.after_target),
+            op: op.clone(),
+            params: params.clone(),
+            body: WriteBody::None,
+            properties: Vec::new(),
+            costs_robux: false,
+            spends_money: false,
+            idempotency: None,
+            id_pointer: None,
+            new_id: None,
+            identity_pointer: None,
+            wait: None,
+            then: None,
+            failed: None,
+            judged_by_read: false,
+            masked: false,
+        })
+    }
+}
+
+/// Whether `text` has a JSON `"code": "<code>"` member: a refusal's body arrives in the error text as Roblox sent it,
+/// possibly cut short, so it is searched and not parsed.
+fn has_code_member(text: &str, code: &str) -> bool {
+    let mut rest = text;
+    while let Some(at) = rest.find("\"code\"") {
+        rest = &rest[at + "\"code\"".len()..];
+        let after = rest.trim_start();
+        if let Some(value) = after.strip_prefix(':') {
+            let value = value.trim_start();
+            if let Some(inner) = value.strip_prefix('"')
+                && inner.strip_prefix(code).is_some_and(|r| r.starts_with('"'))
+            {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 /// One body field of a follow-up call.
@@ -1269,6 +1334,30 @@ fn resolve_then(
         body: then.body,
         fixed,
         failed: then.failed.clone(),
+        nothing_to_publish: match &then.nothing_to_publish {
+            Some(nothing) => Some(resolve_nothing_to_publish(nothing, context, &here)?),
+            None => None,
+        },
+    })
+}
+
+fn resolve_nothing_to_publish(
+    nothing: &NothingToPublish,
+    context: &ParamContext<'_>,
+    here: &str,
+) -> Result<NothingToPublishCall, String> {
+    let reset = match &nothing.reset {
+        Some(reset) => Some((
+            reset.op.clone(),
+            resolve_params(&reset.params, context).map_err(|e| format!("{here}: {e}"))?,
+        )),
+        None => None,
+    };
+    Ok(NothingToPublishCall {
+        status: nothing.status,
+        code: nothing.code.clone(),
+        text: nothing.text.clone(),
+        reset,
     })
 }
 

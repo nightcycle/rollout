@@ -11,8 +11,11 @@ read:
     op: GET apis/creator-configs-public-api/v1/configs/universes/{universeId}/repositories/{repository}
     params: { universeId: $experience.id, repository: $id }
 
-  # The draft, read only for a write made in part (`blocked-by` below): what it holds that is not published, and the hash a
-  # partial update must quote. Not read for the properties, and not read when nothing blocks the overwrite.
+  # The draft, read only for a write made in part (`blocked-by` below): whether it differs from the published config, and
+  # the hash a partial update must quote. Not read for the properties, and not read when nothing blocks the overwrite.
+  # Seen live on 2026-12-04: with nothing pending it does not exist and the read answers 404 ("No draft exists for
+  # repository InExperienceConfig ..."), the normal state after a publish; when one exists, it holds the whole config
+  # (every entry, wrapped as {"value": ...}, the rules and `draftHash`), not only what is pending.
   draft:
     op: GET apis/creator-configs-public-api/v1/configs/universes/{universeId}/repositories/{repository}/draft
     params: { universeId: $experience.id, repository: $id }
@@ -50,10 +53,23 @@ update:
         /deploymentStrategy: Immediate
         /message: Published by rollout
 
+      # Seen live on 2026-12-04 (15:43): a publish after a completion had already published the same values was refused,
+      # "HTTP 400 {"validationErrors":[{"key":"","code":"EmptyDraft","message":"The draft contains no changes from the current
+      # published configuration and cannot be published."}]}". The published config is then what rollout wrote, so the item
+      # succeeds, and the draft that is left (equal to the published config) is reset with DELETE .../draft.
+      nothing-to-publish:
+        status: 400
+        code: EmptyDraft
+        text: "Roblox refused the publish as an empty draft (EmptyDraft: the draft holds no change from the published config), so the published config already holds what rollout wrote, as after a completion that rolled out the winner; nothing more was published."
+        reset:
+          op: DELETE apis/creator-configs-public-api/v1/configs/universes/{universeId}/repositories/{repository}/draft
+          params: { universeId: $experience.id, repository: $id }
+
   # The partial update, called in place of the overwrite while an experiment runs (`blocked-by` below): the spec says "A key
   # not included will not be changed. To indicate deletion, set key to null.", so it carries only the entries that
   # change, a removed one as null, and the hash of the draft it was made against, so that a draft changed in between is
-  # refused and not merged. Seen live on 2026-12-04 (14:40): a PATCH of only a key no experiment uses, then the publish,
+  # refused and not merged; when there is no draft there is no hash (`blocked-by.draft.omit-when-absent`, the hash is
+  # optional in the spec). Seen live on 2026-12-04 (14:40): a PATCH of only a key no experiment uses, then the publish,
   # were accepted while an experiment ran. It carries no `conditionalRules`: the spec says an omitted or empty one leaves the
   # published rules as they are, and whether a non-empty one is accepted while an experiment runs was not tried, so a
   # change to the rules is held (`blocked-by.doubt`).
@@ -71,6 +87,18 @@ update:
         /draftHash: $response:/draftHash
         /deploymentStrategy: Immediate
         /message: Published by rollout
+
+      # Seen live on 2026-12-04 (15:43): a publish after a completion had already published the same values was refused,
+      # "HTTP 400 {"validationErrors":[{"key":"","code":"EmptyDraft","message":"The draft contains no changes from the current
+      # published configuration and cannot be published."}]}". The published config is then what rollout wrote, so the item
+      # succeeds, and the draft that is left (equal to the published config) is reset with DELETE .../draft.
+      nothing-to-publish:
+        status: 400
+        code: EmptyDraft
+        text: "Roblox refused the publish as an empty draft (EmptyDraft: the draft holds no change from the published config), so the published config already holds what rollout wrote, as after a completion that rolled out the winner; nothing more was published."
+        reset:
+          op: DELETE apis/creator-configs-public-api/v1/configs/universes/{universeId}/repositories/{repository}/draft
+          params: { universeId: $experience.id, repository: $id }
 
 # What Roblox refuses while an in-game config experiment runs. Seen live on 2026-12-04 (14:39 to 14:41), with an experiment
 # running on the key rolloutTest: `PUT .../draft:overwrite` of InExperienceConfig was refused with "HTTP 400: Configuration
@@ -90,14 +118,26 @@ blocked-by:
   property: entries
   call: { whole: overwrite, partial: patch }
   # PATCH merges into the draft that is there and the publish publishes all of it, where the overwrite replaced it: a draft
-  # that holds changes that are not published (someone's edits in the Creator Hub) is not published by rollout.
+  # that differs from the published config (someone's edits in the Creator Hub) is not published by rollout. Seen live on
+  # 2026-12-04 (15:42 to 15:45): with nothing pending the draft's read answers 404, and a draft that exists holds the whole
+  # config, so "unpublished changes" are judged by comparing it with the published config.
   draft:
     source: draft
-    empty: [/entries, /conditionalRules/rules, /conditionalRules/rulesOrder]
+    # A draft that does not exist is a draft with nothing pending: the partial update goes, without a hash to quote.
+    absent-on: [404]
+    omit-when-absent: [/draftHash]
+    # What the draft is compared with, and by what: each pair is equal when the values are (absent, null, {} and [] are
+    # the same). The draft wraps each entry's value as {"value": ...}. `property` marks what rollout's partial call
+    # changes: after it, the draft must be the published config with exactly those changes, or nothing is published.
+    against: published
+    compare:
+      - { draft: /entries, published: /entries, each: /value, property: entries }
+      - { draft: /conditionalRules/rules, published: /conditionalRules/rules }
+      - { draft: /conditionalRules/rulesOrder, published: /conditionalRules/rulesOrder }
     text: "The spec says the draft holds 'the current draft changes', and a partial update merges into it and publishes the whole draft."
   freed-by: { property: state, is: completed }
   text: "Roblox's message, 2026-12-04: \"Configuration is used by active experiment <id>.\" (HTTP 400, for the overwrite of a repository whose key a running experiment uses, and for a PATCH of that key)."
-  doubt: "Not seen live: whether a scheduled experiment blocks the overwrite (only running ones are counted); whether a matchmaking experiment does (its variants name no config entry, so it blocks nothing here); whether a PATCH that carries conditionalRules is accepted while an experiment runs (a change to the rules is held while one does); and what a draft with nothing unpublished reads as (an absent, null or empty entries and rules all count as nothing)."
+  doubt: "Not seen live: whether a scheduled experiment blocks the overwrite (only running ones are counted); whether a matchmaking experiment does (its variants name no config entry, so it blocks nothing here); whether a PATCH that carries conditionalRules is accepted while an experiment runs (a change to the rules is held while one does); and whether a draft with the same config as the published one reads as one with nothing pending in every case (an absent, null or empty entries and rules count as nothing)."
 
 # No repository delete exists; removing it only drops it from state, without resetting its draft.
 remove: none

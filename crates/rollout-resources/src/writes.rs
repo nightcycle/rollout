@@ -149,6 +149,28 @@ pub struct ThenDef {
     pub fixed: Vec<(String, FixedValue)>,
     /// As `TargetDef::failed`, read from this call's own response.
     pub failed: Option<String>,
+    /// What the call's refusal means when there was nothing to publish ("A publish with nothing to publish" in `docs/13`).
+    pub nothing_to_publish: Option<NothingToPublish>,
+}
+
+/// `nothing-to-publish`, on a follow-up call: Roblox refuses the call, with this status and code, because the draft the
+/// write made holds no change from what is published. That means what was written is already published, so the write is
+/// a success; `reset` is the call that then clears the draft that is left.
+#[derive(Debug, Clone, PartialEq)]
+pub struct NothingToPublish {
+    pub status: u16,
+    /// The `code` member of the refusal's body (`EmptyDraft`).
+    pub code: String,
+    /// What is said of it, in the report.
+    pub text: String,
+    pub reset: Option<ResetDef>,
+}
+
+/// The call that resets a draft: an operation with parameters and no body.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ResetDef {
+    pub op: String,
+    pub params: Vec<(String, ParamValue)>,
 }
 
 /// How to wait for an operation that a write call started.
@@ -737,14 +759,69 @@ fn parse_then(value: &Value, loc: &str) -> Parsed<ThenDef> {
     let body = body_kind(o.raw("body"), &body_loc)?;
     let fixed_loc = o.at("fixed");
     let fixed_value = o.raw("fixed");
+    let nothing_loc = o.at("nothing-to-publish");
+    let nothing = o.raw("nothing-to-publish");
     o.finish()?;
     let fixed = parse_fixed(fixed_value, &fixed_loc, body, THEN)?;
+    let nothing_to_publish = match nothing {
+        Some(value) => Some(parse_nothing_to_publish(value, &nothing_loc)?),
+        None => None,
+    };
     Ok(ThenDef {
         op,
         params,
         body,
         fixed,
         failed,
+        nothing_to_publish,
+    })
+}
+
+/// `then.nothing-to-publish`: `{ status, code, text, reset: { op, params } }`.
+fn parse_nothing_to_publish(value: &Value, loc: &str) -> Parsed<NothingToPublish> {
+    let mut o = Obj::new(value, loc)?;
+    let status_loc = o.at("status");
+    let status = match o.raw("status") {
+        Some(Value::Number(n)) => match n.as_u64().and_then(|n| u16::try_from(n).ok()) {
+            Some(status) if (400..600).contains(&status) => status,
+            _ => return invalid(status_loc, "expected an HTTP error status such as 400"),
+        },
+        Some(other) => {
+            return invalid(
+                status_loc,
+                format!("expected a number, found {}", describe(other)),
+            );
+        }
+        None => return invalid(status_loc, "required key is missing"),
+    };
+    let code_loc = o.at("code");
+    let code = o.required_string("code")?;
+    let text_loc = o.at("text");
+    let text = o.required_string("text")?;
+    let reset_loc = o.at("reset");
+    let reset_value = o.raw("reset");
+    o.finish()?;
+    if code.trim().is_empty() {
+        return invalid(code_loc, "the code is empty");
+    }
+    if text.trim().is_empty() {
+        return invalid(text_loc, "the sentence is empty");
+    }
+    let reset = match reset_value {
+        None => None,
+        Some(value) => {
+            let mut r = Obj::new(value, &reset_loc)?;
+            let op = r.required_string("op")?;
+            let params = parse_params_with(r.raw("params"), &r.at("params"), PLAIN)?;
+            r.finish()?;
+            Some(ResetDef { op, params })
+        }
+    };
+    Ok(NothingToPublish {
+        status,
+        code,
+        text,
+        reset,
     })
 }
 

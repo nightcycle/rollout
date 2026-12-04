@@ -1,6 +1,6 @@
 # Status
 
-Last updated: 2026-12-04 15:45
+Last updated: 2026-12-04 16:20
 
 ## Progress
 
@@ -51,7 +51,7 @@ The live results are in `docs/09-verification.md`.
 
 | Work | Implementer | Milestone | Started |
 |---|---|---|---|
-| Round 44: the config draft as Roblox has it (404 when none; the whole config when one); a publish with nothing left to publish | Claude Sonnet | M8 | 15:45 |
+| Round 44 live on the sandbox (partial update with no draft; a draft that differs; completion then config) | Claude (director) | M8 | 16:20 |
 
 ## Next
 
@@ -118,6 +118,7 @@ Newest first. One line per handoff.
 
 | Date | Agent | What changed | For the next agent |
 |---|---|---|---|
+| 2026-12-04 16:20 | Claude (director) | Round 44 committed after the gate (4,406 tests): the draft's 404 is nothing pending; a draft is compared with the published config; the draft checked after the `PATCH`; nothing to publish is no failure (`docs/09`). | `DELETE …/draft` has not been run live. |
 | 2026-12-04 15:45 | Claude (director) | Round 43 run live (`docs/09`, "After round 43"): round 42's crash fix and forget words hold; the completion goes before the config. Three things round 43 got wrong about the draft: no draft reads 404 (so every partial update was held), a draft is the whole config, and a publish after the completion already published the value is refused `EmptyDraft`. Round 44 started. | The sandbox is back to its base project; four completed experiments stay on Roblox, unbound. |
 | 2026-12-04 15:41 | Claude (director) | Round 43 committed after the gate (4,391 tests): `blocked-by` on config; partial updates while an experiment runs; a draft with unpublished changes holds the update; completion before config (`docs/09`). The owner's no-flag decision recorded as Decided in the `docs/11` lifecycle row. | Next: run round 43 live, then the thirty-sixth reading of rounds 40 to 43, then 0.7.0. |
 | 2026-12-04 15:12 | Claude (director) | **The owner decided: no flag on `apply`** for starting, scheduling or completing an experiment (asked with the recommendation "no flag: the plan's caution and the pull request show it"; answered "sounds good to me"). | Record it as Decided in the `docs/11` experiment-lifecycle row once round 43 (which edits `docs/11`) is committed. |

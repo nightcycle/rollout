@@ -1362,6 +1362,8 @@ Round 43, committed at 15:41 on 2026-12-04 after the gate (4,391 tests): **a con
 
 What it settles: round 42's fix of the crash and its words for a forget, and the order of a completion before the config. What it leaves to round 44: round 43 counts a draft read that answers 404 as unreadable, so every partial update is held; it judges a draft "with unpublished changes" by whether its entries are empty, while Roblox's draft is the whole config; and a config change that something else already published (the completion) fails at the publish with `EmptyDraft` and leaves a draft behind.
 
+Round 44, committed at 16:20 on 2026-12-04 after the gate (4,406 tests): **a draft read that answers 404 means nothing is pending** (`absent-on`), and the partial update goes with no `draftHash`; **a draft with unpublished changes is one that differs from the published config** (`against`, `compare`: entries, by each entry's value, and the rules); **after the `PATCH`, the draft is read again** and published only if it is the published config with rollout's changes and nothing else, else the item fails with nothing published; **nothing to publish is no failure**: apply sends no config call when the published config already is what the project asks (after a completion that published the winner), and a publish refused `EmptyDraft` is a success followed by `DELETE …/draft` (`then.nothing-to-publish`). Seven of its nine engine tests failed on the code before it; the other two hold either way.
+
 ## Tests
 
 ### Unit tests

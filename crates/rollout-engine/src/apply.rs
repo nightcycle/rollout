@@ -20,7 +20,7 @@ use rollout_resources::{
     member_of, missing_required, observe_property, observe_scheduled, plan_create, plan_order,
     plan_remove, plan_update_target, property_unavailable, property_value, reading_uses_context,
     reads_item, reported_failure, resolve_params, scope_values, sealed_variable, sent_with,
-    sources_needed, then_reads, through_member, unlisted_values, update_targets_in,
+    sources_needed, then_reads, through_member, unlisted_values, update_targets_in, value_eq,
     writing_uses_context,
 };
 use rollout_state::{
@@ -1037,6 +1037,9 @@ struct Work {
     /// The item is written in part ("A write that is refused while another item runs" in `docs/13`): the kind's call
     /// for a blocked item replaces the whole one, and carries only the entries that change.
     partial: bool,
+    /// Roblox already holds what the project asks for the item (something else published it), so nothing was sent and
+    /// that is no failure and no skip ("A publish with nothing to publish" in `docs/13`).
+    already: bool,
 }
 
 /// What reading an item's table before a removal says of the item, for a kind whose ID is made of pieces.
@@ -2353,6 +2356,8 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
             Outcome::Created
         } else if work.made > 0 {
             Outcome::Updated
+        } else if work.already && !work.blocked {
+            Outcome::Unchanged
         } else {
             Outcome::Skipped
         };
@@ -2819,12 +2824,16 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
 
         // The follow-up call, if the target has one. The resource is recorded already; when the
         // follow-up does not complete, the properties are not counted as written.
-        if let Err(message) = self
+        match self
             .follow_up(definition, &new_id, ctx, &call, &outcome)
             .await
         {
-            fail(result, work, message);
-            return Ok(());
+            Ok(Some(note)) => result.notes.push(note),
+            Ok(None) => {}
+            Err(message) => {
+                fail(result, work, message);
+                return Ok(());
+            }
         }
         note_written(result, &call);
         self.refresh_identities(definition, &call, (&files, identity), result, work);
@@ -3333,6 +3342,34 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
                     None => {}
                 }
             }
+            // Something else may have published what the project asks since the plan (a completion that rolled out the
+            // winner does): then there is nothing to send, and a publish of it would be refused as empty.
+            if !values.is_empty() && !held_entries {
+                let names: Vec<&str> = values.iter().map(|(name, _)| name.as_str()).collect();
+                let sources = Box::pin(self.read_again(definition, id, ctx, &names)).await;
+                let all_there = values.iter().all(|(name, value)| {
+                    definition.property(name).is_some_and(|property| {
+                        matches!(
+                            observe_property(
+                                name,
+                                property,
+                                &sources,
+                                &rp.address,
+                                &mut Warnings::new(),
+                            ),
+                            Observed::Known(live) if value_eq(&live, value)
+                        )
+                    })
+                });
+                if all_there {
+                    values.clear();
+                    work.already = true;
+                    result.notes.push(Note {
+                        name: blocked.property.clone(),
+                        text: ALREADY_AS_ASKED.to_owned(),
+                    });
+                }
+            }
             return;
         }
         // What Roblox has now, and what the partial call carries.
@@ -3392,6 +3429,13 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
                     work.values
                         .push((blocked.property.clone(), shaped.expected));
                     values.push((blocked.property.clone(), Value::Object(shaped.sets)));
+                } else if shaped.held.is_empty() && values.is_empty() {
+                    // Nothing differs from what Roblox has now.
+                    work.already = true;
+                    result.notes.push(Note {
+                        name: blocked.property.clone(),
+                        text: ALREADY_AS_ASKED.to_owned(),
+                    });
                 }
             }
         }
@@ -3566,6 +3610,10 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
             // draft is read just before, and a draft that holds changes that are not published holds the call. The
             // hash the call quotes comes from the same read.
             let mut draft_fresh: Vec<FreshValue> = Vec::new();
+            // With no draft, the fields of the call that quote it are left out; with one, the published config the
+            // draft was compared with is kept, to check the draft after the call (the publish publishes all of it).
+            let mut omit_without_draft: Vec<String> = Vec::new();
+            let mut published_before: Option<Value> = None;
             let draft_source = definition
                 .blocked_by
                 .as_ref()
@@ -3592,6 +3640,10 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
                     continue;
                 }
                 draft_fresh = draft.fresh;
+                if draft.absent {
+                    omit_without_draft.clone_from(&blocked.draft_omit_when_absent);
+                }
+                published_before = draft.published;
             }
             // A call that has a guard of its own is judged by what Roblox says of the item now, read just before
             // the call, after the calls before it were made and waited for: a start for a draft that is still
@@ -3697,7 +3749,7 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
                     return;
                 }
             };
-            let call = match plan_update_target(definition, &to_send, name, &context) {
+            let mut call = match plan_update_target(definition, &to_send, name, &context) {
                 Ok(call) => call,
                 Err(message) => {
                     fail(result, work, message);
@@ -3705,7 +3757,19 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
                     return;
                 }
             };
+            // The partial call's changes, for the check of the draft after it.
+            let sent_in_part: Option<Map<String, Value>> = definition
+                .blocked_by
+                .as_ref()
+                .filter(|_| draft_source.is_some())
+                .and_then(|blocked| to_send.iter().find(|(n, _)| *n == blocked.property))
+                .and_then(|(_, value)| value.as_object().cloned());
             drop(to_send);
+            if let WriteBody::Json(body) = &mut call.body {
+                for pointer in &omit_without_draft {
+                    remove_at(body, pointer);
+                }
+            }
             // A call sent for an item whose ID could not be saved commits no money, whatever the
             // flag: a definition marks only what does not, and one that is patched to say otherwise
             // (the contract check says it) is held here.
@@ -3727,12 +3791,37 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
                             None => said,
                         });
                     }
-                    if let Err(message) =
-                        Box::pin(self.follow_up(definition, id, ctx, &call, &outcome)).await
+                    // The partial call merges into whatever draft is there, and the publish publishes all of it: the
+                    // draft is read again, and nothing is published unless it is the published config with rollout's
+                    // changes and nothing else.
+                    if let (Some(blocked), Some(published), Some(sets)) = (
+                        definition.blocked_by.as_ref(),
+                        &published_before,
+                        &sent_in_part,
+                    ) && draft_source.is_some()
+                        && call.then.is_some()
+                        && let Err(message) = crate::blocked::check_after_call(
+                            self.client,
+                            definition,
+                            blocked,
+                            (id, self.input.universe),
+                            (published, sets),
+                            &mut self.warnings,
+                        )
+                        .await
                     {
                         fail(result, work, message);
                         calls.stopped_at(at, &mut unmade, &unjudged, result, work);
                         return;
+                    }
+                    match Box::pin(self.follow_up(definition, id, ctx, &call, &outcome)).await {
+                        Ok(Some(note)) => result.notes.push(note),
+                        Ok(None) => {}
+                        Err(message) => {
+                            fail(result, work, message);
+                            calls.stopped_at(at, &mut unmade, &unjudged, result, work);
+                            return;
+                        }
                     }
                     work.made += 1;
                     note_written(result, &call);
@@ -4112,9 +4201,9 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
         ctx: &ContextRead,
         call: &WriteCall,
         outcome: &CallOutcome,
-    ) -> Result<(), String> {
+    ) -> Result<Option<Note>, String> {
         let Some(then) = &call.then else {
-            return Ok(());
+            return Ok(None);
         };
         let reads = then_reads(then);
         let fresh = Box::pin(self.fresh(definition, id, ctx, &reads)).await;
@@ -4122,8 +4211,16 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
         let response = outcome.json.as_ref().unwrap_or(&nothing);
         let reason = match finish_then(then, response, &fresh) {
             Ok(follow_up) => match self.send(&follow_up).await {
-                Sent::Made(..) => return Ok(()),
+                Sent::Made(..) => return Ok(None),
                 Sent::NotMade(reason) => reason,
+                // The draft the write made holds no change from what is published: what was written is already
+                // published, so the write is made, and the draft that is left is reset ("A publish with nothing to
+                // publish" in `docs/13`).
+                Sent::Failed(message, status, _)
+                    if then.refused_with_nothing_to_publish(status, &message) =>
+                {
+                    return Ok(Some(self.nothing_to_publish(then, id).await));
+                }
                 Sent::Failed(message, _, _) => message,
             },
             Err(reason) => reason,
@@ -4134,6 +4231,44 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
             then.op,
             reason.trim_end_matches('.')
         ))
+    }
+
+    /// The note for a publish that Roblox refused for want of a change (what was written is already published), after
+    /// the draft that is left behind is reset. A reset that fails is a warning: the write is made all the same.
+    async fn nothing_to_publish(&mut self, then: &rollout_resources::ThenCall, id: &str) -> Note {
+        let text = then
+            .nothing_to_publish
+            .as_ref()
+            .map(|nothing| nothing.text.clone())
+            .unwrap_or_default();
+        let mut said = text;
+        if let Some(reset) = then.reset_call() {
+            let warning = match self.send(&reset).await {
+                Sent::Made(..) => {
+                    said.push_str(" The draft that was left is reset.");
+                    None
+                }
+                Sent::NotMade(reason) => Some(reason),
+                Sent::Failed(message, _, _) => Some(message),
+            };
+            if let Some(why) = warning {
+                said.push_str(" The draft that was left could not be reset.");
+                self.warnings.push(Warning {
+                    context: id.to_owned(),
+                    pointer: String::new(),
+                    expected: format!("the draft to be reset after {}", then.op),
+                    found: format!(
+                        "{}: {}; the draft that is left holds no change from the published config, so reset it in the Creator Hub if it is in the way",
+                        reset.op,
+                        why.trim_end_matches('.')
+                    ),
+                });
+            }
+        }
+        Note {
+            name: "(publish)".to_owned(),
+            text: said,
+        }
     }
 
     /// Read the table the entry `id` is in, and say whether its list shows the entry.
@@ -5833,6 +5968,20 @@ fn unconfirmed(result: &mut ResourceResult, name: &str, reason: String) {
         name: name.to_owned(),
         reason,
     });
+}
+
+/// What apply says of an update that sends nothing because Roblox's published value already is what the project asks.
+const ALREADY_AS_ASKED: &str = "already as the project asks: Roblox's published config holds the project's values, as read just before the update (something else published them, as a completion that rolled out the winner does), so nothing is sent";
+
+/// Take the field at `pointer` out of a JSON body (a missing one is left as it is).
+fn remove_at(body: &mut Value, pointer: &str) {
+    let Some((parent, key)) = pointer.rsplit_once('/') else {
+        return;
+    };
+    let key = key.replace("~1", "/").replace("~0", "~");
+    if let Some(Value::Object(map)) = body.pointer_mut(parent) {
+        map.remove(&key);
+    }
 }
 
 fn fail(result: &mut ResourceResult, work: &mut Work, message: String) {

@@ -194,6 +194,17 @@ pub fn validate(definition: &Definition, spec: &Spec) -> Vec<ContractProblem> {
             .filter_map(|t| t.then.as_ref())
             .map(|t| t.op.as_str()),
     );
+    // The call that resets a draft after a publish that had nothing to publish.
+    ops.extend(
+        definition
+            .create
+            .iter()
+            .chain(definition.update.iter().map(|(_, t)| t))
+            .filter_map(|t| t.then.as_ref())
+            .filter_map(|t| t.nothing_to_publish.as_ref())
+            .filter_map(|n| n.reset.as_ref())
+            .map(|r| r.op.as_str()),
+    );
     if let RemoveDef::Call(target) = &definition.remove {
         ops.push(&target.op);
         // A discard that answers with an operation is waited for.
@@ -384,19 +395,62 @@ impl Checker<'_> {
                     format!("there is no property `{}`", blocked.property),
                 );
             }
-            if definition.source(&blocked.draft_source).is_none() {
-                self.problem(
-                    "unknown-source",
-                    "blocked-by.draft.source",
-                    format!("there is no source `{}`", blocked.draft_source),
-                );
-            } else {
-                for pointer in &blocked.draft_empty {
-                    let reference = ReadRef {
-                        source: blocked.draft_source.clone(),
-                        pointer: pointer.clone(),
-                    };
-                    self.check_ref(&reference, "blocked-by.draft.empty", false);
+            for (key, name) in [
+                ("source", &blocked.draft_source),
+                ("against", &blocked.draft_against),
+            ] {
+                if definition.source(name).is_none() {
+                    self.problem(
+                        "unknown-source",
+                        &format!("blocked-by.draft.{key}"),
+                        format!("there is no source `{name}`"),
+                    );
+                }
+            }
+            if definition.source(&blocked.draft_source).is_some()
+                && definition.source(&blocked.draft_against).is_some()
+            {
+                // The draft's pointers are in the draft's response, the published ones in the published config's, and
+                // the draft's hash (what a quoted `$read` names, left out when there is no draft) in the draft's.
+                for compare in &blocked.draft_compare {
+                    for (source, pointer) in [
+                        (&blocked.draft_source, &compare.draft),
+                        (&blocked.draft_against, &compare.published),
+                    ] {
+                        let reference = ReadRef {
+                            source: source.clone(),
+                            pointer: pointer.clone(),
+                        };
+                        self.check_ref(&reference, "blocked-by.draft.compare", false);
+                    }
+                    if let Some(name) = &compare.property
+                        && definition.property(name).is_none()
+                    {
+                        self.problem(
+                            "bad-blocked-by",
+                            "blocked-by.draft.compare",
+                            format!("there is no property `{name}`"),
+                        );
+                    }
+                }
+            }
+            if let Some((_, target)) = definition
+                .update
+                .iter()
+                .find(|(name, _)| *name == blocked.partial)
+            {
+                // A field left out when there is no draft is one the partial call sends.
+                for pointer in &blocked.draft_omit_when_absent {
+                    if !target.fixed.iter().any(|(at, _)| at == pointer) {
+                        self.problem(
+                            "bad-blocked-by",
+                            "blocked-by.draft.omit-when-absent",
+                            format!(
+                                "`{pointer}` is not a `fixed` field of the partial call `{}`",
+                                blocked.partial
+                            ),
+                        );
+                    }
                 }
             }
         }
@@ -1781,6 +1835,13 @@ impl Checker<'_> {
         self.check_params_for(&then.op, &then.params, &here, false, Some(&response_op));
         if let Some(failed) = &then.failed {
             self.check_pointer(&then.op, "", failed, &format!("{here}.failed"), false);
+        }
+        if let Some(nothing) = &then.nothing_to_publish
+            && let Some(reset) = &nothing.reset
+        {
+            let at = format!("{here}.nothing-to-publish.reset");
+            self.check_op(&reset.op, &at);
+            self.check_params_for(&reset.op, &reset.params, &at, false, None);
         }
         if then.body == BodyKind::None && !then.fixed.is_empty() {
             self.problem(

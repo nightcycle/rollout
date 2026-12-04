@@ -112,8 +112,8 @@ fn loading_refuses_a_blocked_by_that_does_not_hold_together() {
             "blocked-by.property",
         ),
         (
-            "source: draft\n    empty",
-            "source: nowhere\n    empty",
+            "source: draft\n    # A draft",
+            "source: nowhere\n    # A draft",
             "blocked-by.draft.source",
         ),
         (
@@ -146,12 +146,16 @@ fn loading_refuses_a_blocked_by_that_does_not_hold_together() {
 
 #[test]
 fn the_contract_says_a_draft_pointer_the_spec_does_not_have() {
-    let definition = load(&with("/conditionalRules/rulesOrder]", "/nothing/here]")).unwrap();
+    let definition = load(&with(
+        "{ draft: /conditionalRules/rulesOrder,",
+        "{ draft: /nothing/here,",
+    ))
+    .unwrap();
     let problems = validate(&definition, &Spec::embedded().unwrap());
     assert!(
         problems
             .iter()
-            .any(|p| p.kind == "unknown-pointer" && p.location == "blocked-by.draft.empty"),
+            .any(|p| p.kind == "unknown-pointer" && p.location == "blocked-by.draft.compare"),
         "{problems:?}"
     );
 }
