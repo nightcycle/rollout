@@ -1033,6 +1033,18 @@ With a binary built from `49c0e20` (round 27), against the sandbox, state in its
 | H2 | 20:33 | A third signal naming a scoring configuration the sandbox does not have | **Held at plan time**, with the configurations this experience lists and what to do; nothing sent. |
 | H3 | 20:33 | Everything taken out | Five removals in one apply, children first, no warning; no changes after, nothing left. |
 
+### Homepage-thumbnail uploads, on 2026-12-03
+
+With a binary built from `b541d1e`, against the sandbox, state local in a throwaway project; two plain 1920 by 1080 PNG images made for the run.
+
+| Step | When | What was planned and sent | What it showed |
+|---|---|---|---|
+| U1 | 23:10 | `homepageThumbnails.hero` with `image: art/one.png`: the upload, its poll, the confirming list | **Made in three seconds** and bound; no changes after. |
+| U2 | 23:11 | The file's bytes changed: a replacement | The new image uploaded and bound, the old thumbnail deleted after the list showed the new one; the list then held exactly one thumbnail, `Approved` and `Active`; no changes after. |
+| U3 | 23:11 | The label taken out | Removed; the list was empty after, and the next plan had no changes. |
+
+So a homepage thumbnail is uploaded, replaced and removed through rollout, and `image` can be marked `verified`. Not tried: a thumbnail the active personalization shows, a removal Roblox answers `false`, and an upload whose poll does not finish.
+
 ## Tests
 
 ### Unit tests
