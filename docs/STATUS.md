@@ -1,6 +1,6 @@
 # Status
 
-Last updated: 2026-12-04 02:28
+Last updated: 2026-12-04 02:44
 
 ## Progress
 
@@ -51,7 +51,7 @@ The live results are in `docs/09-verification.md`.
 
 | Work | Implementer | Milestone | Started |
 |---|---|---|---|
-| The twenty-ninth reading, of round 32 | Claude Opus | M8 | 02:26 |
+| Round 33: the twenty-ninth reading's findings, and state format 2 | Claude Sonnet | M8 | 02:44 |
 
 ## Next
 
@@ -118,6 +118,7 @@ Newest first. One line per handoff.
 
 | Date | Agent | What changed | For the next agent |
 |---|---|---|---|
+| 2026-12-04 02:44 | Claude (director) | The twenty-ninth reading recorded (`docs/09`): nothing by which an apply alone deletes wrongly or uploads twice; five findings (import during a started replacement, 0.3.0 misreading new state, held records with no note, two smaller). Round 33 started, with state format 2 so 0.3.0 refuses state it would misread (`docs/06`'s rule). | |
 | 2026-12-04 02:28 | Claude (director) | Round 32 run live (`docs/09`, "Import over an uploaded homepage thumbnail after round 32"): import over an uploaded thumbnail left its file record alone, and the next plan had no changes. | |
 | 2026-12-04 02:26 | Claude (director) | Round 32 committed after the gate (3,977 tests): import over a bound file, records held while a label binds their ID, import skips every record, localization bind-back as before (`docs/09`). The twenty-ninth reading started. | |
 | 2026-12-04 01:59 | Claude (director) | The twenty-eighth reading recorded (`docs/09`): five findings, the worst any import over a bound file (the live run's X4, older than thumbnails); three in round 31's `~dropped` records. Fit for a supervised run, not unattended. Round 32 started. | |

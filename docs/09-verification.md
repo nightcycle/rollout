@@ -722,6 +722,18 @@ On 0.3.0: nothing this code writes is refused; a 0.3.0 save drops a started crea
 
 Round 32, committed at 02:26 on 2026-12-04 after the gate (3,977 tests), fixed all five, each with a test seen to fail first but guards and one new interface: import leaves a bound label's file record alone when the project names its file at another path, for every kind with files (with `--overwrite-files` it writes the download and still records nothing); `state bind --force` from a started replacement copies the label's file records onto the `~old` record; a record of any kind is held while a label of the project is bound to its ID, and binding a label to the ID a `~dropped` record holds forgets that record; one test of "is this a record" (`~` in the label) everywhere, and import skips every record; binding back settles records only for kinds whose replacement waits for the list, so localization entries behave as before round 31.
 
+**The twenty-ninth reading** (received by 02:44 on 2026-12-04), of the five commits to round 32 (`e809512`), by a twenty-second Claude Opus agent new to the code. Findings 1 to 4 of the reading before it are closed, and 5 at the command. **It found nothing by which an apply alone deletes the wrong thumbnail or uploads twice.** It found:
+
+| # | Finding |
+|---|---|
+| 1 | Import during a started replacement binds the new thumbnail under a label of its own (only an unbound started create holds the section); following the advice then deletes both thumbnails, or uploads again. Its warning still says the old one stays unmanaged. Reproduced. |
+| 2 | State written by this code is read by 0.3.0 without refusal but misread: an `unread` file record is taken for a file changed on Roblox (an upload, for every kind with files), and a 0.3.0 save drops a started create's `files` and `replaces`. Traced. |
+| 3 | A replacement whose new thumbnail is `Rejected`, or no longer listed, keeps its record held for ever with no `(held record)` note, so an unattended job goes green. Reproduced. |
+| 4 | `replace-after-listed` keeps the old item with no record on a failed or blocked write, which the built-in kind cannot reach. Traced. |
+| 5 | The documents disagree on whether import matches a thumbnail by its bytes (it does, when a project file holds the bytes Roblox serves); import's skip names the project's path for a record of another file. Reproduced. |
+
+Its judgement: **fit for a supervised run on the sandbox** (no import while an upload is unsettled); **not yet for unattended use** (finding 3, and review delays and rejections not seen live); the engine still fit for everything else, not to be run by 0.3.0 against state this version wrote. All five are in round 33, finding 2 by a new state format, which 0.3.0 refuses.
+
 ### First live writes on 2026-12-01
 
 With the owner's go-ahead, given the same day. Run by the director through the real binary, built from the commit the reviewer judged fit for it (`27dedcf`, with only documents after it), against the sandbox experience alone, one step at a time with a plan read before each apply. State was kept in a data store in the sandbox throughout. The steps are those of `docs/15-first-live-writes.md`. Steps 16 to 18 were run on a binary built from `6e7dcfa`, which reads with the cookie when the key is refused. Step 20 (a translator) was run later the same day, once the owner had named a second account; it is recorded further down. Step 21 (a plugin) has not been run: it needs the ID of a plugin the test account owns.
