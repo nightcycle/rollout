@@ -986,6 +986,16 @@ With a binary built from `118544e` (round 25), against the sandbox's automatic t
 
 So a translation is made, changed and taken away through rollout, and a refused translation leaves the entry bound: `translations` can be marked `verified`. Found: an update that takes a translation away does not write the example sent with it; rollout reported it unconfirmed and the next run wrote it, but such an update should send the deletions apart from the rest.
 
+### An entry's deletions in a call of their own, on 2026-12-03
+
+With a binary built from `8cd53d8` (round 26), against the sandbox's automatic table, state local in the throwaway project.
+
+| Step | When | What was planned and sent | What it showed |
+|---|---|---|---|
+| G1 | 19:41 | Spanish added, and the entry `Hello` made with `es: Hola` | Both made and confirmed. |
+| G2 | 19:41 | `example: A greeting` and `es: null` in one apply: the update in two calls, the example first, the deletion (with its text) after | **Both written and confirmed** (`wrote: example, translations`); the list showed no translation, and the next plan had no changes. In F2 the same change in one call lost the example. |
+| G3 | 19:42 | The entry and Spanish taken out | Removed in one apply, the entry first; no changes after. |
+
 ## Tests
 
 ### Unit tests

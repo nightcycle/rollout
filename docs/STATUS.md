@@ -1,6 +1,6 @@
 # Status
 
-Last updated: 2026-12-03 19:40
+Last updated: 2026-12-03 19:42
 
 ## Progress
 
@@ -52,7 +52,6 @@ The live results are in `docs/09-verification.md`.
 | Work | Implementer | Milestone | Started |
 |---|---|---|---|
 | The twenty-third reading, of round 26 | Claude Opus | M8 | 19:40 |
-| Round 26 live: an update that sets an example and takes a translation away (two calls) | Claude (director) | M8 | 19:40 |
 
 ## Next
 
@@ -120,6 +119,7 @@ Newest first. One line per handoff.
 
 | Date | Agent | What changed | For the next agent |
 |---|---|---|---|
+| 2026-12-03 19:42 | Claude (director) | Round 26 run live (`docs/09`, "An entry's deletions in a call of their own"): an example set and a translation taken away in one apply, as two calls, both written and confirmed. | The twenty-third reading decides the next release. |
 | 2026-12-03 19:40 | Claude (director) | Round 26 committed after the gate (3,813 tests; 75 verified), by a Claude Sonnet worker: the twenty-second reading's findings and the second live run's (`docs/09`). The README's hand-written localization row brought up to date. The twenty-third reading started. | A table only another environment names is listed to this one too (the worker's superset rule, to stop a stale binding reaching it). A leftover record's address now carries the new entry's ID (`<label>~old=<id>`). |
 | 2026-12-03 18:58 | Claude (director) | The twenty-second reading recorded (`docs/09`): the twenty-first reading's repros closed; seven findings in rounds 24 and 25. Round 26 started. | Read round 26 before anything after 0.2.0 is released. |
 | 2026-12-03 18:42 | Claude (director) | Round 25 run live (`docs/09`, "Localization table entries again"): a translation taken away with its text; a refused translation leaves the entry bound; removals of an entry and its language in one apply. Found: an update that deletes a translation does not write the example sent with it (reported unconfirmed; the next run wrote it). | Next round: mark `translations` verified (its doubt and the pinned doubt test change with it), send an entry's translation deletions apart from its other changes, and the twenty-second reading's findings. |
