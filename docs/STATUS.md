@@ -1,6 +1,6 @@
 # Status
 
-Last updated: 2026-12-05 15:50
+Last updated: 2026-12-05 15:55
 
 ## Progress
 
@@ -52,12 +52,13 @@ The live results are in `docs/09-verification.md`.
 | Work | Implementer | Milestone | Started |
 |---|---|---|---|
 | The fiftieth reading: everything since 0.7.0 (row 12, rounds 59 to 62), against the release bar, before 0.8.0 | Claude Opus (reviewer) | M9 | 2026-12-05 15:49 |
+| Round 63: a `json` property's value from a JSON file (`$json`), the second half of `docs/14` row 15 | Claude Sonnet (worker, own worktree) | M8 | 2026-12-05 15:55 |
 
 ## Next
 
 1. **0.8.0.** The fiftieth reading is running; then its fixes if any, the CHANGELOG, the version bump (which makes `rollout init`'s schema line name `v0.8.0`), the pull request to `main`, and the release.
 2. **M9's done-when test** (`docs/10`), never run as one piece: someone new installs 0.8.0 with Rokit, imports the sandbox and gets a plan with no changes, from the guide alone.
-3. **`docs/14` row 15**, optional chunked uploads and optional JSON files; and rank 1, the asset quota report, which needs a way to give a definition the user's ID (`docs/14` §12).
+3. **`docs/14` row 15**: optional JSON files are round 63 (running); optional chunked uploads after it. And rank 1, the asset quota report, which needs a way to give a definition the user's ID (`docs/14` §12).
 4. A dashboard, when one made in Creator Hub exists on the sandbox to import.
 
 ## Waiting on the project owner
@@ -108,6 +109,7 @@ Newest first. One line per handoff.
 
 | Date | Agent | What changed | For the next agent |
 |---|---|---|---|
+| 2026-12-05 15:55 | Claude (director) | Round 63 started in a worktree of its own, beside the fiftieth reading: `{ $json: <path> }` as the whole value of any `json` property, resolved at load as `$include` is, written back as written by import, accepted by the schema. Not in 0.8.0. | Its live check is reads only: the sandbox's config entries moved into a file, and a plan with no changes. |
 | 2026-12-05 15:50 | Claude (director) | The fiftieth reading started at 15:49 (Claude Opus, on a snapshot of `0af1ce4` under `target/w-c/review/fiftieth/`, the brief kept outside the repository): everything since 0.7.0 against a release bar like the forty-ninth's, widened to creates, removals, uploads, false refusals and the cookie. `docs/14` rows 13 and 14 now say they were listed live (empty lists). STATUS's Next and M9's row say what is left. | Waiting on the reading. The CHANGELOG's 0.8.0 section is drafted meanwhile and committed with the version bump, after the reading's findings are settled, so that it describes what is released. |
 | 2026-12-05 15:43 | Claude (director) | Round 62 checked through the binary on the sandbox (`docs/09`): rollout updated the probe Model's `.rbxmx` (version 7, the content byte for byte, the next plan with no changes), and the plan refused a Model's `state: archived`, a `.gif`, and a new file for the sandbox decal, each with exit 1 and nothing sent. `asset.file` is marked `verified` (84 verified), with the three tests that pin marks updated to match. The README's assets table no longer says a metadata change creates a revision (P5 showed it does not), and `docs/04` describes `content-types`. | Next: 0.8.0. A reading of everything since 0.7.0 (rounds 59 to 62) before the release; then the CHANGELOG, the version bump, the PR, and the release. |
 | 2026-12-05 15:17 | Claude (director) | Round 62 rebased onto round 61 (only `docs/11` conflicted: both rounds' rows kept) and committed after the gate on the two together (4,831 tests; schema up to date). `content-types` on a file property (the asset kind's table from Roblox's guide: a Model's `.rbxmx` goes as `model/x-rbxm`), `refused-when` (a Model's `state: archived`, and a changed file for an asset that is not a Model, refused by plan), a list with a row of unknown membership and no ID is not whole for the plan either, and asset rollback is recorded as not built in `docs/14` and `docs/11`. | Live check through the binary next: the probe Model adopted in a scratch project with local state (an update with `.rbxmx`, the archive refusal, an extension refused) and the sandbox decal's file change refused. `docs/04-api-client.md` line 65 still describes content types as one mapping. |
