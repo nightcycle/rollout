@@ -1731,6 +1731,17 @@ The documents now name the window rollout cannot close. A change published in th
 | life13 completed with its control | `1 updated` in 24 seconds, exit 0. Nothing was published, then no changes |
 | The base project, with life13 out | life13's treatment `"3"` was not the config's value, so its forget went. The config was set back to `"1"` without `rolloutProbe`, which is the documented way to change a key after a forget. Exit 0, then no changes |
 
+**The forty-seventh reading** (Claude Opus, of `ffae8d5`, on a snapshot, against the same release bar) ran the earlier repros. 39 of the 43 asserting repros of the fortieth to forty-sixth readings now fail. The four that pass assert a premise, or the project's own ask after advice that is no longer given.
+
+It extended the forty-sixth sweep with two things it had not modelled: a person publishing before each request, and a running experiment beside a kept winner on one key. It ran 23,921 runs of one and two wrong answers over 27 setups, and 17,706 runs with a person publishing. Every carried rule and entry survived. It found one blocker and one stop of the example job. The director ran its three F1 repros and their control on 2026-12-05 at 07:49. The repros show the harm and the control holds.
+
+| # | Finding | Wrong answers needed | Round 57 |
+|---|---|---|---|
+| F1 | A key held for a kept winner goes into a whole overwrite with the judgement's value. The guard compares its last read only with the read the carried values came from: nothing at all when the project manages both `entries` and rules, and a later read for entries only. So a person's change to that key after the judgement is overwritten with the stale value, exit 0, though the guard's own last read shows it. The example job's plan note usually stops first; an attended apply of a plan with a held write does not | 0 (a person publishing); one 429 or empty answer widens the window | The body's values from Roblox are compared with the last read |
+| F2 | Completing a second experiment, through the project, on a key that holds an earlier kept winner: the plan's kept judgement does not count the completion's publish in the same plan. Its notes advise "set it to 2" and "put 3 in the same change" in turn, and the example job never gets past them | 0 (the advice loops) | A completion in the same plan counts for an earlier winner |
+
+It named one limit, traced only. A completion's publish that lands between the carried reads and the guard's read holds the call, exit 1, and the next run ends it.
+
 ## Tests
 
 ### Unit tests
