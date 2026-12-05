@@ -1,6 +1,6 @@
 # Status
 
-Last updated: 2026-12-04 22:26
+Last updated: 2026-12-04 22:55
 
 ## Progress
 
@@ -51,7 +51,7 @@ The live results are in `docs/09-verification.md`.
 
 | Work | Implementer | Milestone | Started |
 |---|---|---|---|
-| The forty-first reading, of round 50 before 0.7.0 | Claude Opus | M8 | 22:26 |
+| Round 51: an empty carried value confirmed later; apply-time holds fail the run (the forty-first reading's findings) | Claude Sonnet | M8 | 22:55 |
 
 ## Next
 
@@ -118,6 +118,7 @@ Newest first. One line per handoff.
 
 | Date | Agent | What changed | For the next agent |
 |---|---|---|---|
+| 2026-12-04 22:55 | Claude (director) | The forty-first reading: three empty answers from apply's plan read still empty a config in the eight other repositories; apply-time holds exit 0. Live: Roblox allows six of the spec's nine repository names. Round 51 started. | State holds only labels (Decided), so no memory of a config's last version across runs. |
 | 2026-12-04 22:26 | Claude (director) | Round 50 run on the sandbox: no version warning; an entries-only overwrite carried the rules from two reads and published; a project order naming the dangling rule is no change. The forty-first reading started. | The release notes draft is in the director's scratchpad. |
 | 2026-12-04 22:25 | Claude (director) | Round 50 committed after the gate (4,533 tests): carried values from two agreeing reads in every config repository; empty answers held at the carried, guard and judgement reads; `version-at` on the config's published read; `names-in` symmetric. | Other whole-written kinds still carry from the plan's read. |
 | 2026-12-04 21:38 | Claude (director) | The fortieth reading: configs not fit for unattended use: one empty answer from Roblox at the carried read takes every rule or entry away (and, for eight repositories, at the plan's read, since 0.6.0). Repros run by the director. Round 50 started. | 0.6.0 has F2: a config managed for its entries only carries its rules from the plan's read. |

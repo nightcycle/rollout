@@ -1517,6 +1517,18 @@ Round 50, committed at 22:25 on 2026-12-04 after the gate (4,533 tests, one run 
 
 Not run live: an empty answer (none came in 204 whole reads at 21:37), two reads that differ, and a version that goes backwards; the offline tests cover them.
 
+**The forty-first reading** (Claude Opus, of `74a9694` and `5c3334e`, on a snapshot; 4,533 tests pass there, and the fortieth reading's seven asserting repros now fail, so its findings are fixed) swept an empty answer with a current version over every read of an apply in windows of one to three for seven `InExperienceConfig` setups and found nothing taken away and no winner rolled back. It counted the reads an apply makes: for `InExperienceConfig`, 6 published and 3 list reads with no experiment, up to 7 published, 3 list and 7 experiment reads with a completion in the same apply; 4 published reads for another repository.
+
+| # | Finding | Harm | Round 51 |
+|---|---|---|---|
+| F1 | In a repository other than `InExperienceConfig`, three empty answers in a row from apply's own plan read are published: the plan read has no members to compare with, and the two carried reads are back to back | Every rule or entry taken away (window of three) | An empty carried value is confirmed by a read ten seconds later |
+| F2 | The holds round 50 added are found only at apply and are skips, so `apply` exits 0 and the example deploy job ends green with the config not written; a 429 is retried for 3.5 seconds against runs of about 25 | A merged change waits silently | A change held at apply time fails the run; a 429 with no `Retry-After` waits 5, 10 and 20 seconds |
+| F3 | A config whose `entries` read `null`, managed for its rules only, is offered by every plan and skipped by every apply; `entries: {}` in the project is a change on every plan | Never written | `null` entries are the empty map |
+| F4 | `version-at` refuses a read without `metadata.configVersion`, seen only on `InExperienceConfig` | A repository that never shows one is never read | A read with no version is accepted until the run has seen one |
+| F5 | One empty answer at the judgement's read while an experiment runs fails the item with a false "changed on Roblox since the plan", because the new hold's text is not counted as a hold | Misleading, exit 1, nothing sent | Holds classified by kind |
+
+**The repositories, read live** (2026-12-04 22:53, one read of each, API key): `AntiCheatConfig`, `DataCaptureConfig` and `ExperienceUserConfig` answer **400 `"Repository 'AntiCheatConfig' is not allowed. Allowed: InExperienceConfig, DataStoresConfig, RecommendationServicesConfig, ExtendedServicesConfig, LeaderboardsConfig, JourneysConfig"`**, though the spec's `Repository` enum lists all nine; `DataStoresConfig`, `ExtendedServicesConfig`, `JourneysConfig`, `LeaderboardsConfig` and `RecommendationServicesConfig` answer 404 "has no published … config"; `InExperienceConfig` answers 200 with `metadata.configVersion` 34. Round 51 records the six in a patch file.
+
 ## Tests
 
 ### Unit tests
