@@ -1019,24 +1019,42 @@
                     },
                     "categories": {
                       "description": "json (a whole value, never null).",
-                      "type": [
-                        "object",
-                        "array",
-                        "string",
-                        "number",
-                        "boolean",
-                        "null"
+                      "anyOf": [
+                        {
+                          "type": [
+                            "object",
+                            "array",
+                            "string",
+                            "number",
+                            "boolean"
+                          ]
+                        },
+                        {
+                          "$ref": "#/definitions/jsonFile"
+                        },
+                        {
+                          "type": "null"
+                        }
                       ]
                     },
                     "thumbnails": {
                       "description": "json (a whole value, never null).",
-                      "type": [
-                        "object",
-                        "array",
-                        "string",
-                        "number",
-                        "boolean",
-                        "null"
+                      "anyOf": [
+                        {
+                          "type": [
+                            "object",
+                            "array",
+                            "string",
+                            "number",
+                            "boolean"
+                          ]
+                        },
+                        {
+                          "$ref": "#/definitions/jsonFile"
+                        },
+                        {
+                          "type": "null"
+                        }
                       ]
                     },
                     "displayTitle": {
@@ -1428,9 +1446,16 @@
                     },
                     "customSignalWeights": {
                       "description": "json (a whole value, never null).",
-                      "type": [
-                        "object",
-                        "null"
+                      "anyOf": [
+                        {
+                          "type": "object"
+                        },
+                        {
+                          "$ref": "#/definitions/jsonFile"
+                        },
+                        {
+                          "type": "null"
+                        }
                       ]
                     },
                     "template": {
@@ -1889,35 +1914,62 @@
                     },
                     "filter": {
                       "description": "json (a whole value, never null).",
-                      "type": [
-                        "object",
-                        "array",
-                        "string",
-                        "number",
-                        "boolean",
-                        "null"
+                      "anyOf": [
+                        {
+                          "type": [
+                            "object",
+                            "array",
+                            "string",
+                            "number",
+                            "boolean"
+                          ]
+                        },
+                        {
+                          "$ref": "#/definitions/jsonFile"
+                        },
+                        {
+                          "type": "null"
+                        }
                       ]
                     },
                     "breakdown": {
                       "description": "json (a whole value, never null).",
-                      "type": [
-                        "object",
-                        "array",
-                        "string",
-                        "number",
-                        "boolean",
-                        "null"
+                      "anyOf": [
+                        {
+                          "type": [
+                            "object",
+                            "array",
+                            "string",
+                            "number",
+                            "boolean"
+                          ]
+                        },
+                        {
+                          "$ref": "#/definitions/jsonFile"
+                        },
+                        {
+                          "type": "null"
+                        }
                       ]
                     },
                     "webhookReceiverConfig": {
                       "description": "json (a whole value, never null).",
-                      "type": [
-                        "object",
-                        "array",
-                        "string",
-                        "number",
-                        "boolean",
-                        "null"
+                      "anyOf": [
+                        {
+                          "type": [
+                            "object",
+                            "array",
+                            "string",
+                            "number",
+                            "boolean"
+                          ]
+                        },
+                        {
+                          "$ref": "#/definitions/jsonFile"
+                        },
+                        {
+                          "type": "null"
+                        }
                       ]
                     },
                     "firingStatus": {
@@ -2269,13 +2321,22 @@
                   "properties": {
                     "entries": {
                       "description": "json (a whole value, never null).",
-                      "type": [
-                        "object",
-                        "array",
-                        "string",
-                        "number",
-                        "boolean",
-                        "null"
+                      "anyOf": [
+                        {
+                          "type": [
+                            "object",
+                            "array",
+                            "string",
+                            "number",
+                            "boolean"
+                          ]
+                        },
+                        {
+                          "$ref": "#/definitions/jsonFile"
+                        },
+                        {
+                          "type": "null"
+                        }
                       ]
                     },
                     "conditionalRules": {
@@ -2286,24 +2347,42 @@
                       "properties": {
                         "rules": {
                           "description": "json (a whole value, never null).",
-                          "type": [
-                            "object",
-                            "array",
-                            "string",
-                            "number",
-                            "boolean",
-                            "null"
+                          "anyOf": [
+                            {
+                              "type": [
+                                "object",
+                                "array",
+                                "string",
+                                "number",
+                                "boolean"
+                              ]
+                            },
+                            {
+                              "$ref": "#/definitions/jsonFile"
+                            },
+                            {
+                              "type": "null"
+                            }
                           ]
                         },
                         "rulesOrder": {
                           "description": "json (a whole value, never null).",
-                          "type": [
-                            "object",
-                            "array",
-                            "string",
-                            "number",
-                            "boolean",
-                            "null"
+                          "anyOf": [
+                            {
+                              "type": [
+                                "object",
+                                "array",
+                                "string",
+                                "number",
+                                "boolean"
+                              ]
+                            },
+                            {
+                              "$ref": "#/definitions/jsonFile"
+                            },
+                            {
+                              "type": "null"
+                            }
                           ]
                         }
                       },
@@ -2536,13 +2615,22 @@
                     },
                     "document": {
                       "description": "json (a whole value, never null).",
-                      "type": [
-                        "object",
-                        "array",
-                        "string",
-                        "number",
-                        "boolean",
-                        "null"
+                      "anyOf": [
+                        {
+                          "type": [
+                            "object",
+                            "array",
+                            "string",
+                            "number",
+                            "boolean"
+                          ]
+                        },
+                        {
+                          "$ref": "#/definitions/jsonFile"
+                        },
+                        {
+                          "type": "null"
+                        }
                       ]
                     },
                     "latestPublishedVersion": {
@@ -2687,24 +2775,42 @@
                     },
                     "categories": {
                       "description": "json (a whole value, never null).",
-                      "type": [
-                        "object",
-                        "array",
-                        "string",
-                        "number",
-                        "boolean",
-                        "null"
+                      "anyOf": [
+                        {
+                          "type": [
+                            "object",
+                            "array",
+                            "string",
+                            "number",
+                            "boolean"
+                          ]
+                        },
+                        {
+                          "$ref": "#/definitions/jsonFile"
+                        },
+                        {
+                          "type": "null"
+                        }
                       ]
                     },
                     "thumbnails": {
                       "description": "json (a whole value, never null).",
-                      "type": [
-                        "object",
-                        "array",
-                        "string",
-                        "number",
-                        "boolean",
-                        "null"
+                      "anyOf": [
+                        {
+                          "type": [
+                            "object",
+                            "array",
+                            "string",
+                            "number",
+                            "boolean"
+                          ]
+                        },
+                        {
+                          "$ref": "#/definitions/jsonFile"
+                        },
+                        {
+                          "type": "null"
+                        }
                       ]
                     },
                     "displayTitle": {
@@ -2911,30 +3017,46 @@
                     },
                     "creativeAssetIds": {
                       "description": "json (a whole value, never null).",
-                      "type": [
-                        "array",
-                        "null"
-                      ],
-                      "items": {
-                        "anyOf": [
-                          {
-                            "type": "string"
-                          },
-                          {
-                            "type": "integer"
+                      "anyOf": [
+                        {
+                          "type": "array",
+                          "items": {
+                            "anyOf": [
+                              {
+                                "type": "string"
+                              },
+                              {
+                                "type": "integer"
+                              }
+                            ]
                           }
-                        ]
-                      }
+                        },
+                        {
+                          "$ref": "#/definitions/jsonFile"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
                     },
                     "targeting": {
                       "description": "json (a whole value, never null).",
-                      "type": [
-                        "object",
-                        "array",
-                        "string",
-                        "number",
-                        "boolean",
-                        "null"
+                      "anyOf": [
+                        {
+                          "type": [
+                            "object",
+                            "array",
+                            "string",
+                            "number",
+                            "boolean"
+                          ]
+                        },
+                        {
+                          "$ref": "#/definitions/jsonFile"
+                        },
+                        {
+                          "type": "null"
+                        }
                       ]
                     },
                     "video": {
@@ -3030,13 +3152,22 @@
                     },
                     "thumbnails": {
                       "description": "json (a whole value, never null).",
-                      "type": [
-                        "object",
-                        "array",
-                        "string",
-                        "number",
-                        "boolean",
-                        "null"
+                      "anyOf": [
+                        {
+                          "type": [
+                            "object",
+                            "array",
+                            "string",
+                            "number",
+                            "boolean"
+                          ]
+                        },
+                        {
+                          "$ref": "#/definitions/jsonFile"
+                        },
+                        {
+                          "type": "null"
+                        }
                       ]
                     },
                     "created": {
@@ -3229,16 +3360,23 @@
                     },
                     "translations": {
                       "description": "json (a whole value, never null).",
-                      "type": [
-                        "object",
-                        "null"
-                      ],
-                      "additionalProperties": {
-                        "type": [
-                          "string",
-                          "null"
-                        ]
-                      }
+                      "anyOf": [
+                        {
+                          "type": "object",
+                          "additionalProperties": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          }
+                        },
+                        {
+                          "$ref": "#/definitions/jsonFile"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
                     }
                   },
                   "additionalProperties": false
@@ -3327,35 +3465,62 @@
                     },
                     "inGameConfigVariants": {
                       "description": "json (a whole value, never null).",
-                      "type": [
-                        "object",
-                        "array",
-                        "string",
-                        "number",
-                        "boolean",
-                        "null"
+                      "anyOf": [
+                        {
+                          "type": [
+                            "object",
+                            "array",
+                            "string",
+                            "number",
+                            "boolean"
+                          ]
+                        },
+                        {
+                          "$ref": "#/definitions/jsonFile"
+                        },
+                        {
+                          "type": "null"
+                        }
                       ]
                     },
                     "matchmakingVariants": {
                       "description": "json (a whole value, never null).",
-                      "type": [
-                        "object",
-                        "array",
-                        "string",
-                        "number",
-                        "boolean",
-                        "null"
+                      "anyOf": [
+                        {
+                          "type": [
+                            "object",
+                            "array",
+                            "string",
+                            "number",
+                            "boolean"
+                          ]
+                        },
+                        {
+                          "$ref": "#/definitions/jsonFile"
+                        },
+                        {
+                          "type": "null"
+                        }
                       ]
                     },
                     "targetingRule": {
                       "description": "json (a whole value, never null).",
-                      "type": [
-                        "object",
-                        "array",
-                        "string",
-                        "number",
-                        "boolean",
-                        "null"
+                      "anyOf": [
+                        {
+                          "type": [
+                            "object",
+                            "array",
+                            "string",
+                            "number",
+                            "boolean"
+                          ]
+                        },
+                        {
+                          "$ref": "#/definitions/jsonFile"
+                        },
+                        {
+                          "type": "null"
+                        }
                       ]
                     },
                     "operationalStatus": {
@@ -4433,22 +4598,36 @@
               },
               "categories": {
                 "description": "json (a whole value, never null).",
-                "type": [
-                  "object",
-                  "array",
-                  "string",
-                  "number",
-                  "boolean"
+                "anyOf": [
+                  {
+                    "type": [
+                      "object",
+                      "array",
+                      "string",
+                      "number",
+                      "boolean"
+                    ]
+                  },
+                  {
+                    "$ref": "#/definitions/jsonFile"
+                  }
                 ]
               },
               "thumbnails": {
                 "description": "json (a whole value, never null).",
-                "type": [
-                  "object",
-                  "array",
-                  "string",
-                  "number",
-                  "boolean"
+                "anyOf": [
+                  {
+                    "type": [
+                      "object",
+                      "array",
+                      "string",
+                      "number",
+                      "boolean"
+                    ]
+                  },
+                  {
+                    "$ref": "#/definitions/jsonFile"
+                  }
                 ]
               },
               "displayTitle": {
@@ -4852,7 +5031,14 @@
               },
               "customSignalWeights": {
                 "description": "json (a whole value, never null).",
-                "type": "object"
+                "anyOf": [
+                  {
+                    "type": "object"
+                  },
+                  {
+                    "$ref": "#/definitions/jsonFile"
+                  }
+                ]
               },
               "template": {
                 "description": "enum: NotApplicable, UseDefault.",
@@ -5313,32 +5499,53 @@
               },
               "filter": {
                 "description": "json (a whole value, never null).",
-                "type": [
-                  "object",
-                  "array",
-                  "string",
-                  "number",
-                  "boolean"
+                "anyOf": [
+                  {
+                    "type": [
+                      "object",
+                      "array",
+                      "string",
+                      "number",
+                      "boolean"
+                    ]
+                  },
+                  {
+                    "$ref": "#/definitions/jsonFile"
+                  }
                 ]
               },
               "breakdown": {
                 "description": "json (a whole value, never null).",
-                "type": [
-                  "object",
-                  "array",
-                  "string",
-                  "number",
-                  "boolean"
+                "anyOf": [
+                  {
+                    "type": [
+                      "object",
+                      "array",
+                      "string",
+                      "number",
+                      "boolean"
+                    ]
+                  },
+                  {
+                    "$ref": "#/definitions/jsonFile"
+                  }
                 ]
               },
               "webhookReceiverConfig": {
                 "description": "json (a whole value, never null).",
-                "type": [
-                  "object",
-                  "array",
-                  "string",
-                  "number",
-                  "boolean"
+                "anyOf": [
+                  {
+                    "type": [
+                      "object",
+                      "array",
+                      "string",
+                      "number",
+                      "boolean"
+                    ]
+                  },
+                  {
+                    "$ref": "#/definitions/jsonFile"
+                  }
                 ]
               },
               "firingStatus": {
@@ -5720,19 +5927,8 @@
             "properties": {
               "entries": {
                 "description": "json (a whole value, never null).",
-                "type": [
-                  "object",
-                  "array",
-                  "string",
-                  "number",
-                  "boolean"
-                ]
-              },
-              "conditionalRules": {
-                "type": "object",
-                "properties": {
-                  "rules": {
-                    "description": "json (a whole value, never null).",
+                "anyOf": [
+                  {
                     "type": [
                       "object",
                       "array",
@@ -5741,14 +5937,46 @@
                       "boolean"
                     ]
                   },
+                  {
+                    "$ref": "#/definitions/jsonFile"
+                  }
+                ]
+              },
+              "conditionalRules": {
+                "type": "object",
+                "properties": {
+                  "rules": {
+                    "description": "json (a whole value, never null).",
+                    "anyOf": [
+                      {
+                        "type": [
+                          "object",
+                          "array",
+                          "string",
+                          "number",
+                          "boolean"
+                        ]
+                      },
+                      {
+                        "$ref": "#/definitions/jsonFile"
+                      }
+                    ]
+                  },
                   "rulesOrder": {
                     "description": "json (a whole value, never null).",
-                    "type": [
-                      "object",
-                      "array",
-                      "string",
-                      "number",
-                      "boolean"
+                    "anyOf": [
+                      {
+                        "type": [
+                          "object",
+                          "array",
+                          "string",
+                          "number",
+                          "boolean"
+                        ]
+                      },
+                      {
+                        "$ref": "#/definitions/jsonFile"
+                      }
                     ]
                   }
                 },
@@ -6044,12 +6272,19 @@
               },
               "document": {
                 "description": "json (a whole value, never null).",
-                "type": [
-                  "object",
-                  "array",
-                  "string",
-                  "number",
-                  "boolean"
+                "anyOf": [
+                  {
+                    "type": [
+                      "object",
+                      "array",
+                      "string",
+                      "number",
+                      "boolean"
+                    ]
+                  },
+                  {
+                    "$ref": "#/definitions/jsonFile"
+                  }
                 ]
               },
               "latestPublishedVersion": {
@@ -6209,22 +6444,36 @@
               },
               "categories": {
                 "description": "json (a whole value, never null).",
-                "type": [
-                  "object",
-                  "array",
-                  "string",
-                  "number",
-                  "boolean"
+                "anyOf": [
+                  {
+                    "type": [
+                      "object",
+                      "array",
+                      "string",
+                      "number",
+                      "boolean"
+                    ]
+                  },
+                  {
+                    "$ref": "#/definitions/jsonFile"
+                  }
                 ]
               },
               "thumbnails": {
                 "description": "json (a whole value, never null).",
-                "type": [
-                  "object",
-                  "array",
-                  "string",
-                  "number",
-                  "boolean"
+                "anyOf": [
+                  {
+                    "type": [
+                      "object",
+                      "array",
+                      "string",
+                      "number",
+                      "boolean"
+                    ]
+                  },
+                  {
+                    "$ref": "#/definitions/jsonFile"
+                  }
                 ]
               },
               "displayTitle": {
@@ -6443,26 +6692,40 @@
               },
               "creativeAssetIds": {
                 "description": "json (a whole value, never null).",
-                "type": "array",
-                "items": {
-                  "anyOf": [
-                    {
-                      "type": "string"
-                    },
-                    {
-                      "type": "integer"
+                "anyOf": [
+                  {
+                    "type": "array",
+                    "items": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "integer"
+                        }
+                      ]
                     }
-                  ]
-                }
+                  },
+                  {
+                    "$ref": "#/definitions/jsonFile"
+                  }
+                ]
               },
               "targeting": {
                 "description": "json (a whole value, never null).",
-                "type": [
-                  "object",
-                  "array",
-                  "string",
-                  "number",
-                  "boolean"
+                "anyOf": [
+                  {
+                    "type": [
+                      "object",
+                      "array",
+                      "string",
+                      "number",
+                      "boolean"
+                    ]
+                  },
+                  {
+                    "$ref": "#/definitions/jsonFile"
+                  }
                 ]
               },
               "video": {
@@ -6570,12 +6833,19 @@
               },
               "thumbnails": {
                 "description": "json (a whole value, never null).",
-                "type": [
-                  "object",
-                  "array",
-                  "string",
-                  "number",
-                  "boolean"
+                "anyOf": [
+                  {
+                    "type": [
+                      "object",
+                      "array",
+                      "string",
+                      "number",
+                      "boolean"
+                    ]
+                  },
+                  {
+                    "$ref": "#/definitions/jsonFile"
+                  }
                 ]
               },
               "created": {
@@ -6783,13 +7053,20 @@
               },
               "translations": {
                 "description": "json (a whole value, never null).",
-                "type": "object",
-                "additionalProperties": {
-                  "type": [
-                    "string",
-                    "null"
-                  ]
-                }
+                "anyOf": [
+                  {
+                    "type": "object",
+                    "additionalProperties": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    }
+                  },
+                  {
+                    "$ref": "#/definitions/jsonFile"
+                  }
+                ]
               }
             },
             "additionalProperties": false
@@ -6887,32 +7164,53 @@
               },
               "inGameConfigVariants": {
                 "description": "json (a whole value, never null).",
-                "type": [
-                  "object",
-                  "array",
-                  "string",
-                  "number",
-                  "boolean"
+                "anyOf": [
+                  {
+                    "type": [
+                      "object",
+                      "array",
+                      "string",
+                      "number",
+                      "boolean"
+                    ]
+                  },
+                  {
+                    "$ref": "#/definitions/jsonFile"
+                  }
                 ]
               },
               "matchmakingVariants": {
                 "description": "json (a whole value, never null).",
-                "type": [
-                  "object",
-                  "array",
-                  "string",
-                  "number",
-                  "boolean"
+                "anyOf": [
+                  {
+                    "type": [
+                      "object",
+                      "array",
+                      "string",
+                      "number",
+                      "boolean"
+                    ]
+                  },
+                  {
+                    "$ref": "#/definitions/jsonFile"
+                  }
                 ]
               },
               "targetingRule": {
                 "description": "json (a whole value, never null).",
-                "type": [
-                  "object",
-                  "array",
-                  "string",
-                  "number",
-                  "boolean"
+                "anyOf": [
+                  {
+                    "type": [
+                      "object",
+                      "array",
+                      "string",
+                      "number",
+                      "boolean"
+                    ]
+                  },
+                  {
+                    "$ref": "#/definitions/jsonFile"
+                  }
                 ]
               },
               "operationalStatus": {
@@ -7029,6 +7327,19 @@
           "additionalProperties": false
         }
       ]
+    },
+    "jsonFile": {
+      "description": "$json: the path of a JSON file that holds this property's whole value (relative to the folder of the file that names it, written with /, where ${NAME} and ${NAME:-text} read an environment variable). $json is then the only key.",
+      "type": "object",
+      "properties": {
+        "$json": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "$json"
+      ],
+      "additionalProperties": false
     },
     "includeOnly": {
       "description": "A label whose resource comes from one file. $include is then the only key.",

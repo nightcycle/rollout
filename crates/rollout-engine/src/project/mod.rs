@@ -11,12 +11,18 @@ use serde_yaml_ng::{Mapping as YamlMapping, Number as YamlNumber, Value as YamlV
 mod include;
 
 pub use include::{
-    ChosenFragment, DiskFiles, EntryKind, FoundBy, INCLUDE_KEY, Origins, ProjectFiles,
+    ChosenFragment, DiskFiles, EntryKind, FoundBy, INCLUDE_KEY, JSON_KEY, Origins, ProjectFiles,
     ResolvedProject, SectionInclude,
 };
 
 #[cfg(test)]
 mod include_tests;
+
+#[cfg(test)]
+mod json_file_tests;
+
+#[cfg(test)]
+mod json_file_plan_tests;
 
 /// The top-level key that names the sections of the kinds read on request (`observed.on-request`): `observe`.
 pub const OBSERVE_KEY: &str = "observe";

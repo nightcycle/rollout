@@ -246,14 +246,15 @@ pub(crate) fn resolve_fragments(
 }
 
 /// As [`resolve_fragments`], for a command that has not loaded the definitions: they are loaded
-/// only when the project has an `$include`, since they say which files a fragment may be. A project
-/// with none is read as it is, with no overlay read for it.
+/// only when the project has an `$include` or a `$json`, since they say which files a fragment may be
+/// and which properties may take a value from a file. A project with neither is read as it is, with
+/// no overlay read for it.
 pub(crate) fn resolve_fragments_lazily(
     dir: &Path,
     project: &Project,
     lookup: &dyn Fn(&str) -> Option<String>,
 ) -> Result<ResolvedProject, String> {
-    if !project.has_includes() {
+    if !project.has_includes() && !project.has_json_files() {
         return resolve_fragments(dir, project, &[], lookup);
     }
     let patches = dir.join("patches");

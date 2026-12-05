@@ -206,9 +206,9 @@ pub use plan::{
 };
 pub use project::{
     AuthMode, ChosenFragment, DiskFiles, EntryKind, Environment, FoundBy, Head, INCLUDE_KEY,
-    OBSERVE_KEY, Origins, Project, ProjectError, ProjectFiles, ResolvedProject, SectionInclude,
-    current_branch, get_path, git_head, glob_match, leaves, leaves_for, merge, remove_path,
-    select_environment, select_environment_for_head, set_path,
+    JSON_KEY, OBSERVE_KEY, Origins, Project, ProjectError, ProjectFiles, ResolvedProject,
+    SectionInclude, current_branch, get_path, git_head, glob_match, leaves, leaves_for, merge,
+    remove_path, select_environment, select_environment_for_head, set_path,
 };
 pub use reader::{
     ContextCache, ContextRead, EngineError, Gap, ItemRead, ListRead, Listing, LiveItem,

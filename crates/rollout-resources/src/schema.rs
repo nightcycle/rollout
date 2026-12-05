@@ -2,7 +2,7 @@
 //!
 //! An editor that reads JSON Schema (Red Hat's YAML extension for VS Code) gives completion, hover text and
 //! warnings from it. Nothing here is written by hand except the project format's own fixed keys
-//! (`environments`, `auth`, `state`, `observe`, `$include`): every section, property, type, allowed value,
+//! (`environments`, `auth`, `state`, `observe`, `$include`, `$json`): every section, property, type, allowed value,
 //! read-only mark and cookie requirement comes from the definitions, so a patch file that changes a definition
 //! changes the schema `rollout schema` writes for that project.
 //!
@@ -183,6 +183,8 @@ pub fn fragment_schemas(
                 ),
             ],
         );
+        // Only a `$json` is written in a fragment: a fragment cannot include another.
+        let one = with_definitions(one);
         add(format!("{}.schema.json", definition.kind), one)?;
         if definition.singleton {
             continue;
@@ -196,6 +198,7 @@ pub fn fragment_schemas(
             "description": format!("{describe} Several resources: a map from label to properties, as it is written under `{key}` in rollout.yml."),
             "type": ["object", "null"],
             "additionalProperties": label,
+            "definitions": { "jsonFile": json_file_definition() },
         });
         add(format!("{key}.schema.json"), many)?;
     }
@@ -230,6 +233,29 @@ fn with_fields(mut value: Value, fields: &[(&str, Value)]) -> Value {
 fn describe_kind(definition: &Definition) -> String {
     crate::builtin::builtin_description(&definition.kind)
         .unwrap_or_else(|| format!("This section describes the `{}` kind.", definition.kind))
+}
+
+/// The form a `json` property takes its whole value from a file in: `{ $json: <path> }`.
+fn json_file_definition() -> Value {
+    json!({
+        "description": "$json: the path of a JSON file that holds this property's whole value (relative to the folder of the file that names it, written with /, where ${NAME} and ${NAME:-text} read an environment variable). $json is then the only key.",
+        "type": "object",
+        "properties": { "$json": { "type": "string" } },
+        "required": ["$json"],
+        "additionalProperties": false,
+    })
+}
+
+/// A schema with the definitions its `$ref`s name, for a file that has no `$include`.
+fn with_definitions(schema: Value) -> Value {
+    let mut schema = schema;
+    if let Value::Object(map) = &mut schema {
+        map.insert(
+            "definitions".to_owned(),
+            json!({ "jsonFile": json_file_definition() }),
+        );
+    }
+    schema
 }
 
 fn include_definitions() -> Value {
@@ -270,6 +296,7 @@ fn include_definitions() -> Value {
                 },
             ],
         },
+        "jsonFile": json_file_definition(),
         "includeOnly": {
             "description": "A label whose resource comes from one file. $include is then the only key.",
             "type": "object",
@@ -588,31 +615,37 @@ fn value_schema(property: &PropertyDef) -> Value {
             let names: Vec<&str> = members.iter().map(|(name, _)| name.as_str()).collect();
             json!({ "type": "array", "items": { "enum": names } })
         }
-        PropertyKind::Json => {
-            if property.merge {
-                match &property.as_list {
-                    Some(form) if form.deletes() => json!({
-                        "type": "object",
-                        "additionalProperties": { "type": ["string", "null"] },
-                    }),
-                    Some(_) => json!({
-                        "type": "object",
-                        "additionalProperties": { "type": "string" },
-                    }),
-                    None => json!({ "type": "object" }),
-                }
-            } else if property.text_elements {
-                json!({
-                    "type": "array",
-                    "items": { "anyOf": [{ "type": "string" }, { "type": "integer" }] },
-                })
-            } else if property.add_only {
-                json!({ "type": "array" })
-            } else {
-                // Any value but null: its contents are Roblox's own.
-                json!({ "type": ["object", "array", "string", "number", "boolean"] })
-            }
+        // A `json` property may also take its whole value from a file: `{ $json: <path> }`.
+        PropertyKind::Json => json!({
+            "anyOf": [json_value_schema(property), { "$ref": "#/definitions/jsonFile" }],
+        }),
+    }
+}
+
+/// What the loader accepts written inline for a `json` property.
+fn json_value_schema(property: &PropertyDef) -> Value {
+    if property.merge {
+        match &property.as_list {
+            Some(form) if form.deletes() => json!({
+                "type": "object",
+                "additionalProperties": { "type": ["string", "null"] },
+            }),
+            Some(_) => json!({
+                "type": "object",
+                "additionalProperties": { "type": "string" },
+            }),
+            None => json!({ "type": "object" }),
         }
+    } else if property.text_elements {
+        json!({
+            "type": "array",
+            "items": { "anyOf": [{ "type": "string" }, { "type": "integer" }] },
+        })
+    } else if property.add_only {
+        json!({ "type": "array" })
+    } else {
+        // Any value but null: its contents are Roblox's own.
+        json!({ "type": ["object", "array", "string", "number", "boolean"] })
     }
 }
 

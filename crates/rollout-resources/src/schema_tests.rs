@@ -611,3 +611,84 @@ fn every_kind_has_a_description_from_its_definition_file() {
         .count();
     assert!(kinds_with_enums > 3);
 }
+
+// -------------------------------------------------------------------------------- `$json`
+
+#[test]
+fn a_json_property_accepts_a_map_with_json_as_well_as_what_it_accepted() {
+    // The whole value of a `json` property, from a file, in the shared sections and in overrides.
+    accepts(&format!(
+        "{ENV}dashboards:\n  overview:\n    name: Overview\n    document: {{ $json: dashboards/overview.json }}\n"
+    ));
+    accepts(&format!(
+        "{ENV}configs:\n  InExperienceConfig:\n    entries: {{ $json: configs/in-experience.json }}\n    conditionalRules:\n      rules: {{ $json: configs/rules.json }}\n      rulesOrder: {{ $json: \"configs/${{SET:-main}}/order.json\" }}\n"
+    ));
+    accepts(
+        "environments:\n  production:\n    universe: 5678901234\n    overrides:\n      dashboards:\n        overview:\n          document: { $json: dashboards/production.json }\n",
+    );
+    // What it accepted before.
+    accepts(&format!(
+        "{ENV}dashboards:\n  overview:\n    document: {{ schemaVersion: 1 }}\n"
+    ));
+    accepts(&format!(
+        "{ENV}dashboards:\n  overview:\n    document: [1, 2]\n"
+    ));
+}
+
+#[test]
+fn a_property_of_another_type_refuses_a_map_with_json() {
+    // A text, a whole number, a true or false, a name from a list, a list of members, a file, and a
+    // sealed value are not json properties.
+    for text in [
+        "dashboards:\n  overview:\n    name: { $json: a.json }\n",
+        "passes:\n  vip:\n    price: { $json: a.json }\n",
+        "experience:\n  voiceChat: { $json: a.json }\n",
+        "experience:\n  visibility: { $json: a.json }\n",
+        "experience:\n  devices: { $json: a.json }\n",
+        "passes:\n  vip:\n    icon: { $json: a.json }\n",
+        "secrets:\n  HOOK:\n    value: { $json: a.json }\n",
+    ] {
+        let errors = errors_of(&format!("{ENV}{text}"));
+        assert!(!errors.is_empty(), "{text} was accepted");
+    }
+}
+
+#[test]
+fn a_fragment_may_name_a_json_file_for_a_json_property_and_for_no_other() {
+    let dashboard = fragment("dashboard.schema.json");
+    assert!(
+        validate(
+            &dashboard,
+            &yaml("name: One\ndocument: { $json: one.json }\n")
+        )
+        .is_empty()
+    );
+    assert!(!validate(&dashboard, &yaml("name: { $json: one.json }\n")).is_empty());
+    let dashboards = fragment("dashboards.schema.json");
+    assert!(
+        validate(
+            &dashboards,
+            &yaml(
+                "one:\n  document: { $json: one.json }\ntwo:\n  document: { schemaVersion: 1 }\n"
+            )
+        )
+        .is_empty()
+    );
+    assert!(!validate(&dashboards, &yaml("one:\n  name: { $json: one.json }\n")).is_empty());
+    // The definition the reference names is in the file.
+    assert!(dashboard["definitions"]["jsonFile"].is_object());
+    assert!(dashboards["definitions"]["jsonFile"].is_object());
+}
+
+#[test]
+fn the_json_form_names_a_path_as_text_and_nothing_else() {
+    let schema = schema();
+    let form = &schema["definitions"]["jsonFile"];
+    assert_eq!(form["required"], json!(["$json"]));
+    assert_eq!(form["additionalProperties"], json!(false));
+    assert_eq!(form["properties"]["$json"], json!({ "type": "string" }));
+    assert!(validate(form, &json!({ "$json": "a.json" })).is_empty());
+    assert!(!validate(form, &json!({ "$json": 5 })).is_empty());
+    assert!(!validate(form, &json!({ "$json": "a.json", "other": 1 })).is_empty());
+    assert!(!validate(form, &json!({})).is_empty());
+}

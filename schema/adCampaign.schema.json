@@ -137,26 +137,40 @@
     },
     "creativeAssetIds": {
       "description": "json (a whole value, never null).",
-      "type": "array",
-      "items": {
-        "anyOf": [
-          {
-            "type": "string"
-          },
-          {
-            "type": "integer"
+      "anyOf": [
+        {
+          "type": "array",
+          "items": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "integer"
+              }
+            ]
           }
-        ]
-      }
+        },
+        {
+          "$ref": "#/definitions/jsonFile"
+        }
+      ]
     },
     "targeting": {
       "description": "json (a whole value, never null).",
-      "type": [
-        "object",
-        "array",
-        "string",
-        "number",
-        "boolean"
+      "anyOf": [
+        {
+          "type": [
+            "object",
+            "array",
+            "string",
+            "number",
+            "boolean"
+          ]
+        },
+        {
+          "$ref": "#/definitions/jsonFile"
+        }
       ]
     },
     "video": {
@@ -188,5 +202,20 @@
       "not": {}
     }
   },
-  "additionalProperties": false
+  "additionalProperties": false,
+  "definitions": {
+    "jsonFile": {
+      "description": "$json: the path of a JSON file that holds this property's whole value (relative to the folder of the file that names it, written with /, where ${NAME} and ${NAME:-text} read an environment variable). $json is then the only key.",
+      "type": "object",
+      "properties": {
+        "$json": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "$json"
+      ],
+      "additionalProperties": false
+    }
+  }
 }

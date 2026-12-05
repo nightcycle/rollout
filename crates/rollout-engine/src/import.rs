@@ -27,7 +27,8 @@ use crate::apply::show_value;
 use crate::observed::{observe_kind, observed_values};
 use crate::plan::identifying_source;
 use crate::project::{
-    Environment, INCLUDE_KEY, Origins, Project, get_path, leaves_for, remove_path, set_path,
+    Environment, INCLUDE_KEY, JSON_KEY, Origins, Project, get_path, leaves_for, remove_path,
+    set_path,
 };
 use crate::reader::{
     ContextRead, EngineError, LiveItem, ReadContext, list_read, read_context_full, read_sources,
@@ -2257,8 +2258,27 @@ pub fn import_overrides(
     environment: &Environment,
     result: &ImportResult,
 ) -> OverridesUpdate {
+    import_overrides_over(
+        definitions,
+        project,
+        (environment, environment.overrides.as_ref()),
+        result,
+    )
+}
+
+/// As [`import_overrides`], over the overrides as `rollout.yml` writes them. `project` and
+/// `environment` are the project as the commands read it, with each `$json` replaced by what its file
+/// holds; `written_overrides` are the environment's overrides before that. The update starts from
+/// them, so an override that names a file keeps its `$json` map and is not written over: import never
+/// writes a value into a `$json` file or in place of one, and the next plan shows what differs.
+pub fn import_overrides_over(
+    definitions: &[Definition],
+    project: &Project,
+    (environment, written_overrides): (&Environment, Option<&Map<String, Value>>),
+    result: &ImportResult,
+) -> OverridesUpdate {
     let resolved = project.resolved_sections(environment);
-    let mut root = Value::Object(environment.overrides.clone().unwrap_or_default());
+    let mut root = Value::Object(written_overrides.cloned().unwrap_or_default());
     let mut written = Vec::new();
     let mut new_labels = Vec::new();
     let views = Views {
@@ -2348,6 +2368,14 @@ fn item_in<'a>(
     }
 }
 
+/// Whether a value is a `$json` map: one whose only key is `$json`, which names the file the value
+/// is in.
+fn names_a_file(value: &Value) -> bool {
+    value
+        .as_object()
+        .is_some_and(|map| map.len() == 1 && map.contains_key(JSON_KEY))
+}
+
 /// Whether the project can read this property back, so import may write it.
 fn is_readable(property: &rollout_resources::PropertyDef) -> bool {
     !property.read.is_empty() || matches!(property.kind, PropertyKind::Flags { .. })
@@ -2394,6 +2422,11 @@ fn compare_resource(
             .and_then(|item| get_path(item, name))
             .filter(|value| !value.is_null());
         let at = format!("{address}.{name}");
+        // An override that names a file is left as it is written: import writes no value in its
+        // place, as it writes none into the file.
+        if get_path(root, &at).is_some_and(names_a_file) {
+            continue;
+        }
         let shared_value = base.and_then(|item| get_path(item, name));
         let Some(live_value) = get_path(live, name) else {
             // Roblox leaves it unset. A project that sets it says something else.

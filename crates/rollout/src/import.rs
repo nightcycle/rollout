@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 
 use clap::Args;
 use rollout_client::Credentials;
-use rollout_engine::import::{AdditionalImport, import_overrides, is_additional_import};
+use rollout_engine::import::{AdditionalImport, import_overrides_over, is_additional_import};
 use rollout_engine::{
     AuthMode, ChosenFragment, Environment, ImportInput, ImportOptions, ImportResult, ImportedFile,
     LockSeen, Placed, Project, SectionInclude, Staging, apply_to_state, import_staged, leaves_for,
@@ -176,10 +176,17 @@ async fn run_inner<T: Transport, C: Clock>(
         .map_err(|error| error.to_string())?;
         // What differs goes into the environment's overrides, in `rollout.yml`, which apply on top of
         // a resource by its address whichever file it came from.
-        let update = import_overrides(
+        // The update starts from the overrides as they are written, so that one that names a `$json`
+        // file keeps its map: import never writes a value in its place, as it writes none into a file.
+        let written_overrides = project
+            .environments
+            .iter()
+            .find(|candidate| candidate.name == context.environment.name)
+            .and_then(|candidate| candidate.overrides.clone());
+        let update = import_overrides_over(
             &context.definitions,
             &context.resolved,
-            &context.environment,
+            (&context.environment, written_overrides.as_ref()),
             &result,
         );
         if !update.written.is_empty()

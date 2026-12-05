@@ -5315,3 +5315,201 @@ fn import_keeps_only_the_five_newest_revisions_and_lets_go_of_the_rest() {
     assert!(state.resource("configRevisions.old").is_none());
     assert!(state.resource("configRevisions.other").is_none());
 }
+
+// ------------------------------------------------------------ a `json` value in a file (`$json`)
+
+/// What Roblox has for the config `Main`.
+fn main_config_router(entries: Value) -> Router {
+    let router = scenario("100", "VIP");
+    router.json_first(
+        "repositories/Main",
+        json!({
+            "entries": entries,
+            "conditionalRules": {"rules": [], "rulesOrder": []},
+            "metadata": {"configVersion": 3},
+        }),
+    );
+    router
+}
+
+/// A project whose config `Main` has its entries in `configs/main.json`, and its rules written in
+/// `rollout.yml`.
+fn with_the_entries_in_a_file(entries: &str) -> Dir {
+    let dir = Dir::with_yml(&format!(
+        "{BASE}configs:\n  Main:\n    entries: {{ $json: configs/main.json }}\n    conditionalRules:\n      rules: []\n      rulesOrder: []\n"
+    ));
+    dir.write_file("configs/main.json", entries);
+    dir
+}
+
+#[test]
+fn import_leaves_a_json_map_as_written_and_the_file_as_it_is_even_when_roblox_differs() {
+    let dir = with_the_entries_in_a_file("{\"a\": 2}\n");
+    let file_before = dir.read_bytes("configs/main.json");
+    let result = dir.import(
+        &["--env", "production", "--no-files"],
+        &main_config_router(json!({"a": 1, "b": {"value": 9}})),
+    );
+    ok(&result);
+    // The map is as it was written, and the value Roblox has is nowhere in rollout.yml.
+    let project = project_of(&dir);
+    assert_eq!(
+        project.sections["configs"]["Main"]["entries"],
+        json!({"$json": "configs/main.json"})
+    );
+    let written = dir.yml().unwrap();
+    assert!(written.contains("$json: configs/main.json"), "{written}");
+    assert!(!written.contains("value: 9"), "{written}");
+    assert_eq!(dir.read_bytes("configs/main.json"), file_before);
+    // The state was written all the same.
+    assert_eq!(
+        dir.state("production")
+            .unwrap()
+            .resource("configs.Main")
+            .unwrap()
+            .id,
+        "Main"
+    );
+}
+
+#[test]
+fn import_leaves_a_json_map_and_its_file_as_they_are_when_roblox_agrees() {
+    let dir = with_the_entries_in_a_file("{\"a\": 1}\n");
+    let file_before = dir.read_bytes("configs/main.json");
+    let result = dir.import(
+        &["--env", "production", "--no-files"],
+        &main_config_router(json!({"a": 1})),
+    );
+    ok(&result);
+    let project = project_of(&dir);
+    assert_eq!(
+        project.sections["configs"]["Main"]["entries"],
+        json!({"$json": "configs/main.json"})
+    );
+    assert_eq!(dir.read_bytes("configs/main.json"), file_before);
+}
+
+#[test]
+fn a_second_environments_difference_in_a_json_value_goes_into_its_overrides_inline_as_a_fragments_does()
+ {
+    let dir = with_the_entries_in_a_file("{\"a\": 1}\n");
+    ok(&dir.import(
+        &["--env", "production", "--no-files"],
+        &main_config_router(json!({"a": 1})),
+    ));
+    let file_before = dir.read_bytes("configs/main.json");
+    let result = dir.import(
+        &["--env", "staging", "--universe", "200", "--no-files"],
+        &main_config_router(json!({"a": 3})),
+    );
+    ok(&result);
+    // The shared section still names the file, and the file is as it was.
+    let project = project_of(&dir);
+    assert_eq!(
+        project.sections["configs"]["Main"]["entries"],
+        json!({"$json": "configs/main.json"})
+    );
+    assert_eq!(dir.read_bytes("configs/main.json"), file_before);
+    // What differs is an override, written as a value, as it is for a resource of a fragment.
+    assert_eq!(
+        overrides_of(&dir, "staging")["configs"]["Main"]["entries"],
+        json!({"a": 3})
+    );
+    assert!(
+        project
+            .environment("production")
+            .unwrap()
+            .overrides
+            .is_none()
+    );
+}
+
+#[test]
+fn an_override_that_names_a_json_file_is_written_back_as_it_was_and_not_written_over() {
+    let dir = with_the_entries_in_a_file("{\"a\": 1}\n");
+    ok(&dir.import(
+        &["--env", "production", "--no-files"],
+        &main_config_router(json!({"a": 1})),
+    ));
+    // Staging names its own file in its overrides.
+    let mut project = project_of(&dir);
+    project.environments.push(rollout_engine::Environment {
+        name: "staging".to_owned(),
+        universe: "200".to_owned(),
+        branches: Vec::new(),
+        overrides: json!({"configs": {"Main": {"entries": {"$json": "configs/staging.json"}}}})
+            .as_object()
+            .cloned(),
+    });
+    dir.write_file("rollout.yml", &project.to_yaml_string().unwrap());
+    dir.write_file("configs/staging.json", "{\"a\": 5}\n");
+    let staging_before = dir.read_bytes("configs/staging.json");
+    let main_before = dir.read_bytes("configs/main.json");
+    let result = dir.import(
+        &["--env", "staging", "--no-files"],
+        &main_config_router(json!({"a": 7, "c": 1})),
+    );
+    ok(&result);
+    assert_eq!(
+        overrides_of(&dir, "staging")["configs"]["Main"]["entries"],
+        json!({"$json": "configs/staging.json"})
+    );
+    assert_eq!(dir.read_bytes("configs/staging.json"), staging_before);
+    assert_eq!(dir.read_bytes("configs/main.json"), main_before);
+}
+
+#[test]
+fn a_json_value_that_the_project_does_not_write_as_a_file_is_imported_inline_as_before() {
+    let dir = Dir::with_yml(&format!("{BASE}configs:\n  Main: {{}}\n"));
+    let result = dir.import(
+        &["--env", "production", "--no-files"],
+        &main_config_router(json!({"a": 1})),
+    );
+    ok(&result);
+    let written = dir.yml().unwrap();
+    assert!(!written.contains("$json"), "{written}");
+    assert_eq!(
+        project_of(&dir).sections["configs"]["Main"]["entries"],
+        json!({"a": 1})
+    );
+}
+
+#[test]
+fn a_plan_reads_the_json_file_and_finds_nothing_to_change_when_roblox_has_its_value() {
+    let dir = with_the_entries_in_a_file("{\"a\": 1}\n");
+    ok(&dir.import(
+        &["--env", "production", "--no-files"],
+        &main_config_router(json!({"a": 1})),
+    ));
+    let plan = plan_text(&dir, "production", &main_config_router(json!({"a": 1})));
+    assert!(plan.contains(NOTHING), "{plan}");
+
+    // And when it differs the plan shows the change, from the file's value.
+    let differing = dir.run(
+        "plan",
+        &["--env", "production"],
+        &main_config_router(json!({"a": 2})),
+    );
+    assert_eq!(differing.code, 0, "{}{}", differing.out, differing.err);
+    assert!(!differing.out.contains(NOTHING), "{}", differing.out);
+    assert!(differing.out.contains("configs.Main"), "{}", differing.out);
+}
+
+#[test]
+fn a_missing_json_file_stops_a_plan_and_an_import_before_anything_is_read() {
+    let dir = with_the_entries_in_a_file("{\"a\": 1}\n");
+    std::fs::remove_file(dir.path("configs/main.json")).unwrap();
+    for command in ["plan", "import"] {
+        let router = main_config_router(json!({"a": 1}));
+        let result = dir.run(command, &["--env", "production"], &router);
+        assert_eq!(result.code, 1, "{command}: {}{}", result.out, result.err);
+        assert!(
+            result
+                .err
+                .contains("configs.Main.entries.$json: configs/main.json: no such file"),
+            "{command}: {}",
+            result.err
+        );
+        assert!(router.requests().is_empty(), "{command}");
+    }
+}

@@ -197,7 +197,7 @@ Rules that apply everywhere:
 - **What you do not write is not managed.** A property missing from the file is left as it is on Roblox. Plan does not compare it and apply does not change it.
 - **Unknown properties are errors**, with a suggestion where one is close: `error: passes.vip.pric: unknown property; did you mean `price`?`. This is checked before reading the managed resources; data store state may already have been read.
 - **Properties with ❌ in the Write column cannot be set.** The experience's `name` and `description` are examples. Setting one is an error that says so, with its location: `rollout cannot write this property: it is read-only (Roblox only reports it, or is known to refuse a write to it); remove it from rollout.yml`.
-- **Values have types.** `price: abc` is an error, with its location, before reading the managed resources. Enums take the names in the definition (`visibility: public`), not Roblox's raw values. A `flags` property, such as `devices`, takes a list of the members that are on, and a member the list leaves out is off. A `json` property takes a whole, non-null YAML value, such as an event's categories or a config's entries; nested nulls are allowed. A change sends the whole value, and its field names are Roblox's own. See the [resource reference](reference.md) for what each property accepts.
+- **Values have types.** `price: abc` is an error, with its location, before reading the managed resources. Enums take the names in the definition (`visibility: public`), not Roblox's raw values. A `flags` property, such as `devices`, takes a list of the members that are on, and a member the list leaves out is off. A `json` property takes a whole, non-null YAML value, such as an event's categories or a config's entries; nested nulls are allowed. A change sends the whole value, and its field names are Roblox's own. A `json` value may also be kept in a file of its own: `document: { $json: dashboards/overview.json }`, see [A JSON value in a file of its own](#a-json-value-in-a-file-of-its-own). See the [resource reference](reference.md) for what each property accepts.
 - **There are no pass-through fields.** A key named `extra` under a resource is an error, like any unknown property: `passes.vip.extra: rollout has no pass-through fields. To use a field rollout does not know, add it as a property in a patch file under patches/ (see docs/guide/when-roblox-changes.md).` See [When Roblox changes](when-roblox-changes.md).
 - **A property with a 🍪** needs the cookie. See [Authentication](authentication.md).
 
@@ -407,6 +407,65 @@ rollout plan --env production --json | jq -e 'has("notes") | not'
 ### Every command
 
 `plan`, `apply`, `import`, `doctor`, `check --project` and `outputs` read the project with its fragments in, with the same variables, so a project that does not resolve is an error from each of them. So are the `state` commands that take a label as an argument (`bind`, `unbind` and `mv`): a label that a fragment holds is a label of the project. The other `state` commands (`show`, `history`, `unlock`, `rollback`, `push` and `pull`) need only the environments and where state is kept, which `rollout.yml` itself says, so they read the project without resolving its fragments, and a project whose fragments do not resolve can still be unlocked, looked at and rolled back. `outputs` and `state` do not use the sections, and load the resource definitions only when the project has an `$include` (and `state` only for the commands that take a label).
+
+## A JSON value in a file of its own
+
+A property whose type is `json` holds a whole JSON document: a config's `entries` and `conditionalRules.rules`, a dashboard's `document`, an experiment's variants, a localization entry's `translations`. A dashboard document exported from Creator Hub is a large tree, so a `json` property may take its whole value from a `.json` file beside `rollout.yml`. Write a map whose only key is `$json`, with the path of the file:
+
+```yaml
+environments:
+  production:
+    universe: 5678901234
+  staging:
+    universe: 5678901235
+    overrides:
+      configs:
+        InExperienceConfig:
+          entries: { $json: configs/staging-entries.json }
+dashboards:
+  overview:
+    name: Overview
+    document: { $json: dashboards/overview.json }
+configs:
+  InExperienceConfig:
+    entries: { $json: configs/in-experience.json }
+    conditionalRules:
+      rules: { $json: "configs/${RULES:-main}/rules.json" }
+      rulesOrder: []
+```
+
+`dashboards/overview.json` holds the document and nothing else:
+
+```json
+{ "schemaVersion": 1, "config": { "title": "Overview", "widgets": [] } }
+```
+
+Everything after the project is loaded sees the value as if it were written inline. The plan compares it, shows it and sends it exactly as it would the same value written in `rollout.yml`, and apply sends the same calls. Nothing about how a `json` property is compared or written changes.
+
+The rules:
+
+- **`$json` is the only key of the map that is the property's whole value.** It counts nowhere else. Inside a value (`entries: { greeting: { $json: x } }`) it is the value's own key, and so is one in a map that is a deeper part of a property. A map that has `$json` and another key as a property's whole value is an error that names the property. A property of any type other than `json` that is given `{ $json: ... }` is an error that names the property and its type. The path is text; anything else is an error.
+- **Where it may be written.** In `rollout.yml`, in a fragment, and in an environment's `overrides`, so that each environment can name its own file (the example above gives staging its own entries). In an override the file's value is merged as any override is: maps merge key by key, and anything else replaces.
+- **The path is an `$include` path.** It is relative to the file that names it: the folder that holds `rollout.yml` for a value written there or in `overrides`, and the fragment's own folder for a value in a fragment (as a `file` property's path is). It is written with `/`, and may name environment variables, `${NAME}` and `${NAME:-text}`, filled in by the code that fills in an include's. An absolute path, a `\`, an empty path and `**` are errors, and a `..` goes up a folder, as in an `$include`. Each name is matched exactly, with its case, on every system, as an include's are, and the error for a name that differs only in case says what is there. A `*` or a `?` makes a pattern, and one value comes from one file, so a pattern is an error.
+- **The file** must exist and must hold one JSON document, in UTF-8, as `serde_json` reads it. It may be an object, a list, text, a number, `true`, `false` or `null`. A byte order mark at its start is skipped. A file that is missing, that is not UTF-8 or that is not JSON is an error that names the property and the file, and for JSON gives the line and the column.
+- **A `$json` key inside the file is data.** The file's value is taken literally and read once: `{ "$json": "other.json" }` in a file is a map with the key `$json`, and names no other file.
+- **The file is read when the project is loaded**, as a fragment is. Every command that loads the project (`plan`, `apply`, `import`, `doctor`, `check --project`, `outputs`, and the `state` commands that take a label) reads every `$json` file, so a file that is missing or broken is an error before anything is read from Roblox. The `state` commands that take no label do not read them, as they read no fragment.
+- **Editors.** `rollout schema` writes a schema that accepts `{ $json: <path> }` for a `json` property, and refuses it for a property of any other type.
+
+The errors, as they are printed after `error: `:
+
+```
+dashboards.overview.document.$json: dashboards/overview.json: no such file
+configs.InExperienceConfig.entries.$json: configs/in-experience.json: not JSON: expected value at line 3 column 5
+configs.InExperienceConfig.entries.$json: configs/in-experience.json: not UTF-8 text (the first byte that is not is at offset 7); a `$json` file is read as UTF-8
+dashboards.overview.document: `$json` is the only key of a property whose value comes from a file; found `extra` beside it. To write a map with a key named `$json`, put the whole value in a file, where the key is data
+dashboards.overview.name: `$json` takes a value from a file, and only a `json` property can have one; `name` is of type string
+dashboards.overview.document.$json: data/*.json: a `*` or a `?` makes a pattern, and `$json` names one file; write the path of the file
+```
+
+**Importing.** `rollout import` never writes into a `$json` file, and never writes the value in place of the map: a property that `rollout.yml` writes as `{ $json: ... }` is written back as it was, whatever Roblox has. What import does with a value that differs is what it does for a resource of a fragment: a first import leaves every property the project already sets as it is, and a second environment's import (see [Importing a second environment](#importing-a-second-environment)) writes the difference into that environment's `overrides` as a value, for the property named in the shared sections. An override that itself names a `$json` file is left as it was written, and the next plan shows what differs. A property the project does not write as `$json` is imported inline, as before. If the path names a variable, run import with the values the plan uses, as for an include.
+
+**The limit.** An inline map whose only key is literally `$json` cannot be written as a property's value, because it reads as a file's path. If a value must be exactly that, put it in a file: there `$json` is data. A `$json` key anywhere else in a value is no limit.
 
 ## Labels
 
