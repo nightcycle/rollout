@@ -1538,6 +1538,17 @@ Round 51, committed at 23:32 on 2026-12-04 after the gate (4,551 tests), fixes t
 - **A 429 with no `Retry-After`** waits 5, 10 and 20 seconds.
 - **`overlays/repository-names-roblox-allows.yml`** is the thirteenth patch file. rollout checks no config label against the enum, so a project naming a refused repository meets Roblox's 400 at the plan's read.
 
+**After round 51** (`7046ffc`, on the sandbox, 2026-12-04 23:33 to 23:34; config writes only):
+
+| Step | What was seen |
+|---|---|
+| `rollout patch check` | 13 built-in patch files active, `repository-names-roblox-allows` among them |
+| The base project, planned | No changes, no warning |
+| A project managing the entries only, with a new entry `rolloutProbe` | The plan showed the rules carried as `{}` and `[]` "(from Roblox)". `apply --yes` took 18 seconds (23:33:28 to 23:33:46), against 8 for the apply below: the ten-second confirmation of the empty rules. Then `1 updated`, no hold, exit 0 |
+| Back to the base project (all three values managed, nothing carried) | `1 updated` in 8 seconds, exit 0; then no changes |
+
+Not run live: an empty answer, a hold at apply and its exit 1, a 429 with no `Retry-After`; the offline tests cover them.
+
 ## Tests
 
 ### Unit tests

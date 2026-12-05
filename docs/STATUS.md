@@ -1,6 +1,6 @@
 # Status
 
-Last updated: 2026-12-04 23:32
+Last updated: 2026-12-04 23:34
 
 ## Progress
 
@@ -51,7 +51,7 @@ The live results are in `docs/09-verification.md`.
 
 | Work | Implementer | Milestone | Started |
 |---|---|---|---|
-| Round 51 live on the sandbox (the ten-second confirmation; held changes fail the run; the repository patch) | Claude (director) | M8 | 23:32 |
+| The forty-second reading, of round 51 before 0.7.0 | Claude Opus | M8 | 23:34 |
 
 ## Next
 
@@ -118,6 +118,7 @@ Newest first. One line per handoff.
 
 | Date | Agent | What changed | For the next agent |
 |---|---|---|---|
+| 2026-12-04 23:34 | Claude (director) | Round 51 run on the sandbox: an entries-only write waited its ten seconds and published; the base project applied in 8 s with no wait; 13 patch files active. The forty-second reading started. | |
 | 2026-12-04 23:32 | Claude (director) | Round 51 committed after the gate (4,551 tests): an empty carried value confirmed by a read ten seconds later; a change held at apply fails the run (configs); `entries: null` is `{}`; a missing version accepted until one is seen; holds classified by source; 429 backoff 5/10/20 s; the thirteenth patch file (six repositories). | A config that really has no rules waits ten seconds on every write that carries them. |
 | 2026-12-04 22:55 | Claude (director) | The forty-first reading: three empty answers from apply's plan read still empty a config in the eight other repositories; apply-time holds exit 0. Live: Roblox allows six of the spec's nine repository names. Round 51 started. | State holds only labels (Decided), so no memory of a config's last version across runs. |
 | 2026-12-04 22:26 | Claude (director) | Round 50 run on the sandbox: no version warning; an entries-only overwrite carried the rules from two reads and published; a project order naming the dangling rule is no change. The forty-first reading started. | The release notes draft is in the director's scratchpad. |
