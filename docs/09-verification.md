@@ -1697,6 +1697,18 @@ Round 55 accepts one limit, written into `docs/13`'s "Not covered" lines. A sing
 | life11 taken out, with the project managing `InExperienceConfig`'s rules only (no `entries`) | The forget was offered with its usual note and no hold (plan 6 seconds, exit 2). `1 removed (1 only forgotten)` in 7 seconds, exit 0; then no changes |
 | The base project | No changes |
 
+**The forty-sixth reading** (Claude Opus, of `fc081ba`, on a snapshot, against the same release bar) found that 33 of the 40 asserting repros of the fortieth to forty-fifth readings now fail; the seven that still pass assert right behaviour, a premise, or advice round 55 no longer gives. Its sweep over 23 setups (about 18,450 runs of one and two wrong answers at the config reads, the revision list, the experiment list and the experiment read) found no harm, no silent run and no hold that does not end. It found two blockers. The director ran its six asserting repros on 2026-12-05 at 06:38; all six pass on this commit.
+
+| # | Finding | Wrong answers needed | Round 56 |
+|---|---|---|---|
+| F1 | A finished experiment's winner on a key that a running experiment also uses is not judged: `shape` puts the key in the running hold and drops the kept winner. With the project at an older value and another entry changed, the forget goes, and once the running experiment ends with no winner the next plan publishes the older value over the winner with no note | 0 | A kept winner is judged even when a running experiment holds its key |
+| F2 | The guard's own waits (its config read's retries and empty-answer confirmation, the survey's retries and its ten-second wait for an experiment the list does not show) fall between the reads the overwrite's carried values came from and the overwrite; a change a person publishes in that time is overwritten, exit 0 | 1 (a 429 or an empty 200); 0 where the state holds an experiment the list does not show | The last read before a whole call, after every wait, must equal the read its carried values came from |
+
+Limits it named:
+- the sub-second window between the last read and the overwrite, which Roblox's calls give no way to close;
+- round 55's accepted limit needs the plan's and apply's reads both wrong, not one;
+- a value set by hand that equals a finished no-winner experiment's treatment holds with a false message, and its advice ends it.
+
 ## Tests
 
 ### Unit tests

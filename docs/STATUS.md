@@ -1,6 +1,6 @@
 # Status
 
-Last updated: 2026-12-05 05:54
+Last updated: 2026-12-05 06:39
 
 ## Progress
 
@@ -51,7 +51,7 @@ The live results are in `docs/09-verification.md`.
 
 | Work | Implementer | Milestone | Started |
 |---|---|---|---|
-| The forty-sixth reading, of round 55 before 0.7.0 (the same release bar) | Claude Opus | M8 | 05:52 |
+| Round 56: a kept winner is judged under a running key; the last read before a whole config call must match the read it was shaped from (the forty-sixth reading's findings) | Claude Sonnet | M8 | 06:39 |
 
 ## Next
 
@@ -118,6 +118,7 @@ Newest first. One line per handoff.
 
 | Date | Agent | What changed | For the next agent |
 |---|---|---|---|
+| 2026-12-05 06:39 | Claude (director) | The forty-sixth reading: two blockers (a kept winner under a running experiment's key is not judged, so its forget goes and a later plan rolls it back; a change published during the guard's own waits is overwritten). Its sweep of about 18,450 runs found no harm. Repros run by the director. Round 56 started. | |
 | 2026-12-05 05:54 | Claude (director) | Round 55 run on the sandbox: life11 completed with its control and forgotten from a rules-only project with no hold, exit 0 at every step. The forty-sixth reading started at 05:52. | life11 stays on Roblox, completed and unbound. |
 | 2026-12-05 05:51 | Claude (director) | Round 55 committed after the gate (4,633 tests): the forget gate judges what the config holds; a rules-only project never undoes a winner; a config that changed during the wait holds the call; every skipped experiment write the plan offered fails the run. | |
 | 2026-12-05 05:20 | Claude (director) | The forty-fifth reading: four blockers, three from round 54 (the forget gate holds for good when no variant or a losing one is in question, and for a rules-only project; the missing-key wait can lose an entry published during it); some experiment skips still exit 0. Repros run by the director. Round 55 started. | Three rounds running have brought a regression of their own; round 55 must show every hold it touches ends. |
