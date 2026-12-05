@@ -1596,6 +1596,19 @@ Not run live: an empty config read, a bound config answering 404, a winner's key
 
 **The revision list, read live** (2026-12-05 02:05, read-only, `MaxPageSize=1`): `InExperienceConfig` (published) answers 200 with one revision; `DataStoresConfig` and `LeaderboardsConfig` (never published) answer **404 `ResourceNotFound`**. So a config's 404 can be checked against its revision list.
 
+Round 53, committed at 02:48 on 2026-12-05 after the gate (4,603 tests), fixes the rows above:
+- **`never-gone` is replaced by `read.published.absent-only-if`.** A config's 404 is believed only when its revision list (`MaxPageSize: 1`) answers 404 or no revisions. A list showing a revision, or one that cannot be read, holds the item, at the plan and at the create's own read. A create whose publish failed is made again.
+- **The "already" read.** It holds a change whose property reads empty where the plan read members.
+- **The guard and a kept winner's key.** The guard holds a whole call that would take a kept winner's key away, unless the project leaves the key out.
+- **Empty experiment answers.** `list.confirm-empty` on the experiment list (only when state holds an experiment) and `confirm-empty` on the experiment's variants make them wait ten seconds and read again.
+- **The missing-key hold** names leaving the key out of the project as the way out.
+
+The "Not covered" lines now give these numbers:
+- four wrong answers to overwrite an existing config the state does not bind (six in `InExperienceConfig`);
+- four to free a kept winner with empty experiment answers;
+- two answers of a kind never seen (the key with another value) to roll a winner back;
+- eight to take a carried value away.
+
 ## Tests
 
 ### Unit tests

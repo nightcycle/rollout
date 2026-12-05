@@ -331,7 +331,9 @@ async fn r52_a_404_and_the_draft_are_not_confirmed() {
     let (sources, statuses, _) = read_published(&env, "DataStoresConfig").await;
     assert!(sources.failure("published").is_some());
     assert_eq!(statuses, vec![("published".to_owned(), 404)]);
-    assert_eq!(env.gets(DS), 1);
+    // One read of the config, and (round 53) one of its revision list, which agrees (it answers 404 too).
+    assert_eq!(env.gets("/revisions"), 1);
+    assert_eq!(env.gets(DS) - env.gets("/revisions"), 1);
     assert!(env.clock.sleeps().is_empty());
 }
 
@@ -593,8 +595,13 @@ async fn r52_d2_the_plan_holds_a_kept_winners_key_that_the_read_lacks() {
     let reasons: Vec<String> = p.skipped.iter().map(|s| s.reason.clone()).collect();
     let reason = unseen_reason(&reasons)
         .unwrap_or_else(|| panic!("no hold for the key: {reasons:?}; changes {:?}", p.changes));
+    // Round 53: the way out that works is to leave the key out of the project.
     assert!(
-        reason.contains("take the experiment out of the project"),
+        reason.contains("leave rolloutTest out of the project"),
+        "{reason}"
+    );
+    assert!(
+        !reason.contains("first take the experiment out of the project"),
         "{reason}"
     );
     assert!(
@@ -610,10 +617,10 @@ async fn r52_d2_the_plan_holds_a_kept_winners_key_that_the_read_lacks() {
     }
 }
 
-/// Apply holds the same key, from its own read, and agrees with the plan: the other entries go, the key does not, and
-/// the forget of the experiment is not held (the project takes the experiment out to change the key).
+/// Apply holds the same key, from its own read. Round 53: the whole call that would leave the key out is held with it, so
+/// nothing is sent (round 52 sent the other entries without the key), and the item is not failed as "changed since the plan".
 #[tokio::test]
-async fn r52_d2_apply_holds_the_same_key_and_sends_the_rest_without_it() {
+async fn r52_d2_apply_holds_the_same_key_and_round_53_sends_nothing_without_it() {
     let env = Env::new("r52-d2-apply");
     config_writes(&env);
     kept_winner_routes(&env);
@@ -641,12 +648,12 @@ async fn r52_d2_apply_holds_the_same_key_and_sends_the_rest_without_it() {
         "{:?}",
         r.skipped
     );
-    if let Some(put) = body_of(&env, Method::Put, "InExperienceConfig/draft:overwrite") {
-        assert!(put.pointer("/entries/rolloutTest").is_none(), "{put}");
-        assert_eq!(put.pointer("/entries/probe"), Some(&json!("b")), "{put}");
-    } else {
-        panic!("the other entries go: {:?}", env.writes());
-    }
+    assert!(
+        body_of(&env, Method::Put, "InExperienceConfig/draft:overwrite").is_none(),
+        "{:?}",
+        env.writes()
+    );
+    assert!(!published_to(&env, "InExperienceConfig"));
     // Plan and apply say the same, so the item is not failed as "changed since the plan".
     assert!(r.error.is_none(), "{:?}", r.error);
     assert!(p.skipped.iter().any(|s| s.reason.contains("rolloutTest")));
@@ -763,9 +770,10 @@ fn iec_rules_project() -> Value {
         "rules": {"r1": {"tokens": [{"operand": "y"}]}}, "rulesOrder": ["r1"]}}}})
 }
 
-/// F1: one 404 at the plan's read of a config the state binds. Nothing is offered: no create, no change; a note says so.
+/// F1: one 404 at the plan's read of a config the state binds whose revision list shows a revision (round 53 changed what
+/// makes the 404 wrong). Nothing is offered: no create, no change; a note says so.
 #[tokio::test]
-async fn r52_f1_one_404_at_the_plans_read_of_a_bound_config_offers_nothing() {
+async fn r52_f1_one_404_at_the_plans_read_of_a_bound_config_with_a_revision_offers_nothing() {
     for (path, st, project, address, repository) in [
         (
             DS,
@@ -783,6 +791,12 @@ async fn r52_f1_one_404_at_the_plans_read_of_a_bound_config_offers_nothing() {
         ),
     ] {
         let env = Env::new("r52-f1-plan");
+        env.route(
+            Method::Get,
+            "/revisions",
+            200,
+            json!({"revisions": [{"revisionId": "7", "version": 3}]}),
+        );
         if repository == "DataStoresConfig" {
             ds_writes(&env);
         } else {
@@ -802,7 +816,7 @@ async fn r52_f1_one_404_at_the_plans_read_of_a_bound_config_offers_nothing() {
         assert_eq!(p.action, Action::None, "{repository}");
         assert!(p.changes.is_empty(), "{repository}");
         let sentence = format!(
-            "Roblox answered 404 for {address}, which rollout has published and which cannot be removed; run again"
+            "Roblox answered 404 for {address}, but its revision list shows a published revision; run again"
         );
         assert!(
             p.skipped.iter().any(|s| s.reason.contains(&sentence)),
@@ -913,6 +927,8 @@ async fn r52_f1_a_create_whose_own_read_answers_404_too_is_sent() {
 #[tokio::test]
 async fn r52_f1_a_create_whose_own_read_fails_is_held() {
     let env = Env::new("r52-f1-create-500");
+    // The revision list (round 53) agrees with the plan's 404.
+    env.route(Method::Get, "/revisions", 404, not_found());
     ds_writes(&env);
     no_experiment(&env);
     env.transport

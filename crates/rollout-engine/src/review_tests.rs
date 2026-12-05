@@ -756,6 +756,13 @@ async fn an_overwrite_after_a_create_carries_everything_the_create_carried() {
     let root = "repositories/InExperienceConfig";
     // The plan's read, the create's own read just before the call (round 52) and the guard's read all answer 404; what is
     // read after the writes shows the config.
+    // The revision list of the repository, asked after each 404 (round 53), answers 404 too: nothing was ever published.
+    env.route(
+        Method::Get,
+        "/revisions",
+        404,
+        json!({"message":"not published"}),
+    );
     for _ in 0..3 {
         env.once(Method::Get, root, 404, json!({"message":"not published"}));
     }

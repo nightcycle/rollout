@@ -21,7 +21,7 @@ mod writes;
 pub use builtin::{builtin, builtin_definition, builtin_with_patches};
 pub use contract::{ContractProblem, validate, validate_blocked_by};
 pub use definition::{
-    AsList, BlockedBy, CharClass, ConfirmEmpty, DEFAULT_OBSERVED_PAGES, Definition,
+    AbsentOnlyIf, AsList, BlockedBy, CharClass, ConfirmEmpty, DEFAULT_OBSERVED_PAGES, Definition,
     DefinitionError, DraftCompare, EnumValue, FixedLabel, GoneWhen, Grade, IdPart, ImportSource,
     KeptWinner, LabelRule, ListDef, ListId, MembersNeed, Money, ObservedDef, OffsetPage, OnePage,
     PageDef, ParamValue, PropertyDef, PropertyKind, Publishes, ReadRef, ScopeDef, SourceDef,
@@ -48,8 +48,8 @@ pub use id_pieces::{
 pub use instant::instant_key;
 pub use member::{Through, member_of, through_member};
 pub use observe::{
-    Observed, Scheduled, Sources, keep_named_desired, member_miss, observe, observe_property,
-    observe_property_origin, observe_scheduled,
+    AbsenceDoubt, Observed, Scheduled, Sources, keep_named_desired, member_miss, observe,
+    observe_property, observe_property_origin, observe_scheduled,
 };
 pub use plan::{
     FilePart, NothingToPublishCall, ResetCall, ThenCall, ThenField, WaitCall, WriteBody, WriteCall,
@@ -132,6 +132,8 @@ mod round49_tests;
 mod round50_tests;
 #[cfg(test)]
 mod round52_tests;
+#[cfg(test)]
+mod round53_tests;
 #[cfg(test)]
 mod scheduled_tests;
 #[cfg(test)]

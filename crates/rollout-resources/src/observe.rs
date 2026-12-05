@@ -24,6 +24,16 @@ pub struct Sources {
     item_id: Option<String>,
     /// Sources whose response is shared by every item of the kind (see `Definition::source_is_shared`).
     shared: BTreeSet<String>,
+    /// Sources whose 404 was not believed (`absent-only-if`), and why.
+    doubted: BTreeMap<String, AbsenceDoubt>,
+}
+
+/// Why a source's 404 was not believed: the second call of `absent-only-if` shows the item (`Shown`), or could not be read
+/// (`Unreadable`, with the reason).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AbsenceDoubt {
+    Shown,
+    Unreadable(String),
 }
 
 impl Sources {
@@ -37,6 +47,16 @@ impl Sources {
 
     pub fn insert_failure(&mut self, name: &str, reason: &str) {
         self.entries.insert(name.to_owned(), Err(reason.to_owned()));
+    }
+
+    /// Record that the 404 the source answered is not believed, and why. The source is a failure as well.
+    pub fn doubt_absence(&mut self, name: &str, doubt: AbsenceDoubt) {
+        self.doubted.insert(name.to_owned(), doubt);
+    }
+
+    /// Why the 404 of a source was not believed, if it was not.
+    pub fn absence_doubt(&self, name: &str) -> Option<&AbsenceDoubt> {
+        self.doubted.get(name)
     }
 
     /// The value of a source that succeeded.

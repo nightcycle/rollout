@@ -176,6 +176,14 @@ pub fn validate(definition: &Definition, spec: &Spec) -> Vec<ContractProblem> {
         ops.push(&list.op);
     }
     ops.extend(definition.read.iter().map(|(_, s)| s.op.as_str()));
+    // The second call a read's 404 waits for (`absent-only-if`).
+    ops.extend(
+        definition
+            .read
+            .iter()
+            .filter_map(|(_, s)| s.absent_only_if.as_ref())
+            .map(|a| a.op.as_str()),
+    );
     ops.extend(definition.create.iter().map(|t| t.op.as_str()));
     ops.extend(definition.update.iter().map(|(_, t)| t.op.as_str()));
     ops.extend(
@@ -562,6 +570,20 @@ impl Checker<'_> {
                         false,
                     );
                 }
+            }
+            // The second call of `absent-only-if` is an operation of the spec with parameters it has, and `items` is a field
+            // of its response ("An item that is never gone" in `docs/13`).
+            if let Some(absent) = &source.absent_only_if {
+                let here = format!("{loc}.absent-only-if");
+                self.check_op(&absent.op, &here);
+                self.check_params(&absent.op, &absent.params, &here, false);
+                self.check_pointer(
+                    &absent.op,
+                    "",
+                    &absent.items,
+                    &format!("{here}.items"),
+                    false,
+                );
             }
         }
         self.check_context();

@@ -9,11 +9,12 @@ use rollout_client::{CallOptions, Client, ClientError};
 use rollout_http::{Clock, Transport};
 use rollout_lenient::Warnings;
 use rollout_resources::{
-    AsList, ContextValues, Definition, Difference, Observed, ParamContext, PropertyDef,
-    PropertyKind, Sources, add_only_extra, compare, create_params_unset, create_property_values,
-    filters_the_project_sets, listing_uses_context, merge_extra, missing_required, new_item_id,
-    normalize_desired, observe_property, observe_scheduled, reading_uses_context, reads_item,
-    scope_values, sealed_variable, sources_needed, unlisted_values,
+    AbsenceDoubt, AsList, ContextValues, Definition, Difference, Observed, ParamContext,
+    PropertyDef, PropertyKind, Sources, add_only_extra, compare, create_params_unset,
+    create_property_values, filters_the_project_sets, listing_uses_context, merge_extra,
+    missing_required, new_item_id, normalize_desired, observe_property, observe_scheduled,
+    reading_uses_context, reads_item, scope_values, sealed_variable, sources_needed,
+    unlisted_values,
 };
 use rollout_state::{ResourceState, State, StateStore, StoreError};
 use serde_json::{Map, Value, json};
@@ -1110,6 +1111,17 @@ async fn plan_existing<T: Transport, C: Clock>(
         _ => None,
     };
     let gone = gone || gone_reason.is_some();
+    // A 404 the second call of `absent-only-if` does not agree with (or that could not be checked) is not the item being
+    // absent: nothing is offered for it, and a note says to run again.
+    if let Some(source) = identify
+        && let Some(doubt) = sources.absence_doubt(source)
+    {
+        return Ok(Existing {
+            plan: absent_doubt_resource(definition, address, id, desired, doubt),
+            gone: false,
+            gone_reason: None,
+        });
+    }
 
     let mut changes = Vec::new();
     let mut skipped = hollow_skips;
@@ -2124,16 +2136,17 @@ fn gone_resource(
     gone
 }
 
-/// What a read that answered 404 for an item that cannot be gone (`never-gone`) and that the state binds says: the answer
-/// is not believed ("An item that is never gone" in `docs/13`). Each value the project sets is skipped, nothing is
-/// offered, and a note says to run again, so that a job that applies unattended stops.
-fn never_gone_resource(
+/// What a read that answered 404 for an item whose 404 is believed only when a second call agrees (`absent-only-if`) says
+/// when that call does not agree: the answer is not believed ("An item that is never gone" in `docs/13`). Each value the
+/// project sets is skipped, nothing is offered, and a note says to run again, so that a job that applies unattended stops.
+fn absent_doubt_resource(
     definition: &Definition,
     address: &str,
     id: &str,
     desired: &Desired,
+    doubt: &AbsenceDoubt,
 ) -> ResourcePlan {
-    let reason = never_gone_reason(address);
+    let reason = absent_doubt_reason(address, doubt);
     let skipped = if desired.is_empty() {
         vec![Skipped {
             name: "(read)".to_owned(),
@@ -2152,17 +2165,22 @@ fn never_gone_resource(
     resource.notes.push(Note {
         name: HELD_WRITE_NOTE.to_owned(),
         text: format!(
-            "{reason}. Nothing is offered for it: a create would publish the project's values over whatever Roblox has. If Roblox answers 404 again, look at {address} in the Creator Hub"
+            "{reason}. Nothing is offered for it: a create would publish the project's values over whatever Roblox has. If this stays so, look at {address} in the Creator Hub"
         ),
     });
     resource
 }
 
-/// The sentence a bound config that reads 404 is held with, in the plan.
-pub(crate) fn never_gone_reason(address: &str) -> String {
-    format!(
-        "Roblox answered 404 for {address}, which rollout has published and which cannot be removed; run again"
-    )
+/// The sentence an item whose 404 is not believed is held with, in the plan and at apply.
+pub(crate) fn absent_doubt_reason(address: &str, doubt: &AbsenceDoubt) -> String {
+    match doubt {
+        AbsenceDoubt::Shown => format!(
+            "Roblox answered 404 for {address}, but its revision list shows a published revision; run again"
+        ),
+        AbsenceDoubt::Unreadable(why) => format!(
+            "Roblox answered 404 for {address}, and its revision list could not be read ({why}), so rollout cannot tell whether {address} exists; run again"
+        ),
+    }
 }
 
 /// Plan the creation of an item. `id` is its ID when that is known before it exists: the label of
@@ -4822,12 +4840,6 @@ async fn plan_named<T: Transport, C: Clock>(
             }
         }
         return Ok(plan);
-    }
-    // An item of a kind that is never gone, which the state binds (rollout published it), is not made again from a read
-    // that answers 404: no call takes it away, so the answer is wrong, or Roblox could not tell, and a create would
-    // publish the project's values over what is there ("An item that is never gone" in `docs/13`).
-    if definition.never_gone && !absent_from_list && input.state.resource(address).is_some() {
-        return Ok(never_gone_resource(definition, address, id, desired));
     }
     seals.refuse_new_item(address)?;
     if definition.create.is_some() {

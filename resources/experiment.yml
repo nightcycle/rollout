@@ -39,11 +39,25 @@ list:
   # A discarded experiment keeps its record with this state ("The experiment record is retained
   # with state Deleted"): it is not an experiment of the project.
   except: { /state: EXPERIMENT_STATE_DELETED }
+  # A list that answers no experiment is read once more 10 seconds later where a finished experiment's winner has to be seen
+  # (the survey of a write to the config a project holds a winner of, when rollout's state holds an experiment): one empty
+  # answer of this kind was seen from the config read (live, 2026-12-04 at 21:13:44), and an experiment list that read empty
+  # would free the key a winner was published at ("A read that answers empty" in `docs/13`). The later list is the one used.
+  confirm-empty: { at: [/experiments], after: 10 }
 
 read:
   main:
     op: GET apis/creator-configs-public-api/v1/experimentation/universes/{universeId}/experiments/{experimentId}
     params: { universeId: $experience.id, experimentId: $id }
+    # A read that has no variants (neither the in-game configs' nor the matchmaking ones) is read once more 10 seconds later,
+    # and the later read is the one used: a finished experiment's winner is the value of one of its variants, and a read
+    # without them would show none ("A read that answers empty" in `docs/13`). An experiment that really has none (a draft
+    # not yet given variants) reads empty at both reads.
+    confirm-empty:
+      at:
+        - /experiment/experimentConfiguration/inGameConfigExperimentConfiguration/variants
+        - /experiment/experimentConfiguration/matchmakingExperimentConfiguration/variants
+      after: 10
 
 # Nothing but a draft is written: update and discard are held, with the reason, for any other state,
 # for a draft with an operation in flight, and for one whose state or status cannot be read. Both conditions

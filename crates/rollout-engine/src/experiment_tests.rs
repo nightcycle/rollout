@@ -3488,11 +3488,13 @@ mod round40 {
             read_in(DRAFT, Some(READY)),
             1,
         );
+        // The damaged read has no variants, so it is read once more after the wait (round 53, "A read that answers empty"): the
+        // damage stays for the answer and its confirmation.
         env.get_times(
             &format!("{BASE}/experiments/exp-1"),
             200,
             json!({"experiment": {"id": "exp-1"}}),
-            1,
+            2,
         );
         env.read("exp-1", read_in(DRAFT, Some(READY)));
         let mut one = greeting();

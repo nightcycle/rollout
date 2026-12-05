@@ -59,10 +59,6 @@ pub struct Definition {
     /// What Roblox refuses a whole write of this kind while it holds, and how the kind is changed in part meanwhile
     /// ("A write that is refused while another item runs" in `docs/13`).
     pub blocked_by: Option<BlockedBy>,
-    /// An item of this kind, once there, is never gone: Roblox has no call that takes it away (`never-gone`, "An item
-    /// that is never gone" in `docs/13`). A read that answers 404 for an item rollout has published is not believed, and a
-    /// create is sent only when a read made just before it answers 404 too.
-    pub never_gone: bool,
 }
 
 /// One thing the draft is compared with the published config by: the draft holds it as `draft` says, the published
@@ -283,6 +279,20 @@ pub struct SourceDef {
     /// A response that answers with nothing at every one of these pointers is read once more after a wait, and the later
     /// read is the one used (`confirm-empty`, "A read that answers empty" in `docs/13`).
     pub confirm_empty: Option<ConfirmEmpty>,
+    /// A second call that has to agree before this read's 404 is believed (`absent-only-if`, "An item that is never gone" in
+    /// `docs/13`): the answer 404 says the item is not there only when this call says so too. A kind whose items cannot be
+    /// removed (a config) has one, so that a 404 Roblox gives for an item it has is not taken for a gap to fill.
+    pub absent_only_if: Option<AbsentOnlyIf>,
+}
+
+/// `read.<source>.absent-only-if`: `{ op, params, items }`. When the source answers 404, `op` is called, and `items` points
+/// at the list in its response. The 404 is believed when `op` answers 404 or its list is empty or missing; it is not when
+/// the list has a member; and when `op` cannot be read, nothing is known. Of the config, the revision list of its repository.
+#[derive(Debug, Clone, PartialEq)]
+pub struct AbsentOnlyIf {
+    pub op: String,
+    pub params: Vec<(String, ParamValue)>,
+    pub items: String,
 }
 
 /// `read.<source>.confirm-empty`: `{ at: [pointers], after: seconds }`. A response is *empty* when the value at every
@@ -343,6 +353,9 @@ pub struct ListDef {
     /// The kind's `id` is `pieces`: the ID is the pieces escaped and joined, a piece may be empty, and
     /// the ID can be taken apart again. Set when the definition is loaded, from the top-level key.
     pub pieces: bool,
+    /// A list that yields no item at all is read once more after a wait where a blocked write's survey needs a winner to be
+    /// seen (`list.confirm-empty`, "A read that answers empty" in `docs/13`). `at` is the list's `items`.
+    pub confirm_empty: Option<ConfirmEmpty>,
 }
 
 /// What `list.scope` says ("A list made for each value" in `docs/13`): the list is made once for each
@@ -1819,7 +1832,6 @@ fn parse_definition(value: &Value) -> Parsed<Definition> {
     let gone_when_value = o.raw("gone-when");
     let forget_when_value = o.raw("forget-when");
     let blocked_by_value = o.raw("blocked-by");
-    let never_gone = o.boolean("never-gone")?.unwrap_or(false);
     let example_label = match o.raw("example-label") {
         None => None,
         Some(Value::String(text)) => Some(text.clone()),
@@ -1981,16 +1993,18 @@ fn parse_definition(value: &Value) -> Parsed<Definition> {
         gone_when,
         forget_when,
         blocked_by,
-        never_gone,
     };
-    if definition.never_gone
+    if let Some((name, _)) = definition
+        .read
+        .iter()
+        .find(|(_, source)| source.absent_only_if.is_some())
         && (definition.create.is_none()
             || definition.singleton
-            || !definition.read.iter().any(|(_, source)| !source.optional))
+            || definition.read.iter().any(|(n, s)| n == name && s.optional))
     {
         return invalid(
-            "never-gone",
-            "is for a kind whose items are made by a `create`, found by a read that is not `optional`, and not a singleton: it says a 404 for an item rollout made is not believed, and a create is sent only after a read answers 404",
+            join(&join("read", name), "absent-only-if"),
+            "is for a kind whose items are made by a `create`, found by a read that is not `optional`, and not a singleton: it says a 404 for the item is believed only when a second call agrees, and a create is sent only then",
         );
     }
     if let Some(problem) = write_guard_problems(&definition).into_iter().next() {
@@ -2161,7 +2175,20 @@ fn parse_list(value: &Value) -> Parsed<ListDef> {
     let except_value = o.raw("except");
     let scope_loc = o.at("scope");
     let scope_value = o.raw("scope");
+    let confirm_loc = o.at("confirm-empty");
+    let confirm_value = o.raw("confirm-empty");
     o.finish()?;
+    let confirm_empty = confirm_value
+        .map(|value| parse_confirm_empty(value, &confirm_loc))
+        .transpose()?;
+    if let Some(confirm) = &confirm_empty
+        && confirm.at.iter().any(|pointer| *pointer != items)
+    {
+        return invalid(
+            join(&confirm_loc, "at"),
+            "a list's `confirm-empty` is read at the list's `items` pointer: the list is empty when it yields no item",
+        );
+    }
     let scope = scope_value
         .map(|v| parse_scope(v, &scope_loc))
         .transpose()?;
@@ -2297,6 +2324,7 @@ fn parse_list(value: &Value) -> Parsed<ListDef> {
         scope,
         // The definition sets it from its top-level `id`, which the list does not know.
         pieces: false,
+        confirm_empty,
     })
 }
 
@@ -3778,6 +3806,29 @@ fn parse_confirm_empty(value: &Value, loc: &str) -> Parsed<ConfirmEmpty> {
     Ok(ConfirmEmpty { at, after })
 }
 
+/// `read.<source>.absent-only-if`: `{ op, params, items }` ("An item that is never gone" in `docs/13`).
+fn parse_absent_only_if(value: &Value, loc: &str) -> Parsed<AbsentOnlyIf> {
+    let mut o = Obj::new(value, loc)?;
+    let op = o.required_string("op")?;
+    let params_loc = o.at("params");
+    let params = parse_params(o.raw("params"), &params_loc)?;
+    let items_loc = o.at("items");
+    let items = o.required_pointer("items")?;
+    o.finish()?;
+    if items.is_empty() {
+        return invalid(
+            items_loc,
+            "a pointer here must name a field of the response",
+        );
+    }
+    forbid_id(
+        &items,
+        &items_loc,
+        "the response of this call holds no item with an ID",
+    )?;
+    Ok(AbsentOnlyIf { op, params, items })
+}
+
 fn parse_sources(value: &Value) -> Parsed<Vec<(String, SourceDef)>> {
     let Value::Object(map) = value else {
         return invalid(
@@ -3808,6 +3859,11 @@ fn parse_sources(value: &Value) -> Parsed<Vec<(String, SourceDef)>> {
             .raw("confirm-empty")
             .map(|value| parse_confirm_empty(value, &confirm_loc))
             .transpose()?;
+        let absent_loc = o.at("absent-only-if");
+        let absent_only_if = o
+            .raw("absent-only-if")
+            .map(|value| parse_absent_only_if(value, &absent_loc))
+            .transpose()?;
         o.finish()?;
         out.push((
             name.clone(),
@@ -3818,6 +3874,7 @@ fn parse_sources(value: &Value) -> Parsed<Vec<(String, SourceDef)>> {
                 optional,
                 version_at,
                 confirm_empty,
+                absent_only_if,
             },
         ));
     }

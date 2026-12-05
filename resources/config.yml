@@ -9,10 +9,11 @@ section: configs
 parent: experience
 id: label
 
-# A config cannot be unpublished (`remove: none`, no repository delete exists), so one rollout has published is never gone: a
-# read that answers 404 for a repository the state binds is not believed, and the plan offers nothing for it; and a create
-# is sent only when a read made just before it answers 404 too ("An item that is never gone" in `docs/13`).
-never-gone: true
+# A config cannot be unpublished (`remove: none`, no repository delete exists), so a repository that has been published is
+# never gone, and a 404 for one that has is wrong. The published read's 404 is therefore believed only when the repository's
+# revision list agrees (`absent-only-if` below): a repository that was never published has none, and one that was has at
+# least one. A create is sent only when the read made just before it answers 404 and the revision list agrees again
+# ("An item that is never gone" in `docs/13`).
 
 # No list or label rule: the spec cannot enumerate repositories; the project supplies their names.
 read:
@@ -32,6 +33,18 @@ read:
     # member is not delayed. A config really emptied on Roblox reads empty at both reads and is read as empty ("A read that
     # answers empty" in `docs/13`).
     confirm-empty: { at: [/entries, /conditionalRules/rules], after: 10 }
+    # A 404 is believed only when the repository's revision list agrees: it answers 404, or lists no revision (the repository
+    # was never published: the create's first publish makes the first revision). When it lists a revision the 404 is wrong,
+    # the read is unreadable, and the item is held, whether or not state binds it; when the list cannot be read the item is
+    # held too. One revision is asked for (`MaxPageSize: 1`), since only whether there is one matters. Seen live on
+    # 2026-12-05 (02:05, read only): `GET .../revisions?MaxPageSize=1` answered 200 `{"revisions": [ ... ]}` (one revision)
+    # for `InExperienceConfig`, which is published, and 404 `ResourceNotFound` for `DataStoresConfig` and `LeaderboardsConfig`,
+    # which have never been published. A create whose overwrite was made and whose publish failed leaves the repository bound
+    # and unpublished: its list is 404 too, so the next run makes the create again.
+    absent-only-if:
+      op: GET apis/creator-configs-public-api/v1/configs/universes/{universeId}/repositories/{repository}/revisions
+      params: { universeId: $experience.id, repository: $id, MaxPageSize: 1 }
+      items: /revisions
 
   # The draft, read only for a write made in part (`blocked-by` below): whether it differs from the published config, and
   # the hash a partial update must quote. Not read for the properties, and not read when nothing blocks the overwrite.

@@ -1,5 +1,5 @@
-//! Round 52: `read.<source>.confirm-empty` ("A read that answers empty") and `never-gone` ("An item that is never gone"),
-//! in `docs/13`.
+//! Round 52: `read.<source>.confirm-empty` ("A read that answers empty") in `docs/13`. Its `never-gone` was replaced in round 53
+//! by `read.<source>.absent-only-if`, whose tests are in `round53_tests.rs`.
 
 use rollout_spec::Spec;
 use serde_json::json;
@@ -115,54 +115,4 @@ fn the_contract_checks_the_pointers_of_confirm_empty_against_the_response() {
             .any(|p| p.kind == "unknown-pointer" && p.location == "read.main.confirm-empty.at"),
         "{found:?}"
     );
-}
-
-fn never_gone(extra: &str) -> Result<Definition, DefinitionError> {
-    Definition::from_yaml_str(&format!(
-        "kind: thing\nsection: things\nid: label\nnever-gone: true\nread:\n  main: {{ op: GET x/ID{extra} }}\ncreate: {{ op: PUT x/ID, body: json }}\nproperties:\n  p:\n    type: string\n    read: main:/p\n    write: [create:/p]\n"
-    ))
-}
-
-#[test]
-fn never_gone_parses_defaults_to_false_and_needs_a_create_and_a_read() {
-    assert!(never_gone("").unwrap().never_gone);
-    let plain = Definition::from_yaml_str(
-        "kind: thing\nsingleton: true\nread:\n  main: { op: GET x/ID }\nproperties:\n  p:\n    type: string\n    read: main:/p\n",
-    )
-    .unwrap();
-    assert!(!plain.never_gone);
-    for bad in [
-        // no create
-        "kind: thing\nsection: things\nid: label\nnever-gone: true\nread:\n  main: { op: GET x/ID }\nproperties:\n  p:\n    type: string\n    read: main:/p\n",
-        // a singleton
-        "kind: thing\nsingleton: true\nnever-gone: true\nread:\n  main: { op: GET x/ID }\ncreate: { op: PUT x/ID, body: json }\nproperties:\n  p:\n    type: string\n    read: main:/p\n    write: [create:/p]\n",
-        // not a boolean
-        "kind: thing\nsection: things\nid: label\nnever-gone: yes please\nread:\n  main: { op: GET x/ID }\ncreate: { op: PUT x/ID, body: json }\nproperties:\n  p:\n    type: string\n    read: main:/p\n    write: [create:/p]\n",
-    ] {
-        assert!(
-            matches!(
-                Definition::from_yaml_str(bad),
-                Err(DefinitionError::Invalid { .. })
-            ),
-            "{bad}"
-        );
-    }
-}
-
-#[test]
-fn the_built_in_config_says_both() {
-    let config = builtin_definition("config").unwrap().unwrap();
-    assert!(config.never_gone);
-    let published = config.source("published").unwrap();
-    let confirm = published.confirm_empty.clone().unwrap();
-    assert_eq!(confirm.at, vec!["/entries", "/conditionalRules/rules"]);
-    assert_eq!(confirm.after, 10);
-    // The draft's read is not confirmed: an empty draft is no evidence of anything, and it is read for a partial update only.
-    assert!(config.source("draft").unwrap().confirm_empty.is_none());
-    // No other built-in kind says it (the kinds it could apply to are listed in `docs/13`).
-    for definition in builtin().unwrap() {
-        if definition.kind != "config" {
-            assert!(!definition.never_gone, "{}", definition.kind);
-        }
-    }
 }

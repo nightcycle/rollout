@@ -6,6 +6,8 @@
 //! in the kind's definition). This module reads the blocking items, shapes a change into the partial one, and reads the
 //! draft the partial call merges into. The plan and the apply both use it, so they say the same.
 
+use std::time::Duration;
+
 use rollout_client::Client;
 use rollout_http::{Clock, Transport};
 use rollout_lenient::Warnings;
@@ -208,9 +210,24 @@ pub(crate) async fn survey<T: Transport, C: Clock>(
         experience_id: universe,
         parent_id: (other.parent.as_deref() == Some("experience")).then_some(universe),
     };
-    let listing = list_items_noted(client, other, &context, &ContextRead::default(), warnings)
+    let mut listing = list_items_noted(client, other, &context, &ContextRead::default(), warnings)
         .await
         .map_err(|e| e.to_string())?;
+    // A list that answers no experiment, while rollout's state holds one, is read once more after the wait, and the later list
+    // is the one used: an empty answer would free the key a finished experiment's winner was published at
+    // ("A read that answers empty" in `docs/13`). Where the state holds none there is no winner to protect, and no wait.
+    if let Some(confirm) = other
+        .list
+        .as_ref()
+        .and_then(|list| list.confirm_empty.as_ref())
+        && !held.is_empty()
+        && listing.items.is_empty()
+    {
+        client.sleep(Duration::from_secs(confirm.after)).await;
+        listing = list_items_noted(client, other, &context, &ContextRead::default(), warnings)
+            .await
+            .map_err(|e| e.to_string())?;
+    }
     // What the list does not prove whole: a page without its list, a page that did not page, a part that failed. An
     // experiment rollout's state holds that it does not show is not known to be gone.
     let mut shortfalls: Vec<String> = Vec::new();
@@ -629,8 +646,23 @@ pub(crate) fn unseen_key_reason(
     let (who, _) = winners_text(winners);
     let text = blocked.kept.as_ref().map_or("", |kept| kept.text.as_str());
     format!(
-        "held: {property}.{key} is not in the config Roblox answered with, though the completion of experiment {who} published its winner there, and the project has {}: Roblox requires a key to be published before an experiment uses it, so its absence is not evidence that the winner was undone, and rollout cannot tell whether setting {key} would roll the winner back for every player. Nothing is sent for {key}. To change {key}, first take the experiment out of the project (it is forgotten, and rollout no longer holds anything for it), then change {key}; run again when Roblox answers with the key. {text}",
+        "held: {property}.{key} is not in the config Roblox answered with, though the completion of experiment {who} published its winner there, and the project has {}: Roblox requires a key to be published before an experiment uses it, so its absence is not evidence that the winner was undone, and rollout cannot tell whether setting {key} would roll the winner back for every player. Nothing is sent for {key}. To end this hold, leave {key} out of the project's {property} (with the experiment in the project, or taken out of it too, as you like): a project that leaves the key out no longer asks for it, and the call goes without it; or run again when Roblox answers with the key. {text}",
         asked_text(asked)
+    )
+}
+
+/// Why a whole call is held because the read it was shaped by lacks the key a finished experiment's winner was published at
+/// and the project does not leave the key out: a whole call does not take a kept winner's key away unless the project asks it
+/// to by leaving the key out ("The guard before every config write" in `docs/13`).
+pub(crate) fn lost_key_reason(
+    blocked: &BlockedBy,
+    property: &str,
+    (key, winners): (&str, &[Kept]),
+) -> String {
+    let (who, _) = winners_text(winners);
+    let text = blocked.kept.as_ref().map_or("", |kept| kept.text.as_str());
+    format!(
+        "held: {property}.{key} is not in the config Roblox answered with just before the write, though the completion of experiment {who} published its winner there, and the whole call would leave it out and take it away: a whole call does not take a kept winner's key away unless the project asks for it by leaving the key out of its {property}, and the project does not. Nothing was sent. If {key} was removed on Roblox, or Roblox answered wrongly, run again; to say that {key} is to go, leave {key} out of the project's {property}. {text}"
     )
 }
 
@@ -1628,6 +1660,39 @@ pub(crate) fn unseen_winner_keys(
         match out.iter_mut().find(|(key, _, _)| *key == winner.key) {
             Some((_, found, _)) => found.push(winner.clone()),
             None => out.push((winner.key.clone(), vec![winner.clone()], asked.clone())),
+        }
+    }
+    out
+}
+
+/// The keys a finished experiment's winner was published at that the fresh read lacks, and a whole call's body leaves out
+/// (absent or `null`), where the project does not ask for that: `asked` is the project's map of entries (`None` when it sets
+/// none), and a key it lacks or names `null` is one it asks to be gone. A key the body sets is `unseen_winner_keys`'s.
+/// Each is the key and the winners published there.
+pub(crate) fn lost_winner_keys(
+    winners: &[Kept],
+    fresh: &Map<String, Value>,
+    sent: Option<&Value>,
+    asked: Option<&Map<String, Value>>,
+) -> Vec<(String, Vec<Kept>)> {
+    let sent_map = sent.and_then(Value::as_object);
+    let mut out: Vec<(String, Vec<Kept>)> = Vec::new();
+    for winner in winners {
+        if fresh.get(&winner.key).is_some_and(|have| !have.is_null()) {
+            continue;
+        }
+        if sent_map
+            .and_then(|map| map.get(&winner.key))
+            .is_some_and(|value| !value.is_null())
+        {
+            continue;
+        }
+        if asked.is_some_and(|map| map.get(&winner.key).is_none_or(Value::is_null)) {
+            continue;
+        }
+        match out.iter_mut().find(|(key, _)| *key == winner.key) {
+            Some((_, found)) => found.push(winner.clone()),
+            None => out.push((winner.key.clone(), vec![winner.clone()])),
         }
     }
     out

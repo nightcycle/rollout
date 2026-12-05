@@ -608,6 +608,7 @@ pub async fn apply_plan_with<T: Transport, C: Clock, S: StateStore>(
         kept_forgets: Vec::new(),
         published: Vec::new(),
         planned_members: BTreeMap::new(),
+        asked_entries: BTreeMap::new(),
         changed: BTreeSet::new(),
         locked_at,
         lease_end: lease_end(
@@ -1123,6 +1124,9 @@ struct Applier<'a, 'i, T: Transport, C: Clock, S: StateStore> {
     /// How many members the plan read in the blocked property of each config item, by address: a read just before a
     /// call that answers empty where the plan read members is held ("The guard before every config write" in `docs/13`).
     planned_members: BTreeMap<String, usize>,
+    /// The project's map of the blocked property of each config item, by address (`None` when it sets none): a whole call
+    /// that would take a kept winner's key away is held unless the project leaves the key out.
+    asked_entries: BTreeMap<String, Option<Map<String, Value>>>,
     /// The kinds that had an item created or taken off Roblox in this run.
     changed: BTreeSet<String>,
     /// The client's clock just before the lock was asked for: the lease is counted from here.
@@ -2146,6 +2150,16 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
         };
         let ctx = &ctx;
 
+        if let Some(blocked) = definition.blocked_by.as_ref() {
+            self.asked_entries.insert(
+                rp.address.clone(),
+                rp.desired
+                    .iter()
+                    .find(|(name, _)| *name == blocked.property)
+                    .and_then(|(_, value)| value.as_object().cloned()),
+            );
+        }
+
         match rp.action {
             Action::None => {}
             Action::Create => {
@@ -2720,10 +2734,13 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
         // runs" in `docs/13`).
         #[cfg(test)]
         seam::tamper(&mut call);
-        // A create of a kind that is never gone (a config) is sent only when a read just before it answers 404 too: the
-        // plan's 404 may have been wrong, and the create's whole overwrite would publish the project's values over what
-        // is there ("An item that is never gone" in `docs/13`).
-        if definition.never_gone
+        // A create of a kind whose 404 is believed only when a second call agrees (`absent-only-if`, a config) is sent only
+        // when a read just before it answers 404 and the second call agrees again: the plan's 404 may have been wrong, and
+        // the create's whole overwrite would publish the project's values over what is there ("An item that is never gone"
+        // in `docs/13`).
+        if crate::plan::identifying_source(definition)
+            .and_then(|source| definition.source(source))
+            .is_some_and(|source| source.absent_only_if.is_some())
             && let Some(label) = named_id
             && let Some(reason) =
                 Box::pin(self.unconfirmed_absence(definition, (label, &rp.address), ctx)).await
@@ -3635,9 +3652,10 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
         hold
     }
 
-    /// A read just before the create of an item of a kind that is never gone: `None` when it answers 404 (Roblox does not
-    /// have the item, so the create goes), else the reason the create is held. A read that shows the item says Roblox has
-    /// it now; one that cannot be read says rollout cannot tell.
+    /// A read just before the create of an item of a kind whose 404 is believed only when a second call agrees: `None` when
+    /// it answers 404 and the second call agrees (Roblox does not have the item, so the create goes), else the reason the
+    /// create is held. A read that shows the item says Roblox has it now; a 404 the second call contradicts or that could
+    /// not be checked, or a read that cannot be read, says rollout cannot tell.
     async fn unconfirmed_absence(
         &mut self,
         definition: &Definition,
@@ -3664,6 +3682,12 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
             .any(|(name, status)| name == source && *status == 404)
         {
             return None;
+        }
+        if let Some(doubt) = sources.absence_doubt(source) {
+            return Some(format!(
+                "held: {}. Nothing was sent for it.",
+                crate::plan::absent_doubt_reason(address, doubt)
+            ));
         }
         Some(if sources.get(source).is_some() {
             roblox_has_now(address)
@@ -3817,6 +3841,24 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
                     .collect::<Vec<_>>()
                     .join(" "),
             );
+        }
+        // A whole call that leaves out the key a finished experiment's winner was published at, which this read lacks, takes it
+        // away unless the project asks for that by leaving the key out of its entries: held, nothing is sent ("The guard
+        // before every config write" in `docs/13`).
+        if whole {
+            let asked = self.asked_entries.get(address).cloned().flatten();
+            let lost =
+                crate::blocked::lost_winner_keys(&winners, &fresh, sent.as_ref(), asked.as_ref());
+            if !lost.is_empty() {
+                return crate::blocked::Guarded::Held(
+                    lost.iter()
+                        .map(|(key, here)| {
+                            crate::blocked::lost_key_reason(blocked, &blocked.property, (key, here))
+                        })
+                        .collect::<Vec<_>>()
+                        .join(" "),
+                );
+            }
         }
         // The keys protected only because the guard's own survey failed or could not judge (every key, as the body must
         // equal what Roblox has): a body that breaks one of those is held, as the judgement before the call holds, and not
@@ -4129,7 +4171,34 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
                         )
                     })
                 });
-                if all_there {
+                // A read that finds no member where the plan read some is not trusted to say the change is already there
+                // (one such answer was seen live, and two in a row make a change the plan offered look done): the item is
+                // held, nothing is sent, and a config really emptied on Roblox is planned as no change by the next run.
+                let emptied = values.iter().find_map(|(name, _)| {
+                    let planned = planned_members(rp, name);
+                    let property = definition.property(name)?;
+                    let none = match observe_property(
+                        name,
+                        property,
+                        &sources,
+                        &rp.address,
+                        &mut Warnings::new(),
+                    ) {
+                        Observed::Known(Value::Object(map)) => map.is_empty(),
+                        Observed::Known(Value::Array(list)) => list.is_empty(),
+                        Observed::Known(Value::Null) | Observed::Absent => true,
+                        _ => false,
+                    };
+                    (planned > 0 && none).then(|| (name.clone(), planned))
+                });
+                if all_there && let Some((name, planned)) = emptied {
+                    let reason =
+                        emptied_message(&name, "the read before the update", &rp.address, planned);
+                    for (held_name, _) in std::mem::take(values) {
+                        hold(result, work, &held_name, reason.clone());
+                    }
+                    work.whole_held = true;
+                } else if all_there {
                     values.clear();
                     work.already = true;
                     result.notes.push(Note {

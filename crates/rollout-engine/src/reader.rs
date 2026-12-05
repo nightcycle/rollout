@@ -11,9 +11,9 @@ use rollout_client::{AuthOverride, CallBody, CallOptions, Client, ClientError};
 use rollout_http::{Clock, Transport};
 use rollout_lenient::{Lookup, Presence, Reader, Warning, Warnings};
 use rollout_resources::{
-    ContextValues, Definition, FreshValue, IdPart, ListDef, ParamContext, PropertyDef, ReadRef,
-    SourceDef, Sources, context_sources, join_pieces, list_filters_resolve, list_item_matches,
-    member_miss, read_failure, resolve_context, resolve_params, resolve_pointer,
+    AbsenceDoubt, ContextValues, Definition, FreshValue, IdPart, ListDef, ParamContext,
+    PropertyDef, ReadRef, SourceDef, Sources, context_sources, join_pieces, list_filters_resolve,
+    list_item_matches, member_miss, read_failure, resolve_context, resolve_params, resolve_pointer,
 };
 use serde_json::{Map, Value, json};
 
@@ -1717,6 +1717,12 @@ pub async fn read_sources_status<T: Transport, C: Clock>(
             &mut sources,
             &mut first,
         );
+        // A 404 from a source with `absent-only-if` is believed only when the second call agrees (the repository's revision
+        // list, for a config): otherwise the source is unreadable, and the item is held, not made ("An item that is never
+        // gone" in `docs/13`).
+        if status == Some(404) {
+            status = judge_absence(client, definition, name, &param_context, &mut sources).await;
+        }
         // A response with nothing at every pointer of `confirm-empty` is read once more after the wait, whichever read it
         // is, and the later read replaces it: one answer of that kind was seen live, once, and a read of any other kind
         // (a failure, a 404, one with a member) is as it is. What the first read warned of is dropped with it.
@@ -1752,6 +1758,66 @@ pub async fn read_sources_status<T: Transport, C: Clock>(
         }
     }
     (sources, statuses)
+}
+
+/// What a 404 from the source `name` means when it has `absent-only-if`: the second call is made. The 404 stands (`Some(404)`)
+/// when that call answers 404 or lists nothing; when it lists a member, or cannot be read, the source is recorded as
+/// unreadable with the doubt, and no status is returned, so that nothing says the item is not there.
+async fn judge_absence<T: Transport, C: Clock>(
+    client: &Client<T, C>,
+    definition: &Definition,
+    name: &str,
+    param_context: &ParamContext<'_>,
+    sources: &mut Sources,
+) -> Option<u16> {
+    let Some(source) = definition.source(name) else {
+        return Some(404);
+    };
+    let Some(absent) = &source.absent_only_if else {
+        return Some(404);
+    };
+    let doubt = match resolve_params(&absent.params, param_context) {
+        Err(reason) => AbsenceDoubt::Unreadable(reason),
+        Ok(params) => match client
+            .call(
+                &absent.op,
+                &params,
+                CallBody::None,
+                &auth_for(source.anonymous),
+            )
+            .await
+        {
+            Ok(outcome) => match outcome
+                .json
+                .as_ref()
+                .map(|json| json.pointer(&absent.items))
+            {
+                None => AbsenceDoubt::Unreadable("the response was not JSON".to_owned()),
+                Some(None | Some(Value::Null)) => return Some(404),
+                Some(Some(Value::Array(list))) if list.is_empty() => return Some(404),
+                Some(Some(Value::Array(_))) => AbsenceDoubt::Shown,
+                Some(Some(_)) => AbsenceDoubt::Unreadable(format!(
+                    "the response has no list at `{}`",
+                    absent.items
+                )),
+            },
+            Err(ClientError::Http { status: 404, .. }) => return Some(404),
+            Err(error) => AbsenceDoubt::Unreadable(failure_reason(&error)),
+        },
+    };
+    let reason = match &doubt {
+        AbsenceDoubt::Shown => format!(
+            "Roblox answered 404, but the response of {} shows an item",
+            absent.op
+        ),
+        AbsenceDoubt::Unreadable(why) => format!(
+            "Roblox answered 404, and {} could not be read ({why})",
+            absent.op
+        ),
+    };
+    sources.insert_failure(name, &reason);
+    sources.doubt_absence(name, doubt);
+    None
 }
 
 /// A response from a source with a `version-at` is read only if its version is no lower than one the run has seen for the
