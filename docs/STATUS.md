@@ -51,7 +51,7 @@ The live results are in `docs/09-verification.md`.
 
 | Work | Implementer | Milestone | Started |
 |---|---|---|---|
-| Round 52: a whole config that reads empty is confirmed; a bound config is never created from a 404 (the forty-second reading's findings) | Claude Sonnet | M8 | 2026-12-04 23:59 |
+| Round 52: a whole config that reads empty is confirmed; a bound config is never created from a 404 (the forty-second reading's findings) | Claude Sonnet | M8 | 00:14 |
 
 ## Next
 
