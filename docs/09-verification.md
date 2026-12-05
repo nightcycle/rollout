@@ -1649,6 +1649,8 @@ Not run live: a 404 that the revision list contradicts, a create whose publish f
 - **The confirmation's 404 is checked.** A 404 at the confirmation re-read is judged by `absent-only-if`.
 - **The revision list covers all time.** It is asked with `startTime: 2000-01-01T00:00:00Z`.
 
+**After round 54** (`484c9bf`, on the sandbox, 2026-12-05 04:33 to 04:34; config writes to `InExperienceConfig` only): the base project planned no changes in 6 seconds; a project naming the never-published `DataStoresConfig` with its allowed key `user_data_templates` planned `+ configs.DataStoresConfig (create)` (its revision list, asked from 2000, answered 404; not applied); the entries-only change applied in 17 seconds and the base in 6, exit 0, then no changes.
+
 ## Tests
 
 ### Unit tests
