@@ -1572,6 +1572,17 @@ Round 52, committed at 01:00 on 2026-12-05 after the gate (4,582 tests, ten minu
 - a kept winner is rolled back only by two answers of a kind never seen (the key present with another value);
 - an unbound config that exists is overwritten only after two wrong 404s (three in `InExperienceConfig`).
 
+**After round 52** (`911c400`, on the sandbox, 2026-12-05 01:01 to 01:02; config writes to `InExperienceConfig` only):
+
+| Step | What was seen |
+|---|---|
+| The base project, planned | No changes in 7 seconds: a config with members is not delayed |
+| A project adding an entry and naming `DataStoresConfig` (unpublished, not bound) | The `InExperienceConfig` change with the rules carried "(from Roblox)", and `+ configs.DataStoresConfig (create)`, in 6 seconds: a 404 of an unbound config is a create and is not confirmed. Not applied: a published config cannot be taken away |
+| The entries-only change applied | 18 seconds, `1 updated`, exit 0: the ten-second confirmation of the empty carried rules, as after round 51 |
+| Back to the base project | 8 seconds, `1 updated`, exit 0; then no changes |
+
+Not run live: an empty config read, a bound config answering 404, a winner's key missing from a read; the offline tests cover them.
+
 ## Tests
 
 ### Unit tests
