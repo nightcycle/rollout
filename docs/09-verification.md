@@ -1785,6 +1785,15 @@ Each new hold has a test in which a person's later completion leaves the winner 
 
 The worker left one thing open and named it in `docs/13`: the holds that `update_calls` makes while creating an item, or removing it by a set, are still not counted.
 
+**Round 58 on the sandbox** (`1d60dce`, 2026-12-05 09:28 to 09:31). Round 58's fixes are on paths that need wrong answers, and those cannot be called up live. This run checks the regression risk with right answers: now that `update_calls` holds count for every kind, a false hold would fail the run with exit 1.
+
+| Step | What was seen |
+|---|---|
+| life16 created with `state: running` | `1 created` in 31 seconds, exit 0, then no changes |
+| life16 completed with its control | `1 updated` in 24 seconds, exit 0. Nothing was published; then no changes |
+| life16 taken out (the base project) | Forgotten in 8 seconds, exit 0, then no changes. life16 stays on Roblox, completed and unbound |
+| The sandbox pass's description changed, then set back | `1 updated` in 4 seconds and in 5 seconds, each exit 0, then no changes |
+
 ## Tests
 
 ### Unit tests
