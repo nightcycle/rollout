@@ -159,6 +159,8 @@ mod staging_tests;
 #[cfg(test)]
 mod testing;
 #[cfg(test)]
+mod translation_report_tests;
+#[cfg(test)]
 mod unknown_save_tests;
 #[cfg(test)]
 mod unsaved_property_tests;

@@ -53,7 +53,7 @@ Three phrases recur in the notes:
 
 These tables are generated from the definitions in `resources/`. The marks follow the legend above: ✅ works with an API key or with no credential, 🍪 needs a `.ROBLOSECURITY` cookie, and ❌ is not available. **Checked** says how far each property has been proven: `documented` means it matches Roblox's document and has not been run, `probed` means the read has been run against Roblox, and `verified` means a full round trip has been run. A level followed by `in doubt` marks a write that Roblox's document, or a read of the live API, gives a reason to think will be refused, and that no live write has settled; the list at the end of the tables says why.
 
-36 kinds, 300 properties: 193 documented, 24 probed, 83 verified, 30 in doubt.
+36 kinds, 309 properties: 202 documented, 24 probed, 83 verified, 30 in doubt.
 
 #### `experience`
 
@@ -106,6 +106,14 @@ Can be updated. rollout cannot list this kind. rollout cannot create one. Removi
 | `sourceLanguageNativeName` | string | ❌ | 🍪 | ❌ | documented |
 | `icon` | file | ✅ | ✅ | ❌ | documented |
 | `iconModeration` | enum | ❌ | ✅ | ❌ | documented |
+| `translationQuota.monthly.remaining` | integer | ❌ | 🍪 | ❌ | documented |
+| `translationQuota.monthly.capacity` | integer | ❌ | 🍪 | ❌ | documented |
+| `translationQuota.monthly.previousRefresh` | time | ❌ | 🍪 | ❌ | documented |
+| `translationQuota.monthly.nextRefresh` | time | ❌ | 🍪 | ❌ | documented |
+| `translationQuota.bank.remaining` | integer | ❌ | 🍪 | ❌ | documented |
+| `translationQuota.bank.capacity` | integer | ❌ | 🍪 | ❌ | documented |
+| `translationEligibility.allowed` | boolean | ❌ | 🍪 | ❌ | documented |
+| `translationEligibility.switchesEnabled` | boolean | ❌ | 🍪 | ❌ | documented |
 
 #### `places`
 
@@ -401,6 +409,7 @@ Can be listed, created and updated. Removing one calls Roblox, then drops it fro
 | `automaticTranslation` | boolean | ✅ | ✅ | ✅ | documented |
 | `imageTranslation` | boolean | ✅ | ✅ | ✅ | documented |
 | `nameTranslation` | boolean | ✅ | ✅ | ✅ | documented |
+| `automaticTranslationAllowed` | boolean | ❌ | ✅ | ❌ | documented |
 
 #### `translations`
 

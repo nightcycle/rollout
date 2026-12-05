@@ -18,7 +18,7 @@ This is a singleton: it has no label, and its properties go directly under the s
 rollout cannot create one.
 Leaving this singleton out of the project removes nothing.
 rollout does not manage the order of items.
-It needs the experience's source language.
+It needs the experience's source language; with an API key this needs the `universe.localization:read` scope.
 
 ```yaml
 experience:
@@ -117,6 +117,14 @@ experience:
 | `sourceLanguageNativeName` | string |  |  | read-only; needs a cookie to read |
 | `icon` | file | `png` |  | read-only; Roblox leaves it out while unset |
 | `iconModeration` | enum | `approved`, `pendingReview`, `unavailable`, `rejected`, `error` |  | read-only |
+| `translationQuota.monthly.remaining` | integer |  |  | read-only; needs a cookie to read |
+| `translationQuota.monthly.capacity` | integer |  |  | read-only; needs a cookie to read |
+| `translationQuota.monthly.previousRefresh` | time |  |  | read-only; needs a cookie to read |
+| `translationQuota.monthly.nextRefresh` | time |  |  | read-only; needs a cookie to read |
+| `translationQuota.bank.remaining` | integer |  |  | read-only; needs a cookie to read |
+| `translationQuota.bank.capacity` | integer |  |  | read-only; needs a cookie to read |
+| `translationEligibility.allowed` | boolean |  |  | read-only; needs a cookie to read |
+| `translationEligibility.switchesEnabled` | boolean |  |  | read-only; needs a cookie to read |
 
 ## `places`
 
@@ -757,7 +765,7 @@ The label **is** the item's name or ID on Roblox, exactly as written in the proj
 rollout can create one.
 Removing one from the project calls Roblox to remove it (`PATCH gameinternationalization/v1/supported-languages/games/{gameId}`), then drops it from state.
 rollout does not manage the order of items.
-It needs the experience's source language.
+It needs the experience's source language; with an API key this needs the `universe.localization:read` scope.
 
 ```yaml
 languages:
@@ -773,6 +781,7 @@ languages:
 | `automaticTranslation` | boolean |  |  |  |
 | `imageTranslation` | boolean |  |  |  |
 | `nameTranslation` | boolean |  |  |  |
+| `automaticTranslationAllowed` | boolean |  |  | read-only |
 
 ## `translations`
 

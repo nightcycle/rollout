@@ -35,6 +35,15 @@ read:
     op: GET gameinternationalization/v1/supported-languages/games/{gameId}/universe-display-info-automatic-translation-settings
     params: { gameId: $experience.id }
     optional: true
+  # The languages Roblox allows automatic translation into from the source language, one list for every language.
+  # Roblox's document lists it for an API key only (scope universe.localization:read), and with `gameId` the list
+  # is the experience's own. That scope is one no key is offered (overlays/localization-scope-not-offered.yml),
+  # and the document gives this call no cookie, so it may be refused whatever credential is used: then the value
+  # is unknown, with the reason. `targetLanguages` is not sent, so the list is every allowed language.
+  targets:
+    op: GET gameinternationalization/v1/automatic-translation/languages/{languageCode}/target-languages
+    params: { languageCode: $context.language, gameId: $experience.id }
+    optional: true
 
 context:
   language: language:/languageCode
@@ -96,3 +105,9 @@ properties:
     type: boolean
     read: display:/data/[languageCode=$id]/isUniverseDisplayInfoAutomaticTranslationEnabled
     write: nameTranslation:/
+  # Whether Roblox allows automatic translation from the source language into this one, from the allowed list.
+  # Read-only: it is Roblox's rule, not a setting. A language the list does not name is unknown.
+  automaticTranslationAllowed:
+    type: boolean
+    read: targets:/targetLanguages/[languageCode=$id]/isAutomaticTranslationAllowed
+    read-only: true

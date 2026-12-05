@@ -484,6 +484,28 @@ fn clean_experience() -> RoutedTransport {
     );
     transport.route_json(
         Method::Get,
+        "/automatic-translation/games/100/quota",
+        200,
+        json!({
+            "monthlyQuota": {
+                "previousRefreshDate": "2026-12-01T00:00:00Z",
+                "nextRefreshDate": "2027-01-01T00:00:00Z",
+                "remaining": 4, "capacity": 5
+            },
+            "bankQuota": {"remaining": 1, "capacity": 2},
+        }),
+    );
+    transport.route_json(
+        Method::Get,
+        "/automatic-translation/games/100/feature-status",
+        200,
+        json!({
+            "gameId": 100, "isAutomaticTranslationAllowed": true,
+            "isAutomaticTranslationSwitchesUIEnabled": false,
+        }),
+    );
+    transport.route_json(
+        Method::Get,
         "/game-icon/games/100",
         200,
         json!({"data": [{
@@ -560,9 +582,9 @@ fn clean_experience_exits_zero_with_exact_text_and_reads_each_source_once() {
     assert!(result.err.is_empty());
     assert_eq!(
         result.out,
-        "rollout check: production (universe 100)\n\nexperience: 28 ok, 17 unset\n\nResult: 0 kinds have fields that do not match (0 missing, 0 unreadable). 0 kinds could not be checked.\n"
+        "rollout check: production (universe 100)\n\nexperience: 36 ok, 17 unset\n\nResult: 0 kinds have fields that do not match (0 missing, 0 unreadable). 0 kinds could not be checked.\n"
     );
-    assert_eq!(result.requests.len(), 6);
+    assert_eq!(result.requests.len(), 8);
     assert_eq!(
         result
             .requests
@@ -1996,6 +2018,17 @@ fn a_source_every_item_shares_is_read_once_and_each_item_reads_its_own_row() {
             {"languageCode": "de", "languageCodeType": "Language", "name": "German"},
         ]}),
     );
+    // The allowed list for the source language, which has a row for every language.
+    transport.route_json(
+        Method::Get,
+        "/automatic-translation/languages/en/target-languages",
+        200,
+        json!({"sourceLanguage": "en", "targetLanguages": [
+            {"languageCode": "es", "isAutomaticTranslationAllowed": true},
+            {"languageCode": "fr", "isAutomaticTranslationAllowed": true},
+            {"languageCode": "de", "isAutomaticTranslationAllowed": false},
+        ]}),
+    );
     let result = project.run(
         &["--universe", "100", "--kind", "language", "--json"],
         transport,
@@ -2008,7 +2041,7 @@ fn a_source_every_item_shares_is_read_once_and_each_item_reads_its_own_row() {
             .filter(|r| r.url.split('?').next().unwrap_or("").ends_with(suffix))
             .count()
     };
-    // Three languages, and one request each for the context, the list and the two shared lists.
+    // Three languages, and one request each for the context, the list, the two shared lists and the allowed list.
     assert_eq!(count("/source-language/games/100"), 1);
     assert_eq!(count("/supported-languages/games/100"), 1);
     assert_eq!(count("/automatic-translation-status"), 1);
@@ -2016,7 +2049,8 @@ fn a_source_every_item_shares_is_read_once_and_each_item_reads_its_own_row() {
         count("/universe-display-info-automatic-translation-settings"),
         1
     );
-    assert_eq!(result.requests.len(), 4);
+    assert_eq!(count("/target-languages"), 1);
+    assert_eq!(result.requests.len(), 5);
     let kind = &result.json()["kinds"][0];
     assert_eq!(kind["listed"], 3);
     assert_eq!(kind["read"], 3);

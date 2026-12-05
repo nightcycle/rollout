@@ -29,6 +29,18 @@ read:
     op: GET gameinternationalization/v1/game-icon/games/{gameId}
     params: { gameId: $id }
     optional: true
+  # The automatic translation reports. Roblox's document lists both for an API key and for the cookie (scope
+  # universe.localization:read), but no key is offered that scope (overlays/localization-scope-not-offered.yml),
+  # so they are read with the cookie. Roblox answers 503 `Feature is disabled` when the feature is off. Either
+  # way a failure makes only these values unknown. Nothing here is written.
+  translationQuota:
+    op: GET gameinternationalization/v1/automatic-translation/games/{gameId}/quota
+    params: { gameId: $id }
+    optional: true
+  translationFeature:
+    op: GET gameinternationalization/v1/automatic-translation/games/{gameId}/feature-status
+    params: { gameId: $id }
+    optional: true
 
 # Roblox keeps an icon per language. rollout manages the one for the source language.
 context:
@@ -350,3 +362,40 @@ properties:
       - { name: unavailable, wire: UnAvailable }
       - { name: rejected, wire: Rejected }
       - { name: error, wire: Error }
+  # The automatic translation quota, as the document gives it, all read-only: a monthly allowance that Roblox
+  # refreshes (when it last did and when it next will) and a bank that carries over. The document does not say
+  # what a unit is, whether the bank refills, or what enabling translation spends.
+  translationQuota.monthly.remaining:
+    type: integer
+    read: translationQuota:/monthlyQuota/remaining
+    read-only: true
+  translationQuota.monthly.capacity:
+    type: integer
+    read: translationQuota:/monthlyQuota/capacity
+    read-only: true
+  translationQuota.monthly.previousRefresh:
+    type: time
+    read: translationQuota:/monthlyQuota/previousRefreshDate
+    read-only: true
+  translationQuota.monthly.nextRefresh:
+    type: time
+    read: translationQuota:/monthlyQuota/nextRefreshDate
+    read-only: true
+  translationQuota.bank.remaining:
+    type: integer
+    read: translationQuota:/bankQuota/remaining
+    read-only: true
+  translationQuota.bank.capacity:
+    type: integer
+    read: translationQuota:/bankQuota/capacity
+    read-only: true
+  # Whether automatic translation can be enabled for the experience, and whether its switches are shown, as the
+  # document words them (`isAutomaticTranslationAllowed`, `isAutomaticTranslationSwitchesUIEnabled`).
+  translationEligibility.allowed:
+    type: boolean
+    read: translationFeature:/isAutomaticTranslationAllowed
+    read-only: true
+  translationEligibility.switchesEnabled:
+    type: boolean
+    read: translationFeature:/isAutomaticTranslationSwitchesUIEnabled
+    read-only: true

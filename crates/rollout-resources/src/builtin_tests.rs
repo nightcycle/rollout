@@ -460,6 +460,14 @@ fn property_names_match_the_brief() {
         "sourceLanguageNativeName",
         "icon",
         "iconModeration",
+        "translationQuota.monthly.remaining",
+        "translationQuota.monthly.capacity",
+        "translationQuota.monthly.previousRefresh",
+        "translationQuota.monthly.nextRefresh",
+        "translationQuota.bank.remaining",
+        "translationQuota.bank.capacity",
+        "translationEligibility.allowed",
+        "translationEligibility.switchesEnabled",
     ] {
         experience.push(tail.to_owned());
     }
@@ -515,7 +523,7 @@ fn property_names_match_the_brief() {
 fn shapes_of_the_kinds() {
     let experience = get("experience");
     assert!(experience.singleton);
-    assert_eq!(experience.read.len(), 6);
+    assert_eq!(experience.read.len(), 8);
     // The cloud and legacy reads, the history, and the matchmaking assignments.
     assert_eq!(get("place").read.len(), 4);
     for kind in ["place", "pass", "product", "badge"] {
@@ -829,6 +837,18 @@ fn failed_legacy_sources_preserve_all_cloud_reads_and_warn_once() {
             { "languageCode": "fr", "imageId": "800", "imageUrl": "https://t.example/fr.png", "state": "Approved" },
             { "languageCode": "en", "imageId": "900", "imageUrl": "https://t.example/en.png", "state": "Approved" },
         ] }),
+    );
+    experience_sources.insert(
+        "translationQuota",
+        json!({
+            "monthlyQuota": { "remaining": 5, "capacity": 10,
+                "previousRefreshDate": "2026-12-01T00:00:00Z", "nextRefreshDate": "2027-01-01T00:00:00Z" },
+            "bankQuota": { "remaining": 1, "capacity": 2 },
+        }),
+    );
+    experience_sources.insert(
+        "translationFeature",
+        json!({ "gameId": 3, "isAutomaticTranslationAllowed": true, "isAutomaticTranslationSwitchesUIEnabled": false }),
     );
     experience_sources.set_context(vec![("language".to_owned(), Ok("en".to_owned()))]);
     let mut place_sources = Sources::new();

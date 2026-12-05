@@ -209,6 +209,8 @@ mod kinds_report_fields_tests;
 #[cfg(test)]
 mod kinds_store_product_tests;
 #[cfg(test)]
+mod kinds_translation_report_tests;
+#[cfg(test)]
 mod kinds_translator_tests;
 #[cfg(test)]
 mod lifecycle_tests;
