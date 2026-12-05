@@ -1662,6 +1662,19 @@ Not run live: a 404 that the revision list contradicts, a create whose publish f
 
 Not run live: a forget held by a config read that failed or was doubted, a missing winner key confirmed, an experiment write held at apply; the offline tests cover them.
 
+**The forty-fifth reading** (Claude Opus, of `484c9bf` and `6be8cdb`, on a snapshot, against the same release bar) found that all twenty-five asserting repros of the fortieth to forty-fourth readings now fail, and the forty-fourth reading's sweep, re-run over fifteen setups, found no harm and no hold that does not end. It found four blockers, three of them round 54's own. The director ran its ten asserting repros on 2026-12-05 at 05:19; all ten pass on this commit.
+
+| # | Finding | Wrong answers needed | Round 55 |
+|---|---|---|---|
+| F1 | Round 54's forget gate counts every non-baseline variant as a winner and judges only the project's value, never what the config holds. A completion with no winner, a losing treatment, or an earlier experiment on the same key holds the forget for good with a false message, and following the message publishes a value no completion rolled out, or rolls back a later winner | 0 (a regression) | A winner counts only where the config holds it |
+| F3 | A rules-only project (its `entries` carried) has its forget held for good; following the message offers to take every other entry away | 0 (a regression) | A project that carries `entries` cannot undo a winner |
+| F2 | An entry a person publishes during the ten-second missing-key wait is taken away by the overwrite built before it | 0 (a race the documents did not name) | A config that changed during the wait holds the call |
+| F4 | Three skip paths still exit 0: a removal's read that holds (a discard, a forget), the read just before a completion or a start, and a forget held before a config write | 1 failed read | Every skipped experiment write the plan offered fails the run |
+
+The reading also named limits: the "Not covered" line on answers without the key overstates the exposure (four answers of a kind never seen are needed); a discard's 404 forgets the draft; two 404s leave a completion unmade, with a plan note; and a forget re-surveys at apply.
+
+Round 55's brief requires, for every hold it adds or changes, a test that follows the hold's own advice with every answer right and shows the hold ends with the project's values on Roblox.
+
 ## Tests
 
 ### Unit tests
