@@ -1349,6 +1349,7 @@ async fn plan_existing<T: Transport, C: Clock>(
                 unread: &unread,
                 address,
                 held: &[],
+                safe: &[],
             };
             let refused = changes.iter().enumerate().find_map(|(index, change)| {
                 crate::companions::together(definition, &change.name, &change.to, known)
@@ -2295,6 +2296,7 @@ fn judge_after_create(definition: &Definition, address: &str, desired: &Desired)
         unread: &[],
         address,
         held: &[],
+        safe: &[],
     };
     let by_target = holds_for_a_new_item(definition);
     for (name, value) in desired {

@@ -16,6 +16,7 @@ use rollout_resources::{
 use rollout_state::State;
 use serde_json::{Map, Value};
 
+use crate::companions::{sent_values_with, whole_companions};
 use crate::plan::{HELD_WRITE_NOTE, Note, PropertyChange, ResourcePlan, Skipped, name_list};
 use crate::reader::{
     ContextRead, ReadContext, list_items_whole, read_sources, read_sources_status,
@@ -73,6 +74,33 @@ impl Kept {
 pub(crate) struct Survey {
     pub blockers: Vec<Blocker>,
     pub kept: Vec<Kept>,
+    /// The finished experiments rollout's state holds whose variants could not be read: whether they rolled out a winner
+    /// cannot be told, so a change that might undo it is held ("A winner that cannot be judged" in `docs/13`).
+    pub unjudged: Vec<Unjudged>,
+}
+
+/// A finished experiment whose winner could not be judged, and why.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Unjudged {
+    pub id: String,
+    pub why: String,
+}
+
+impl Survey {
+    /// What could not be judged, as the ones concerned and why: `None` when every winner could be told.
+    pub(crate) fn cannot_tell(&self) -> Option<(Vec<String>, String)> {
+        if self.unjudged.is_empty() {
+            return None;
+        }
+        Some((
+            self.unjudged.iter().map(|u| u.id.clone()).collect(),
+            self.unjudged
+                .iter()
+                .map(|u| u.why.clone())
+                .collect::<Vec<_>>()
+                .join("; "),
+        ))
+    }
 }
 
 /// The IDs of the items of the blocking kind that rollout's state holds (`blocked-by.kept` is about these): the
@@ -240,12 +268,21 @@ pub(crate) async fn survey<T: Transport, C: Clock>(
                         }
                     }
                 }
-                Err(property) => warnings.push(rollout_lenient::Warning {
-                    context: place.clone(),
-                    pointer: String::new(),
-                    expected: format!("the {property} of a finished experiment to be readable"),
-                    found: "the winner it rolled out, if any, could not be told, so a change that would undo it is not held".to_owned(),
-                }),
+                Err(property) => {
+                    warnings.push(rollout_lenient::Warning {
+                        context: place.clone(),
+                        pointer: String::new(),
+                        expected: format!("the {property} of a finished experiment to be readable"),
+                        found: "the winner it rolled out, if any, could not be told, so a change to the entries is held".to_owned(),
+                    });
+                    out.unjudged.push(Unjudged {
+                        id: row.id.clone(),
+                        why: format!(
+                            "the {property} of finished experiment {} could not be read",
+                            row.id
+                        ),
+                    });
+                }
             }
         }
     }
@@ -271,6 +308,16 @@ pub(crate) struct Shaped {
     pub whole: Map<String, Value>,
 }
 
+/// The map a whole call sends: the project's, without the members it names `null`. An overwrite replaces everything, so a
+/// member it lacks is taken away; `null` is the removal of a partial call, not a value to send.
+pub(crate) fn whole_map(desired: &Map<String, Value>) -> Map<String, Value> {
+    desired
+        .iter()
+        .filter(|(_, member)| !member.is_null())
+        .map(|(key, member)| (key.clone(), member.clone()))
+        .collect()
+}
+
 /// The project's entries against the live ones, as a partial update: the project's map is the whole map (the overwrite
 /// replaced everything), so a key it lacks is taken away, sent as `null`. A changed key that a blocker uses is held, and
 /// so is one that would put another value where a kept winner's value is. An entry the project names as `null` is the
@@ -283,7 +330,7 @@ pub(crate) fn shape(
     let mut sets = Map::new();
     let mut from = Map::new();
     let mut expected = desired.clone();
-    let mut whole = desired.clone();
+    let mut whole = whole_map(desired);
     let mut held: Vec<(String, Vec<String>)> = Vec::new();
     let mut kept_held: Vec<(String, Vec<Kept>, Value)> = Vec::new();
     let mut changes: Vec<(&String, Option<&Value>, Value)> = Vec::new();
@@ -459,6 +506,32 @@ pub(crate) fn kept_forget_reason(blocked: &BlockedBy, winner: &Kept, asked: &Val
     )
 }
 
+/// Why a change is held when it cannot be told whether a finished experiment rolled out a winner: nothing is sent, so the
+/// project's value never goes over a winner that cannot be seen.
+pub(crate) fn unjudged_reason(
+    blocked: &BlockedBy,
+    property: &str,
+    (ids, why): (&[String], &str),
+) -> String {
+    let text = blocked.kept.as_ref().map_or("", |kept| kept.text.as_str());
+    format!(
+        "held: {property} is not changed, because rollout could not tell whether {} rolled out a winner: {why}; nothing is sent; run again when Roblox answers. {text}",
+        if ids.is_empty() {
+            "an experiment".to_owned()
+        } else {
+            format!("experiment {}", ids.join(" and "))
+        }
+    )
+}
+
+/// Why the forget of a finished experiment is held when its winner could not be judged.
+pub(crate) fn unjudged_forget_reason(blocked: &BlockedBy, id: &str, why: &str) -> String {
+    let text = blocked.kept.as_ref().map_or("", |kept| kept.text.as_str());
+    format!(
+        "held: experiment {id} is not forgotten, because rollout could not tell whether it rolled out a winner: {why}; nothing is sent; run again when Roblox answers. {text}"
+    )
+}
+
 /// Why a property the partial call does not carry is held while an experiment runs.
 pub(crate) fn held_property_reason(
     blocked: &BlockedBy,
@@ -564,7 +637,8 @@ fn differences(blocked: &BlockedBy, draft: &Value, against: &Value) -> Vec<Strin
 }
 
 /// The draft's pointers (`draft.compare`) at which `root` is not exactly what rollout's call makes of no draft at all: the
-/// entries it sends (`sets`, a removal as `null`) with rollout's values, and no rules. Values only are compared.
+/// entries it sends (`sets`, a removal as `null`) with rollout's values, and no rules (`null` or absent, as a `PATCH` leaves
+/// them, not `{}` or `[]`). Values only are compared.
 fn exactly(blocked: &BlockedBy, root: &Value, sets: &Map<String, Value>) -> Vec<String> {
     blocked
         .draft_compare
@@ -580,7 +654,9 @@ fn exactly(blocked: &BlockedBy, root: &Value, sets: &Map<String, Value>) -> Vec<
                     .as_ref()
                     .is_some_and(|held| value_eq(held, &Value::Object(sets.clone())))
             } else {
-                !same_config(held.as_ref(), None)
+                // A `PATCH` that carried no rules leaves them `null` (seen live on 2026-12-04); an overwrite's draft has
+                // `{}` and `[]`, so it is not rollout's own change in the `PATCH`'s shape, whatever its entries hold.
+                !held.as_ref().is_none_or(Value::is_null)
             }
         })
         .map(|compare| compare.draft.clone())
@@ -913,34 +989,52 @@ pub(crate) async fn judge_plan<T: Transport, C: Clock>(
             .collect();
         // The winners the project's configs would undo, each with what the project asks for the key.
         let mut undone: Vec<(Kept, Value)> = Vec::new();
+        // The experiments whose winners could not be judged, each with the reason the forget is held.
+        let mut unjudged: Vec<(String, String)> = Vec::new();
         for index in indexes {
             let found = survey(client, definitions, blocked, (universe, &held), warnings).await;
-            let (blockers, winners): (Vec<Blocker>, Vec<Kept>) = match found {
-                Ok(list) => (
-                    list.blockers
-                        .into_iter()
-                        .filter(|b| !freed.contains(&b.id))
-                        .collect(),
-                    list.kept,
-                ),
+            let (blockers, winners, closed): Judged = match found {
+                Ok(list) => {
+                    let closed = list.cannot_tell();
+                    (
+                        list.blockers
+                            .into_iter()
+                            .filter(|b| !freed.contains(&b.id))
+                            .collect(),
+                        list.kept,
+                        closed,
+                    )
+                }
+                // Roblox's own refusal backs up a running experiment, but a winner it already rolled out is
+                // undone with no word: with experiments of this kind in the state, nothing is sent.
+                Err(why) if !held.is_empty() => (Vec::new(), Vec::new(), Some((held.clone(), why))),
                 Err(why) => {
                     warnings.push(rollout_lenient::Warning {
-                        context: format!("{} blocked-by", definition.kind),
-                        pointer: String::new(),
-                        expected: "the experiments that are running to be readable".to_owned(),
-                        found: format!(
-                            "{why}: the update is planned as if none were running, and Roblox refuses it if one is"
-                        ),
-                    });
+                            context: format!("{} blocked-by", definition.kind),
+                            pointer: String::new(),
+                            expected: "the experiments that are running to be readable".to_owned(),
+                            found: format!(
+                                "{why}: the update is planned as if none were running, and Roblox refuses it if one is"
+                            ),
+                        });
                     continue;
                 }
             };
-            if blockers.is_empty() && winners.is_empty() {
-                continue;
-            }
             let Some(resource) = resources.get_mut(index) else {
                 continue;
             };
+            if let Some((ids, why)) = closed {
+                hold_unjudged(definition, blocked, resource, (&ids, &why));
+                for id in &ids {
+                    if !unjudged.iter().any(|(have, _)| have == id) {
+                        unjudged.push((id.clone(), unjudged_forget_reason(blocked, id, &why)));
+                    }
+                }
+                continue;
+            }
+            if blockers.is_empty() && winners.is_empty() {
+                continue;
+            }
             plan_in_part(
                 client,
                 (definition, blocked, universe),
@@ -951,30 +1045,78 @@ pub(crate) async fn judge_plan<T: Transport, C: Clock>(
             )
             .await;
         }
-        hold_forgets(blocked, resources, &undone);
+        let mut forgets: Vec<(String, String)> = undone
+            .iter()
+            .map(|(winner, asked)| {
+                (
+                    winner.id.clone(),
+                    kept_forget_reason(blocked, winner, asked),
+                )
+            })
+            .collect();
+        forgets.extend(unjudged);
+        hold_forgets(blocked, resources, &forgets);
     }
 }
 
-/// Hold the forget of each experiment whose winner the plan's change to the configs would undo: the experiment is only
-/// tidied up when the project holds what it rolled out.
-fn hold_forgets(blocked: &BlockedBy, resources: &mut [ResourcePlan], undone: &[(Kept, Value)]) {
-    for (winner, asked) in undone {
+/// What a survey says: the experiments that block, the winners kept, and (when the winners cannot be judged) the
+/// experiments concerned and why.
+type Judged = (Vec<Blocker>, Vec<Kept>, Option<(Vec<String>, String)>);
+
+/// Hold the change to the entries (and what goes in the whole call with them) of an item whose finished experiments cannot
+/// be judged: nothing is sent for them, so the project's value never goes over a winner that cannot be seen. A project that
+/// does not change the entries has nothing to hold.
+fn hold_unjudged(
+    definition: &Definition,
+    blocked: &BlockedBy,
+    resource: &mut ResourcePlan,
+    (ids, why): (&[String], &str),
+) {
+    if !resource.changes.iter().any(|c| c.name == blocked.property) {
+        return;
+    }
+    let companions = whole_companions(definition, &blocked.property);
+    let changes = std::mem::take(&mut resource.changes);
+    for change in changes {
+        if change.name == blocked.property || companions.contains(&change.name) {
+            let reason = unjudged_reason(blocked, &change.name, (ids, why));
+            add_held_note(&mut resource.notes, &reason);
+            resource.skipped.push(Skipped {
+                name: change.name,
+                reason,
+            });
+        } else {
+            resource.changes.push(change);
+        }
+    }
+    resource.sent_with.clear();
+    if resource.changes.is_empty() {
+        resource.action = crate::plan::Action::None;
+    } else {
+        resource.sent_with = sent_values_with(definition, resource, &[]);
+    }
+}
+
+/// Hold the forget of each experiment whose winner the plan's change to the configs would undo, or whose winner could not
+/// be judged: the experiment is only tidied up when the project holds what it rolled out. Each is an experiment ID and the
+/// reason.
+fn hold_forgets(blocked: &BlockedBy, resources: &mut [ResourcePlan], forgets: &[(String, String)]) {
+    for (id, reason) in forgets {
         let Some(resource) = resources.iter_mut().find(|r| {
             r.kind == blocked.kind
                 && r.action == crate::plan::Action::Remove
-                && r.id.as_deref() == Some(winner.id.as_str())
+                && r.id.as_deref() == Some(id.as_str())
         }) else {
             continue;
         };
-        let reason = kept_forget_reason(blocked, winner, asked);
         resource.action = crate::plan::Action::None;
         resource
             .notes
             .retain(|n| n.name != crate::plan::FORGET_NOTE);
-        add_held_note(&mut resource.notes, &reason);
+        add_held_note(&mut resource.notes, reason);
         resource.skipped.push(Skipped {
             name: "(remove)".to_owned(),
-            reason,
+            reason: reason.clone(),
         });
     }
 }
@@ -994,6 +1136,8 @@ async fn plan_in_part<T: Transport, C: Clock>(
     let changes = std::mem::take(&mut resource.changes);
     let mut kept: Vec<PropertyChange> = Vec::new();
     let mut holds: Vec<(String, String)> = Vec::new();
+    // What a whole call sends for the property when a key of it is held: the companions of another change take this.
+    let mut safe: Vec<(String, Value)> = Vec::new();
     for change in changes {
         if change.name != blocked.property {
             let carried = !partial
@@ -1043,16 +1187,22 @@ async fn plan_in_part<T: Transport, C: Clock>(
         }
         if !partial {
             // Nothing runs: the whole call goes with every key the project asks for, except that a key that would undo
-            // a winner stays as Roblox has it.
+            // a winner stays as Roblox has it. Whatever else goes in that call takes the same map.
+            let key_held = !shaped.kept_held.is_empty();
+            if key_held {
+                safe.push((
+                    blocked.property.clone(),
+                    Value::Object(shaped.whole.clone()),
+                ));
+            }
             if !shaped.sets.is_empty() {
                 kept.push(PropertyChange {
                     name: change.name,
                     from: change.from,
                     to: Value::Object(shaped.whole),
-                    note: Some(
-                        "sent whole, with the winner's value kept for the key held below"
-                            .to_owned(),
-                    ),
+                    note: key_held.then(|| {
+                        "sent whole, with the winner's value kept for the key held below".to_owned()
+                    }),
                 });
             }
             continue;
@@ -1099,6 +1249,9 @@ async fn plan_in_part<T: Transport, C: Clock>(
     resource.sent_with.clear();
     if resource.changes.is_empty() {
         resource.action = crate::plan::Action::None;
+    } else if !partial {
+        // The whole call carries what it always did; the plan keeps saying so.
+        resource.sent_with = sent_values_with(definition, resource, &safe);
     }
 }
 

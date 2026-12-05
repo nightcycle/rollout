@@ -279,7 +279,7 @@ enum Carried {
 fn body_value(
     property: &PropertyDef,
     canonical: &Value,
-    create: bool,
+    (create, whole): (bool, bool),
     target: &str,
 ) -> Option<Value> {
     if let (Some(form), Value::Object(map)) = (&property.as_list, canonical) {
@@ -294,6 +294,20 @@ fn body_value(
             (_, Value::Array(items)) if items.is_empty() => None,
             _ => Some(list),
         };
+    }
+    // A call that replaces the whole item sends the whole map, and a member the property reads as unset when it is
+    // `null` (`unset-is`) is one the item does not have: it is left out, and the call takes it away by lacking it, not by
+    // naming it ("Empty values Roblox adds" in `docs/13`). A call that changes only some members names it `null`.
+    if (create || whole)
+        && property.unset_is.iter().any(Value::is_null)
+        && let Value::Object(map) = canonical
+    {
+        let kept: Map<String, Value> = map
+            .iter()
+            .filter(|(_, member)| !member.is_null())
+            .map(|(key, member)| (key.clone(), member.clone()))
+            .collect();
+        return Some(wire_value(property, &Value::Object(kept)));
     }
     Some(wire_value(property, canonical))
 }
@@ -993,7 +1007,12 @@ fn entries_for<'a>(
             if reference.target == name && !taken_away {
                 // A call that has nothing of this property to carry (the call that takes entries away, when
                 // none is) is not made for it.
-                let Some(value) = body_value(property, desired, name == "create", name) else {
+                let whole = definition
+                    .update
+                    .iter()
+                    .any(|(target, call)| target == name && call.whole);
+                let Some(value) = body_value(property, desired, (name == "create", whole), name)
+                else {
                     continue;
                 };
                 out.push(Entry {

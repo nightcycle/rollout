@@ -136,9 +136,10 @@ blocked-by:
   call: { whole: overwrite, partial: patch }
   # PATCH merges into the draft that is there and the publish publishes all of it, where the overwrite replaced it: a draft
   # that is pending (someone's edits in the Creator Hub) is not published by rollout, unless it holds exactly rollout's
-  # change (the entries rollout is about to send, each with rollout's value, a removal `null`, and no rules, perhaps left by an
-  # earlier run whose publish failed): publishing that is publishing rollout's own change, so it is not held, and the check
-  # after the PATCH expects the same draft. The comparison is of values only: a pending edit of an entry's description
+  # change in the shape a PATCH leaves (the entries rollout is about to send, each with rollout's value, a removal `null`, and
+  # rules that are `null` or absent, not `{}` and `[]`, which an overwrite's draft has, so a draft an overwrite made is never
+  # taken as rollout's own, whatever its entries hold; perhaps left by an earlier run whose publish failed): publishing that
+  # is publishing rollout's own change, so it is not held, and the check after the PATCH expects the same draft. The comparison is of values only: a pending edit of an entry's description
   # is published with rollout's change. Nothing is pending only when the
   # draft reads 404 (`absent-on`), or is the whole published config: every published entry in it with its published value,
   # no other entry, the rules equal or null. Any other draft holds the update, including a PATCH's draft whose entries all
@@ -168,7 +169,10 @@ blocked-by:
   # that is not the baseline and has a value at `value`, whose key (`uses.key`) holds that value in the published config:
   # a change that would put another value at the key is a held write, and so is the forget of the experiment, until the
   # project holds the winner's value (docs/13, "A winner a completion rolled out"). A completion with no winner publishes
-  # nothing, so the config does not hold a variant's value and nothing is held.
+  # nothing, so the config does not hold a variant's value and nothing is held. When the state holds such an experiment and
+  # the list cannot be read, or its variants cannot, whether it rolled out a winner cannot be told: a change to the entries
+  # is a held write, and so is the forget of the experiment, and nothing is sent (docs/13, "A winner that cannot be
+  # judged"). A project whose state holds no experiment is not held for it: a failed list read stays a warning there.
   kept:
     completed: { at: /state, is: EXPERIMENT_STATE_COMPLETED }
     baseline: /variantMeta/isBaseline
@@ -186,7 +190,10 @@ properties:
     verified: verified
     type: json
     # An entry the project names as `null` is the same as one Roblox does not have: it asks for the entry to be gone, so a
-    # removed entry is not offered again every run (`unset-is`, compared whole). The draft checks (`blocked-by.draft`)
+    # removed entry is not offered again every run (`unset-is`, compared whole). A call that sends the whole map (the
+    # overwrite, the create) leaves such an entry out of it, since an overwrite takes an entry away by lacking it (seen live
+    # on 2026-12-04, 17:59:58: `rolloutProbe` was removed by an overwrite that lacked it); the partial call names it `null`,
+    # the removal the spec gives it. The draft checks (`blocked-by.draft`)
     # compare values only: a pending edit of an entry's description is published with rollout's change.
     unset-is: [null]
     read: published:/entries

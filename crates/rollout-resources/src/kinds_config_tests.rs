@@ -582,7 +582,7 @@ fn nullable_and_missing_fields_remain_distinct_without_omission_assumptions() {
     );
     assert!(values.iter().all(|(_, value)| *value == Observed::Unknown));
     assert!(!warnings.is_empty());
-    // Nested JSON nulls travel unchanged, but the API documents null as a deletion sentinel.
+    // Nested JSON nulls are values as they are read; the API documents a top-level `null` as a deletion sentinel.
     let property = definition.property("entries").unwrap();
     let nested = json!({"obsolete": null, "settings": {"optional": null}});
     assert_eq!(
@@ -595,6 +595,11 @@ fn nullable_and_missing_fields_remain_distinct_without_omission_assumptions() {
         &context(),
     )
     .unwrap();
-    assert_eq!(calls[0].body, WriteBody::Json(json!({"entries": nested})));
+    // The overwrite sends the whole map: an entry named `null` is left out of it (the overwrite takes it away by lacking
+    // it), and only the top level is judged, so a `null` inside a value still travels.
+    assert_eq!(
+        calls[0].body,
+        WriteBody::Json(json!({"entries": {"settings": {"optional": null}}}))
+    );
     assert!(normalize_desired("entries", property, &Value::Null).is_err());
 }

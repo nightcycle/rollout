@@ -1045,6 +1045,9 @@ struct Work {
     /// held something and a judgement that does not say the same sends nothing for the item.
     planned_held: Vec<String>,
     now_held: Vec<String>,
+    /// A property held in part whose whole call is made (a winner's key kept as Roblox has it), with the value that call
+    /// sends for it: what a companion of another change takes along, instead of the project's value.
+    safe: Vec<(String, Value)>,
 }
 
 /// What reading an item's table before a removal says of the item, for a kind whose ID is made of pieces.
@@ -2208,12 +2211,14 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
                             .iter()
                             .filter_map(|c| c.from.clone().map(|from| (c.name.clone(), from)))
                             .collect();
+                        let safe = work.safe.clone();
                         let known = Known {
                             desired: &rp.desired,
                             live: &live,
                             unread: &unread,
                             address: &rp.address,
                             held: &held,
+                            safe: &safe,
                         };
                         Box::pin(self.update_calls(
                             definition,
@@ -3299,6 +3304,82 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
             .map(|(other, _)| other.clone())
     }
 
+    /// What Roblox has now for the property `name` of the item: `Some(None)` when it has none, `None` when it could not
+    /// be read.
+    async fn entries_now(
+        &mut self,
+        definition: &Definition,
+        (rp, id, ctx): (&ResourcePlan, &str, &ContextRead),
+        name: &str,
+    ) -> Option<Option<Map<String, Value>>> {
+        let sources = Box::pin(self.read_again(definition, id, ctx, &[name])).await;
+        let live = match definition.property(name) {
+            Some(property) => {
+                observe_property(name, property, &sources, &rp.address, &mut self.warnings)
+            }
+            None => Observed::Unknown,
+        };
+        match live {
+            Observed::Known(Value::Object(map)) => Some(Some(map)),
+            Observed::Known(Value::Null) | Observed::Absent => Some(None),
+            _ => None,
+        }
+    }
+
+    /// A finished experiment's winner cannot be judged (`ids` and `why`): a change to the entries is held, with whatever
+    /// goes in the whole call beside them, and so is the forget of each experiment the state holds (`held`). Nothing is
+    /// sent for them. `true` when the entries change and so are held; `false` when the project asks nothing of them, and
+    /// the update goes on.
+    async fn hold_unjudged_now(
+        &mut self,
+        definition: &Definition,
+        (rp, id, ctx): (&ResourcePlan, &str, &ContextRead),
+        (held, ids, why): (&[String], &[String], &str),
+        desired: Option<&Map<String, Value>>,
+        values: &mut Vec<(String, Value)>,
+        (result, work): (&mut ResourceResult, &mut Work),
+    ) -> bool {
+        let Some(blocked) = crate::blocked::applies(definition, id) else {
+            return false;
+        };
+        let Some(desired) = desired else {
+            return false;
+        };
+        let live =
+            Box::pin(self.entries_now(definition, (rp, id, ctx), blocked.property.as_str())).await;
+        let changes = match &live {
+            Some(live) => !crate::blocked::shape(desired, live.as_ref(), (&[], &[]))
+                .sets
+                .is_empty(),
+            None => true,
+        };
+        if !changes {
+            return false;
+        }
+        let companions = crate::companions::whole_companions(definition, &blocked.property);
+        let mut kept: Vec<(String, Value)> = Vec::new();
+        for (name, value) in values.drain(..) {
+            if name == blocked.property || companions.contains(&name) {
+                let reason = crate::blocked::unjudged_reason(blocked, &name, (ids, why));
+                skip(result, work, &name, reason);
+            } else {
+                kept.push((name, value));
+            }
+        }
+        if !result.skipped.iter().any(|s| s.name == blocked.property) {
+            let reason = crate::blocked::unjudged_reason(blocked, &blocked.property, (ids, why));
+            skip(result, work, &blocked.property, reason);
+        }
+        *values = kept;
+        for held_id in held {
+            self.kept_forgets.push((
+                held_id.clone(),
+                crate::blocked::unjudged_forget_reason(blocked, held_id, why),
+            ));
+        }
+        true
+    }
+
     /// Judge, just before an update's calls, whether the item is one Roblox refuses to overwrite while another item
     /// runs (`blocked-by`: the experiments Roblox lists as running now, read afresh), and shape `values` for it: with
     /// nothing blocking, the whole call with the project's entries as they are (a key that would undo the winner of a
@@ -3373,8 +3454,14 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
             &mut self.warnings,
         )
         .await;
-        let (blockers, winners) = match found {
-            Ok(survey) => (survey.blockers, survey.kept),
+        let (blockers, winners, closed) = match found {
+            Ok(survey) => {
+                let closed = survey.cannot_tell();
+                (survey.blockers, survey.kept, closed)
+            }
+            // With experiments of this kind in the state, a winner that was rolled out cannot be ruled out: nothing is
+            // sent for a change to the entries, which Roblox would otherwise accept and undo it.
+            Err(why) if !held.is_empty() => (Vec::new(), Vec::new(), Some((held.clone(), why))),
             Err(why) => {
                 self.warnings.push(Warning {
                     context: rp.address.clone(),
@@ -3384,70 +3471,92 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
                         "{why}: the update is made as if none were running, and Roblox refuses it if one is"
                     ),
                 });
-                (Vec::new(), Vec::new())
+                (Vec::new(), Vec::new(), None)
             }
         };
+        if let Some((ids, why)) = closed
+            && Box::pin(self.hold_unjudged_now(
+                definition,
+                (rp, id, ctx),
+                (&held, &ids, &why),
+                desired.as_ref(),
+                values,
+                (result, work),
+            ))
+            .await
+        {
+            return;
+        }
         if blockers.is_empty() {
-            // The whole call carries the project's entries as they are, whatever the plan said of them.
+            // The whole call carries the project's entries as they are (without the ones it names `null`), whatever the
+            // plan said of them.
             if let Some(desired) = &desired {
+                let whole = Value::Object(crate::blocked::whole_map(desired));
                 match values
                     .iter_mut()
                     .find(|(name, _)| *name == blocked.property)
                 {
-                    Some(slot) => slot.1 = Value::Object(desired.clone()),
-                    None if held_entries => {
-                        values.push((blocked.property.clone(), Value::Object(desired.clone())));
-                    }
+                    Some(slot) => slot.1 = whole,
+                    None if held_entries => values.push((blocked.property.clone(), whole)),
                     None => {}
                 }
             }
             // A key that would undo the winner of a finished experiment stays as Roblox has it.
             let mut kept_held = false;
             if let (Some(desired), false) = (&desired, winners.is_empty()) {
-                let sources =
-                    Box::pin(self.read_again(definition, id, ctx, &[blocked.property.as_str()]))
-                        .await;
-                let live = match definition.property(&blocked.property) {
-                    Some(property) => observe_property(
+                let live = Box::pin(self.entries_now(
+                    definition,
+                    (rp, id, ctx),
+                    blocked.property.as_str(),
+                ))
+                .await;
+                let Some(live) = live else {
+                    // What Roblox has cannot be read, so which key a winner holds cannot be seen.
+                    let ids: Vec<String> = winners.iter().map(|w| w.id.clone()).collect();
+                    let why = format!(
+                        "{} could not be read just before the update",
+                        blocked.property
+                    );
+                    Box::pin(self.hold_unjudged_now(
+                        definition,
+                        (rp, id, ctx),
+                        (&held, &ids, &why),
+                        Some(desired),
+                        values,
+                        (result, work),
+                    ))
+                    .await;
+                    return;
+                };
+                let shaped = crate::blocked::shape(desired, live.as_ref(), (&[], &winners));
+                kept_held = !shaped.kept_held.is_empty();
+                for (key, undoing, asked) in &shaped.kept_held {
+                    let reason = crate::blocked::kept_key_reason(
+                        blocked,
                         &blocked.property,
-                        property,
-                        &sources,
-                        &rp.address,
-                        &mut self.warnings,
-                    ),
-                    None => Observed::Unknown,
-                };
-                let live: Option<Option<Map<String, Value>>> = match live {
-                    Observed::Known(Value::Object(map)) => Some(Some(map)),
-                    Observed::Known(Value::Null) | Observed::Absent => Some(None),
-                    _ => None,
-                };
-                if let Some(live) = live {
-                    let shaped = crate::blocked::shape(desired, live.as_ref(), (&[], &winners));
-                    kept_held = !shaped.kept_held.is_empty();
-                    for (key, undoing, asked) in &shaped.kept_held {
-                        let reason = crate::blocked::kept_key_reason(
-                            blocked,
-                            &blocked.property,
-                            (key, undoing, asked),
-                        );
-                        skip(result, work, &blocked.property, reason);
-                        for winner in undoing {
-                            self.kept_forgets.push((
-                                winner.id.clone(),
-                                crate::blocked::kept_forget_reason(blocked, winner, asked),
-                            ));
-                        }
+                        (key, undoing, asked),
+                    );
+                    skip(result, work, &blocked.property, reason);
+                    for winner in undoing {
+                        self.kept_forgets.push((
+                            winner.id.clone(),
+                            crate::blocked::kept_forget_reason(blocked, winner, asked),
+                        ));
                     }
-                    if kept_held {
-                        if shaped.sets.is_empty() {
-                            values.retain(|(name, _)| *name != blocked.property);
-                        } else if let Some(slot) = values
-                            .iter_mut()
-                            .find(|(name, _)| *name == blocked.property)
-                        {
-                            slot.1 = Value::Object(shaped.whole);
-                        }
+                }
+                if kept_held {
+                    // Whatever else goes in the whole call takes this map too, never the project's.
+                    work.safe.push((
+                        blocked.property.clone(),
+                        Value::Object(shaped.whole.clone()),
+                    ));
+                    if shaped.sets.is_empty() {
+                        values.retain(|(name, _)| *name != blocked.property);
+                    } else if let Some(slot) = values
+                        .iter_mut()
+                        .find(|(name, _)| *name == blocked.property)
+                    {
+                        slot.1 = Value::Object(shaped.whole);
                     }
                 }
             }

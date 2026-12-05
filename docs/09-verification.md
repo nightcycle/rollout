@@ -1430,6 +1430,8 @@ What it settles: after a completion outside rollout, neither the project's old v
 
 It found sound: the kept hold and the held forget in each scenario, several experiments on one key, the plan's holds against apply's, the reset's hash, rollout's own `PATCH` draft, `null` on the partial path, and no regression for a project with no experiment in its state.
 
+Round 47, committed at 18:53 on 2026-12-04 after the gate (4,461 tests, one run of six minutes), fixes the four rows above: a companion held in part is sent as its held-whole value (`Known::safe`), and one held whole, or with no safe value, stops the call; while rollout's state holds experiments of the kind, a winner that cannot be judged holds the change to `entries`, what goes with it, and the forget, with "run again when Roblox answers"; a draft is rollout's own only with rules `null` or absent; the whole call's note is told only when a key is held, and the plan keeps what the call carries; an entry named `null` is left out of an overwrite or a create, and stays the removal in a `PATCH`. Fifteen engine tests, eleven of which failed on the code before it.
+
 ## Tests
 
 ### Unit tests

@@ -339,3 +339,63 @@ fn an_entry_set_to_a_value_is_still_a_change_where_roblox_lacks_it() {
         Difference::Changed { .. }
     ));
 }
+
+// ---- round 47: an entry named null is left out of a call that sends the whole map
+
+fn body_of(call: &WriteCall) -> Value {
+    match &call.body {
+        WriteBody::Json(body) => body.clone(),
+        other => panic!("{other:?}"),
+    }
+}
+
+fn config_context() -> ParamContext<'static> {
+    ParamContext {
+        id: Some("InExperienceConfig"),
+        experience_id: Some("100"),
+        ..ParamContext::default()
+    }
+}
+
+#[test]
+fn an_entry_named_null_is_left_out_of_the_overwrite_and_the_create_but_not_the_patch() {
+    let definition = config();
+    let entries = json!({"keep": "1", "gone": null});
+    let changed = [("entries".to_owned(), entries.clone())];
+    let overwrite =
+        plan_update_target(&definition, &changed, "overwrite", &config_context()).unwrap();
+    assert_eq!(body_of(&overwrite)["entries"], json!({"keep": "1"}));
+    let fresh = [FreshValue {
+        source: "draft".to_owned(),
+        pointer: "/draftHash".to_owned(),
+        value: Ok(json!("h1")),
+    }];
+    let with_draft = ParamContext {
+        fresh: &fresh,
+        ..config_context()
+    };
+    let patch = plan_update_target(&definition, &changed, "patch", &with_draft).unwrap();
+    assert_eq!(
+        body_of(&patch)["entries"],
+        entries,
+        "a partial call names a removal"
+    );
+    let (create, _) = plan_create(&definition, &changed, &config_context()).unwrap();
+    assert_eq!(body_of(&create)["entries"], json!({"keep": "1"}));
+}
+
+#[test]
+fn only_a_property_that_reads_null_as_unset_has_its_nulls_left_out_of_a_whole_call() {
+    // The same value for a property that does not say `null` is unset (the rules): nothing is left out.
+    let definition = config();
+    let changed = [(
+        "conditionalRules.rules".to_owned(),
+        json!({"r1": null, "r2": {"condition": "x"}}),
+    )];
+    let overwrite =
+        plan_update_target(&definition, &changed, "overwrite", &config_context()).unwrap();
+    assert_eq!(
+        body_of(&overwrite)["conditionalRules"]["rules"],
+        json!({"r1": null, "r2": {"condition": "x"}})
+    );
+}
