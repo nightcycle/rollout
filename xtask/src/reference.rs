@@ -567,7 +567,11 @@ fn notes(
         ));
     }
     for refusal in &property.refused_when {
-        let which = if refusal.is_not { "is not" } else { "is" };
+        let which = match (refusal.is_not, refusal.is.len()) {
+            (true, 1) => "is not",
+            (true, _) => "is none of",
+            (false, _) => "is",
+        };
         let names: Vec<String> = refusal.is.iter().map(|name| code(name)).collect();
         let mut scope = String::new();
         if let Some(value) = &refusal.value {

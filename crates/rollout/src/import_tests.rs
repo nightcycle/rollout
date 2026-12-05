@@ -5513,3 +5513,76 @@ fn a_missing_json_file_stops_a_plan_and_an_import_before_anything_is_read() {
         assert!(router.requests().is_empty(), "{command}");
     }
 }
+
+// ---------------------------------------------------------- round 64, F1: bind, import, plan
+
+/// Routes for the asset 555, a decal, ahead of the rest.
+fn a_decal_555(router: &Router) {
+    router
+        .json_first(
+            "assets/v1/assets/555/versions",
+            json!({"assetVersions": [], "nextPageToken": ""}),
+        )
+        .json_first(
+            "asset-delivery-api/v1/assetId/555/version/3",
+            json!({"location": "https://c0.rbxcdn.com/r64-asset-555"}),
+        )
+        .route(
+            "c0.rbxcdn.com/r64-asset-555",
+            200,
+            b"\x89PNG decal bytes".to_vec(),
+        )
+        .json_first(
+            "assets/v1/assets/555",
+            json!({
+                "assetId": "555", "displayName": "Logo", "description": "", "assetType": "Decal",
+                "state": "Active", "revisionId": "3", "isPublished": true,
+                "creationContext": {"creator": {"userId": "1"}},
+                "moderationResult": {"moderationState": "Approved"},
+                "revisionCreateTime": "2026-12-01T00:00:00Z"
+            }),
+        );
+}
+
+/// The documented way to adopt an asset (`rollout state bind`, then `rollout import`) leaves a project whose next plan has
+/// no change and exits 0: import names the download `file.bin`, and a file the plan does not send is not judged by its
+/// extension.
+#[test]
+fn an_asset_that_was_bound_then_imported_plans_no_change_through_the_cli() {
+    let dir = Dir::local();
+    let router = scenario("100", "VIP");
+    a_decal_555(&router);
+    let mut out = Vec::new();
+    let mut err = Vec::new();
+    let project = dir.0.to_str().unwrap();
+    let code = runtime().block_on(run_with_patches(
+        [
+            "rollout",
+            "state",
+            "bind",
+            "assets.logo",
+            "555",
+            "--env",
+            "production",
+            "--project",
+            project,
+        ]
+        .into_iter()
+        .map(str::to_owned),
+        &lookup,
+        router.clone(),
+        FakeClock::new(),
+        &mut out,
+        &mut err,
+        None,
+    ));
+    assert_eq!(code, 0, "{}", String::from_utf8_lossy(&err));
+    let import = dir.import(&["--env", "production"], &router);
+    ok(&import);
+    let yml = dir.yml().unwrap();
+    assert!(yml.contains("assets/assets/logo/file.bin"), "{yml}");
+    assert!(dir.path("assets/assets/logo/file.bin").exists());
+    let plan = dir.run("plan", &["--env", "production"], &router);
+    assert_eq!(plan.code, 0, "{}{}", plan.out, plan.err);
+    assert!(plan.out.contains("no changes"), "{}", plan.out);
+}

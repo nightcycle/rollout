@@ -540,6 +540,30 @@ fn write_bytes_atomically(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     })
 }
 
+/// The line import puts first in the `rollout.yml` it writes ("Editor support" in `docs/guide/project-file.md`). Import
+/// writes the file from data, so every comment of the old one is dropped; the schema line is the one comment that
+/// keeps the editor checking the file, so it is kept. A file that starts with such a line keeps that line, byte for
+/// byte; a file that does not gets none; a new file gets the line `rollout init` writes.
+fn schema_line_for(before: Option<&[u8]>) -> String {
+    let Some(before) = before else {
+        return crate::init::SCHEMA_LINE.to_owned();
+    };
+    let end = before
+        .iter()
+        .position(|byte| *byte == b'\n')
+        .map_or(before.len(), |at| at + 1);
+    match std::str::from_utf8(&before[..end]) {
+        Ok(line) if line.starts_with("# yaml-language-server:") => {
+            if line.ends_with('\n') {
+                line.to_owned()
+            } else {
+                format!("{line}\n")
+            }
+        }
+        _ => String::new(),
+    }
+}
+
 /// Put `rollout.yml` back as import read it: its bytes, or no file when there was none.
 fn restore_yml(path: &Path, before: Option<&[u8]>) -> std::io::Result<()> {
     match before {
@@ -573,7 +597,8 @@ async fn write_under_the_lock<T: Transport, C: Clock>(
     // The text is made before anything is moved, so that a project that cannot be written stops
     // before it has changed a thing.
     let text = if writes.write_yml {
-        Some(writes.project.to_yaml_string().map_err(|e| e.to_string())?)
+        let body = writes.project.to_yaml_string().map_err(|e| e.to_string())?;
+        Some(format!("{}{body}", schema_line_for(writes.yml_before)))
     } else {
         None
     };

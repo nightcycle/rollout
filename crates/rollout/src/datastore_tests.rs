@@ -2598,3 +2598,72 @@ fn the_missing_key_error_gives_the_advice_doctor_gives() {
     assert!(DATA_STORE_KEY_ERROR.contains(WAYS_OUT));
     assert_eq!(rollout_engine::doctor::STATE_STORE_ADVICE, WAYS_OUT);
 }
+
+// ---------------------------------------------------------- the schema line (round 64, L9)
+
+/// What `rollout init` writes first, which import writes first into a `rollout.yml` it makes.
+fn init_schema_line() -> &'static str {
+    concat!(
+        "# yaml-language-server: $schema=https://raw.githubusercontent.com/nightcycle/rollout/v",
+        env!("CARGO_PKG_VERSION"),
+        "/schema/rollout.schema.json\n"
+    )
+}
+
+/// An import of a project whose file is these comment lines, then the base project, with nothing on Roblox, and the
+/// file it writes.
+fn written_by_an_import_over(head: &str) -> String {
+    let project = Project::new();
+    project.write(
+        "rollout.yml",
+        &format!(
+            "{head}{}auth: key-only\nstate: local\n",
+            crate::apply_tests::BASE
+        ),
+    );
+    let t = FakeDataStore::default();
+    script_an_empty_experience(&t);
+    let result = run(&project, &["import", "--no-files"], &t);
+    assert_eq!(result.code, 0, "{}\n{}", result.out, result.err);
+    std::fs::read_to_string(project.0.join("rollout.yml")).unwrap()
+}
+
+#[test]
+fn an_import_keeps_the_schema_line_of_the_file_it_rewrites_byte_for_byte_as_the_first_line() {
+    let line = "# yaml-language-server: $schema=./rollout.schema.json  \n";
+    let saved = written_by_an_import_over(&format!("{line}# another comment\n"));
+    assert!(saved.starts_with(line), "{saved}");
+    // Other comments are still dropped.
+    assert!(!saved.contains("another comment"), "{saved}");
+    assert_eq!(saved.matches("yaml-language-server").count(), 1, "{saved}");
+}
+
+#[test]
+fn an_import_adds_no_schema_line_to_a_file_that_has_none() {
+    let saved = written_by_an_import_over("# my notes\n");
+    assert!(!saved.contains("yaml-language-server"), "{saved}");
+    assert!(!saved.contains("my notes"), "{saved}");
+}
+
+#[test]
+fn an_import_that_makes_the_file_starts_it_with_the_line_init_writes() {
+    let project = Project::new();
+    let t = FakeDataStore::default();
+    t.expect(Method::Get, "/state");
+    t.expect(Method::Get, "/lock");
+    script_an_empty_experience(&t);
+    t.acquire();
+    t.expect(Method::Get, "/state");
+    t.expect(Method::Post, "?id=state");
+    t.release();
+    let result = run_with(
+        &project,
+        &["import", "--no-files", "--universe", "100"],
+        &t,
+        &|name| (name == "ROLLOUT_API_KEY").then(|| KEY.to_owned()),
+    );
+    assert_eq!(result.code, 0, "{}\n{}", result.out, result.err);
+    let saved = std::fs::read_to_string(project.0.join("rollout.yml")).unwrap();
+    assert!(saved.starts_with(init_schema_line()), "{saved}");
+    assert_eq!(crate::init::SCHEMA_LINE, init_schema_line());
+}

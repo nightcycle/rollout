@@ -12,8 +12,8 @@ const PLACEHOLDER: &str = "YOUR_UNIVERSE_ID";
 
 /// The first line of a new `rollout.yml`: the editor's language server (Red Hat's YAML extension) reads it and checks the
 /// file against the schema of the version of rollout that wrote it, so the schema is the one that version reads. The
-/// version is the crate's, taken when rollout is built.
-const SCHEMA_LINE: &str = concat!(
+/// version is the crate's, taken when rollout is built. `rollout import` writes it too, into a `rollout.yml` it creates.
+pub(crate) const SCHEMA_LINE: &str = concat!(
     "# yaml-language-server: $schema=https://raw.githubusercontent.com/nightcycle/rollout/v",
     env!("CARGO_PKG_VERSION"),
     "/schema/rollout.schema.json\n"

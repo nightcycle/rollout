@@ -87,11 +87,13 @@ fn the_asset_kind_gives_the_guides_table_and_jpg() {
         ("tga", "image/tga"),
         ("mp4", "video/mp4"),
         ("mov", "video/mov"),
+        ("rbxl", "application/octet-stream"),
+        ("rbxlx", "application/xml"),
     ] {
         assert_eq!(found(ext), Some(expected), "{ext}");
     }
     // Mesh is "Roblox only", and rollout's old guesses are not carried over.
-    assert_eq!(types.len(), 16, "{types:?}");
+    assert_eq!(types.len(), 18, "{types:?}");
     assert_eq!(found("gif"), None);
     assert_eq!(found("webp"), None);
     assert_eq!(found("xml"), None);
@@ -159,7 +161,7 @@ fn the_extension_check_names_the_file_and_what_is_accepted_and_ignores_case() {
         "{problem}"
     );
     assert!(problem.contains(".fbx, .gltf"), "{problem}");
-    assert!(problem.contains(" and .mov"), "{problem}");
+    assert!(problem.contains(" and .rbxlx"), "{problem}");
     let none = file_extension_problem(file, "art/logo").unwrap();
     assert!(none.contains("has no extension"), "{none}");
     // A property that is not a file is never judged.
@@ -321,14 +323,16 @@ fn the_asset_kind_refuses_archiving_a_model_and_changing_a_files_other_than_a_mo
     let file = &definition.property("file").unwrap().refused_when;
     assert_eq!(file.len(), 1);
     assert_eq!(file[0].property, "type");
-    assert_eq!(file[0].is, ["model"]);
+    assert_eq!(file[0].is, ["model", "place"]);
     assert!(file[0].is_not);
     assert_eq!(file[0].value, None);
     assert!(file[0].updates_only);
     assert!(matches!(file[0].source, RefusalSource::Documented(_)));
     assert!(file[0].reason.contains("new label"));
+    assert!(file[0].reason.contains("a Model or a Place"));
     assert!(file[0].reason.contains("state: archived"));
     assert!(!file[0].applies_to("model"));
+    assert!(!file[0].applies_to("place"));
     assert!(file[0].applies_to("decal"));
     assert!(file[0].applies_to("audio"));
     assert_eq!(
@@ -383,8 +387,8 @@ fn loading_refuses_a_refusal_with_an_unknown_property_value_or_shape() {
     );
     // `value` on a property that is not an enum.
     let (location, _) = refuse(&with(
-        "        is-not: [model]\n        on: update\n",
-        "        is-not: [model]\n        value: x\n        on: update\n",
+        "        is-not: [model, place]\n        on: update\n",
+        "        is-not: [model, place]\n        value: x\n        on: update\n",
     ));
     assert_eq!(location, "properties.file.refused-when[0].value");
     // Neither `is` nor `is-not`, and both.

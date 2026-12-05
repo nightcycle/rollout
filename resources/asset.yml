@@ -217,8 +217,9 @@ properties:
     #   - A decal was uploaded on 2026-12-01 as "one small image" (`docs/09` row 13 and `docs/15` step 13 do not
     #     record its file type). `png`, `jpg` and `bmp` are the types rollout always sent for them, so that upload
     #     says they work only if it was one of those.
-    #   - Not run live: every other row, among them `tga` (rollout sent `image/x-tga`) and `mov` (rollout sent
-    #     `video/quicktime`), which now differ from rollout's former defaults.
+    #   - Not run live: every other row. Four of them differ from what 0.7.0 sent and are not run live: `tga`
+    #     (`image/x-tga` before), `mov` (`video/quicktime` before), and `rbxm`, `gltf` and `glb` (all
+    #     `application/octet-stream` before).
     content-types:
       fbx: model/fbx
       gltf: model/gltf+json
@@ -236,15 +237,19 @@ properties:
       tga: image/tga
       mp4: video/mp4
       mov: video/mov
-    # A changed file for an asset that exists is refused unless it is a Model's: the spec says updating content "is
-    # supported for Models and Places", and the guide's table gives Audio, Decal/Image, Mesh and Video as "Not
-    # available for updating". (A Place is not an asset type rollout uploads: it has its own kind.) A create with a
-    # file is allowed for every type.
+      # `rbxl` and `rbxlx` are not in the guide's table and have not been run live. They are the types 0.7.0 sent and
+      # the types the `place` kind sends; a Place's content update is allowed by the spec (see `refused-when`).
+      rbxl: application/octet-stream
+      rbxlx: application/xml
+    # A changed file for an asset that exists is refused unless it is a Model's or a Place's: the spec says updating
+    # content "is supported for Models and Places", and the guide's table gives Audio, Decal/Image, Mesh and Video as
+    # "Not available for updating". A Place's update has not been run live, and `--publish` guards the `places`
+    # section, which is the way to publish a place. A create with a file is allowed for every type.
     refused-when:
       - property: type
-        is-not: [model]
+        is-not: [model, place]
         on: update
-        reason: "Roblox does not change the file of an asset in place unless it is a Model. To upload a new file, give the asset a new label, so that a new asset is created, and archive the old one with `state: archived` where its type allows."
+        reason: "Roblox does not change the file of an asset in place unless it is a Model or a Place. If you changed the file, give the asset a new label, so that a new asset is created, and archive the old one with `state: archived` where its type allows."
         documented: "the spec's update description (content can be updated for Models and Places) and the guide's \"Not available for updating\" for Audio, Decal/Image, Mesh and Video, https://create.roblox.com/docs/cloud/guides/usage-assets, read 2026-12-05"
     doubt: "Model content updates were accepted live for `.rbxmx` on 2026-12-05, through the API and then through rollout (an apply, then a plan with no changes). The guide's \".fbx only\" for updates disagrees with that. Other asset types are refused by the plan, from the spec and the guide."
   state:

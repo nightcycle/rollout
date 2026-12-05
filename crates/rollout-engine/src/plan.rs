@@ -565,6 +565,48 @@ fn edit_distance(a: &str, b: &str) -> usize {
     previous[b.len()]
 }
 
+/// What to say of a `$json` written on a group of properties (`conditionalRules: { $json: x.json }`): the path ends in
+/// `.$json`, and what is before it is not a property but the start of the names of some. `$json` takes the whole value
+/// of one `json` property, so the message names the `json` properties of the group, or all of them when none is.
+fn json_on_a_group(definition: &Definition, path: &str) -> Option<String> {
+    let group = path.strip_suffix(".$json")?;
+    let prefix = format!("{group}.");
+    let members: Vec<(&str, bool)> = definition
+        .properties
+        .iter()
+        .filter(|(name, _)| name.starts_with(&prefix))
+        .map(|(name, property)| (name.as_str(), matches!(property.kind, PropertyKind::Json)))
+        .collect();
+    if members.is_empty() {
+        return None;
+    }
+    let json: Vec<&str> = members
+        .iter()
+        .filter(|(_, is_json)| *is_json)
+        .map(|(name, _)| *name)
+        .collect();
+    let list = |names: &[&str]| {
+        names
+            .iter()
+            .map(|name| format!("`{name}`"))
+            .collect::<Vec<_>>()
+            .join(" and ")
+    };
+    let all: Vec<&str> = members.iter().map(|(name, _)| *name).collect();
+    Some(if json.is_empty() {
+        format!(
+            "`$json` takes the whole value of one `json` property, and `{group}` is not a property: it holds {}, and none of them is `json`.",
+            list(&all)
+        )
+    } else {
+        format!(
+            "`$json` takes the whole value of one `json` property, and `{group}` is not a property: it holds {}. Write `$json` under {}.",
+            list(&json),
+            if json.len() == 1 { "it" } else { "one of them" }
+        )
+    })
+}
+
 fn nearest_property<'a>(definition: &'a Definition, name: &str) -> Option<&'a str> {
     let lowered = name.to_lowercase();
     definition
@@ -641,6 +683,12 @@ pub(crate) fn parse_desired(
                     message: EXTRA_MESSAGE.to_owned(),
                 });
             }
+            if let Some(message) = json_on_a_group(definition, &path) {
+                return Err(EngineError::Invalid {
+                    location: here,
+                    message,
+                });
+            }
             let hint = match nearest_property(definition, &path) {
                 Some(near) => format!("did you mean `{near}`?"),
                 None => format!(
@@ -684,16 +732,9 @@ pub(crate) fn parse_desired(
                 message: "expected a path; found null".to_owned(),
             });
         }
-        // A file the property does not accept ("Files" in `docs/13`, `content-types`) is judged here, as the project is
-        // read: it needs no call and no file on disk, so nothing has been read or sent when it stops the plan.
-        if let Value::String(file) = &normalized
-            && let Some(problem) = rollout_resources::file_extension_problem(property, file)
-        {
-            return Err(EngineError::Invalid {
-                location: here,
-                message: format!("the file of `{path}`: {problem}"),
-            });
-        }
+        // A file's extension is not judged here either ("Files" in `docs/13`, `content-types`): only a file the plan
+        // sends is, in `check_sent`. A file the project names that the plan does not send (a recorded file that is
+        // unchanged, such as the `file.bin` that `rollout import` names a download) is never judged.
         out.push((path, normalized));
     }
     Ok(out)
@@ -753,10 +794,12 @@ pub(crate) fn without_hollow(
     (kept, skipped)
 }
 
-/// Judge the values the plan would send against each property's `check` ("A rule a value must meet" in `docs/13`):
-/// every value a create or a replacement writes, and the value of each change of an update. A value equal to what
-/// Roblox has is no change and is sent by nothing, and a write that is held is not sent, so neither is judged. The
-/// first value a rule refuses stops the plan, with its reason and the rule's source, before anything is sent.
+/// Judge the values the plan would send against each property's `check` ("A rule a value must meet" in `docs/13`),
+/// and the file of each against the extensions its property accepts (`content-types`): every value a create or a
+/// replacement writes, and the value of each change of an update. A value equal to what Roblox has is no change and
+/// is sent by nothing, and a write that is held is not sent, so neither is judged: a file the plan does not send is
+/// never judged by its extension. The first value a rule refuses stops the plan, with its reason and the rule's
+/// source, before anything is sent.
 fn check_sent(definitions: &[Definition], resources: &[ResourcePlan]) -> Result<(), EngineError> {
     for resource in resources {
         let Some(definition) = definitions.iter().find(|d| d.kind == resource.kind) else {
@@ -779,6 +822,14 @@ fn check_sent(definitions: &[Definition], resources: &[ResourcePlan]) -> Result<
             let Some(property) = definition.property(name) else {
                 continue;
             };
+            if let Value::String(file) = value
+                && let Some(problem) = rollout_resources::file_extension_problem(property, file)
+            {
+                return Err(EngineError::Invalid {
+                    location: format!("{}.{name}", resource.address),
+                    message: format!("the file of `{name}`: {problem}"),
+                });
+            }
             rollout_resources::check_desired(name, property, value).map_err(|message| {
                 EngineError::Invalid {
                     location: format!("{}.{name}", resource.address),
@@ -841,14 +892,27 @@ fn refuse_sent(definitions: &[Definition], resources: &[ResourcePlan]) -> Result
                 if !refusal.applies_to(other) {
                     continue;
                 }
+                let mut message = format!(
+                    "Roblox refuses this write while `{}` is `{other}`. {} ({})",
+                    refusal.property,
+                    refusal.reason,
+                    refusal.source.describe()
+                );
+                // A file change is shown when the owner changed nothing too (a label bound without
+                // `--file-is-current`, a `revisionId` that moved, a re-import after state was lost), and the way out
+                // is to record the file as the item's own. A create has no ID, so it has no such way.
+                if is_file(property)
+                    && updating
+                    && let Some(id) = &resource.id
+                {
+                    message.push_str(&format!(
+                        " If the project's file is already the content Roblox has for this item (after `rollout import`, or for an item adopted with `rollout state bind`), record it as the item's own with `rollout state bind {} {id} --file-is-current`: the next plan then has no change, and nothing is uploaded.",
+                        resource.address
+                    ));
+                }
                 return Err(EngineError::Invalid {
                     location: format!("{}.{name}", resource.address),
-                    message: format!(
-                        "Roblox refuses this write while `{}` is `{other}`. {} ({})",
-                        refusal.property,
-                        refusal.reason,
-                        refusal.source.describe()
-                    ),
+                    message,
                 });
             }
         }
