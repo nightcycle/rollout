@@ -1468,6 +1468,16 @@ Round 48, committed at 19:53 on 2026-12-04 after the gate (4,478 tests, one run 
 
 What it settles: **a carried `entries` beside a completion in the same apply keeps the winner**, as built. What it finds: Roblox drops an empty rule and keeps its name in `rulesOrder`, and neither an empty `rules`/`rulesOrder` nor an omitted `conditionalRules` clears that name (it does not count as a change). Whether rollout's "no rules" (`{}` / `[]`) clears a real rule is not known: a real rule's tokens have not been tried live. A spec patch for the empty rule is owed. The sandbox's base project now names the dangling `rolloutRule` in its `rulesOrder`, so that its plan is clean.
 
+**The thirty-ninth reading** (Claude Opus, of `330503d` and `8694331`, on a snapshot; every package passes, and the thirty-seventh and thirty-eighth readings' twelve repros now fail, so their findings are fixed) traced every config write that carries `entries` and found **the guard holds on all of them**; it found five faults around it, the first a release blocker. The director ran its five repros at 20:21.
+
+| # | Finding | Harm | Round 49 |
+|---|---|---|---|
+| 1 | A completion whose outcome is unknown (its operation says `SYSTEM_ERROR`, seen live to take effect anyway) records no publication, so the guard does not hold the config until the winner shows: the overwrite sends `"1"` and publishes, while Roblox's own publish of `"2"` may land just before | The rollback round 48 holds against, by another door | A completion of unknown outcome is a possible publication |
+| 2 | Rules the project leaves out are carried from the plan's read, though round 48's documents say from a read just before the call | A rule added in the Creator Hub after the plan is removed | Every left-out companion from the fresh read |
+| 3 | A dangling rule name (or rules emptied, if Roblox does not clear them) is a change that never converges: the plan offers it every run, and while an experiment runs it is a held write, which stops the example deploy job for the experiment's whole life | Stops every deploy for weeks | The dangling name left out of the comparison; a rule with no tokens skipped; a spec patch |
+| 4 | A baseline winner ("defers to the one published") is protected with no value, so the guard fails a change the plan approved | A false failure | No value, no protection |
+| 5 | A list failure at the guard fails an item that the same failure in the judgement only holds | A false failure | Held, not failed |
+
 ## Tests
 
 ### Unit tests
