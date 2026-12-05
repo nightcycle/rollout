@@ -257,6 +257,14 @@ fn lifecycle(definition: &Definition, comments: &Comments) -> Result<String, Str
     // A report: read for each item of the parent, shown by the plan and import, bound by import, never written.
     if let Some(observed) = &definition.observed {
         let parent = definition.parent.as_deref().unwrap_or("item");
+        if observed.on_request {
+            return Ok(format!(
+                "`rollout plan` and `rollout import` read these only when the project asks: when the top-level `observe` list in `rollout.yml` names `{section}`. Without that they are not read and not shown, and nothing is said of them. When asked, they list the {parent}'s items and show the first {show} with a count. `rollout import` binds only the ones shown in state (it lets go of the others), so that `rollout outputs` lists them, and writes none of them to `rollout.yml`.
+rollout never creates, changes or removes one.",
+                section = coverage::section(definition),
+                show = observed.show,
+            ));
+        }
         let order = observed
             .sort
             .as_ref()
@@ -683,6 +691,20 @@ fn sample(property: &PropertyDef) -> Result<Value, String> {
 }
 
 fn example(definition: &Definition, comments: &Comments) -> Result<String, String> {
+    // Nothing of a report is written, so there is no example of one to write; one read on request says how to ask.
+    if definition
+        .observed
+        .as_ref()
+        .is_some_and(|observed| observed.on_request)
+    {
+        return Ok(format!(
+            "# {section} is reported and never written: leave it out as a section.
+# To have it read, name it in a list at the top of rollout.yml:
+observe: [{section}]
+",
+            section = coverage::section(definition)
+        ));
+    }
     // Nothing of a report is written, so there is no example of one to write.
     if definition.observed.is_some() {
         return Ok(format!(

@@ -422,4 +422,7 @@ mod secret_tests;
 mod thread_tests;
 
 #[cfg(test)]
+mod observe_tests;
+
+#[cfg(test)]
 mod outputs_tests;

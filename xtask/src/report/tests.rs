@@ -559,7 +559,7 @@ fn failing_overlay_alone_is_breaking_even_when_no_definition_uses_its_target() {
     let old = pinned();
     let report = present(
         &old,
-        &remove_operation(&old, "GET games/v2/games/{universeId}/media"),
+        &remove_operation(&old, "GET thumbnails/v1/games/icons"),
     );
     assert_eq!(report["class"], "breaking");
     assert_eq!(report["used_operations_changed"], json!([]));

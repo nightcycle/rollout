@@ -985,14 +985,23 @@ fn builtins_generate_in_order_every_example_parses_and_repository_page_is_curren
     for (definition, yaml) in definitions.iter().zip(examples) {
         // A kind that is only observed is never written: its example is a comment saying so.
         if definition.observed.is_some() {
-            assert_eq!(
-                yaml,
+            // One read on request also says how to ask for it.
+            let on_request = definition.observed.as_ref().is_some_and(|o| o.on_request);
+            let section = coverage::section(definition);
+            let expected = if on_request {
                 format!(
-                    "# {} is reported and never written: leave it out of rollout.yml.
-",
-                    coverage::section(definition)
+                    "# {section} is reported and never written: leave it out as a section.
+# To have it read, name it in a list at the top of rollout.yml:
+observe: [{section}]
+"
                 )
-            );
+            } else {
+                format!(
+                    "# {section} is reported and never written: leave it out of rollout.yml.
+"
+                )
+            };
+            assert_eq!(yaml, expected);
             continue;
         }
         assert_example(definition, yaml);

@@ -189,6 +189,10 @@ pub struct ObservedDef {
     /// full or the page bound was reached still holds the newest items, and state may keep exactly the ones shown.
     /// It is set only for a list whose order was seen to be newest first.
     pub newest_first: bool,
+    /// The kind is read only when the project asks for it: `plan` and `import` read it when the project's top-level
+    /// `observe` list names its section (`observed.on-request: true`). Otherwise it is neither read nor shown, and
+    /// nothing is said of it. It is for a kind whose list has no scope, which every plan would read.
+    pub on_request: bool,
 }
 
 /// How many pages of its list an observed kind reads for each value of its scope when its definition does not
@@ -2376,7 +2380,7 @@ fn parse_scope(value: &Value, loc: &str) -> Parsed<ScopeDef> {
     })
 }
 
-/// `observed`: `{ sort: /createTime, show: 5, pages: 3, newest-first: true }` ("A kind that is only observed" in `docs/13`).
+/// `observed`: `{ sort: /createTime, show: 5, pages: 3, newest-first: true, on-request: true }` ("A kind that is only observed" in `docs/13`).
 fn parse_observed(value: &Value) -> Parsed<ObservedDef> {
     let mut o = Obj::new(value, "observed")?;
     let sort = o.pointer("sort")?;
@@ -2413,12 +2417,14 @@ fn parse_observed(value: &Value) -> Parsed<ObservedDef> {
         None => DEFAULT_OBSERVED_PAGES,
     };
     let newest_first = o.boolean("newest-first")?.unwrap_or(false);
+    let on_request = o.boolean("on-request")?.unwrap_or(false);
     o.finish()?;
     Ok(ObservedDef {
         sort,
         show,
         pages,
         newest_first,
+        on_request,
     })
 }
 
@@ -3649,6 +3655,34 @@ pub fn list_item_matches(
         belongs &= !equal(pointer, wanted)?;
     }
     Ok(belongs)
+}
+
+/// Whether a filter of the list positively leaves the item out, which is more than [`list_item_matches`] saying it
+/// does not belong: some `where` pointer holds a field that is there and reads as text (as a selection step compares
+/// it) and differs from its value, or some `except` pointer holds one that is there, reads as text and equals its
+/// value. An item that fails the filters only because a `where` field is missing, null or not text (an object, an
+/// array) is of unknown membership: it may be an item of the kind whose fields Roblox renamed or garbled, so this says
+/// `false` for it, and a reader that finds it has no usable ID must not take it for no row. An item that passes is
+/// not left out either. `Err` as for [`list_item_matches`].
+pub fn list_item_left_out(
+    list: &ListDef,
+    item: &Value,
+    context: &[(String, Result<String, String>)],
+) -> Result<bool, String> {
+    let mut left_out = false;
+    for (pointer, wanted) in &list.filters {
+        let wanted = wanted_text(wanted, context)?;
+        if let Some(found) = item.pointer(pointer).and_then(filter_text) {
+            left_out |= Some(found) != wanted;
+        }
+    }
+    for (pointer, wanted) in &list.except {
+        let wanted = wanted_text(wanted, context)?;
+        if let Some(found) = item.pointer(pointer).and_then(filter_text) {
+            left_out |= Some(found) == wanted;
+        }
+    }
+    Ok(left_out)
 }
 
 /// A value the project sets for a new item that the kind's list would leave out ("A create the

@@ -26,7 +26,8 @@ pub use definition::{
     KeptWinner, LabelRule, ListDef, ListId, MembersNeed, Money, ObservedDef, OffsetPage, OnePage,
     PageDef, ParamValue, PropertyDef, PropertyKind, Publishes, ReadRef, ScopeDef, SourceDef,
     Translate, Unlisted, ValueRule, Verified, WriteGuard, filtered_by_list,
-    filters_the_project_sets, list_filters_resolve, list_item_matches, unlisted_values,
+    filters_the_project_sets, list_filters_resolve, list_item_left_out, list_item_matches,
+    unlisted_values,
 };
 pub use desired::{
     Difference, add_only_extra, canonical_uuid, check_desired, compare, hollow_members,
@@ -206,6 +207,8 @@ mod kinds_place_assignment_tests;
 mod kinds_plugin_tests;
 #[cfg(test)]
 mod kinds_report_fields_tests;
+#[cfg(test)]
+mod kinds_report_kinds_tests;
 #[cfg(test)]
 mod kinds_store_product_tests;
 #[cfg(test)]

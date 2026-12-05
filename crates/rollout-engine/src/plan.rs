@@ -3772,8 +3772,11 @@ async fn plan_checked<T: Transport, C: Clock>(
             }
         })
         .collect();
+    // The sections the project asks to have read (`observe`), refused here when they are not kinds that are only
+    // observed, before anything is read ("A kind that is only observed" in `docs/13`).
+    let asked = crate::observed::observe_requests(input.definitions, Some(input.sections))?;
     for key in input.sections.keys() {
-        if !known.contains(&key.as_str()) {
+        if key != crate::project::OBSERVE_KEY && !known.contains(&key.as_str()) {
             return Err(EngineError::Invalid {
                 location: key.clone(),
                 message: format!("unknown section; known sections: {}", known.join(", ")),
@@ -3887,7 +3890,7 @@ async fn plan_checked<T: Transport, C: Clock>(
         let mut cache = ContextCache::new();
         // A kind that is only observed has no item of the project and none to remove: it is read for the report.
         if definition.observed.is_some() {
-            if observing {
+            if observing && crate::observed::is_observed_now(definition, &asked) {
                 observed.extend(
                     crate::observed::observe_kind(
                         client,

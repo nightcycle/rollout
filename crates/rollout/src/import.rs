@@ -324,10 +324,24 @@ async fn run_inner<T: Transport, C: Clock>(
         let _ = writeln!(err, "note: {note}");
     }
 
+    // A kind read on request that the project did not ask for was not read, and is not said. The import has been
+    // through the project's `observe` already: a name it refused stopped it before here.
+    let asked = rollout_engine::observe_requests(&context.definitions, Some(&context.sections))
+        .unwrap_or_default();
+    let said: Vec<Definition> = context
+        .definitions
+        .iter()
+        .filter(|definition| {
+            definition.observed.is_none()
+                || rollout_engine::is_observed_now(definition, &asked)
+                || let_go_of_any(&result, definition)
+        })
+        .cloned()
+        .collect();
     print_report_for(
         &Report {
             environment: &context.environment,
-            definitions: &context.definitions,
+            definitions: &said,
             result: &result,
             added: added.len(),
             yml_written: write_yml,
@@ -683,6 +697,7 @@ fn resolve_project(
             environments: vec![environment.clone()],
             auth: AuthMode::default(),
             state: Default::default(),
+            observe: Vec::new(),
             sections: Map::new(),
         };
         return Ok((project, environment, true, true));
@@ -914,6 +929,19 @@ struct Report<'a> {
     yml_written: bool,
 }
 
+/// Whether the import let go of any binding of the kind: said for a kind read on request that the project does not ask
+/// for, which is otherwise left out of the report.
+fn let_go_of_any(result: &ImportResult, definition: &Definition) -> bool {
+    let prefix = format!(
+        "{}.",
+        definition.section.as_deref().unwrap_or(&definition.kind)
+    );
+    result
+        .unbound
+        .iter()
+        .any(|address| address.starts_with(&prefix))
+}
+
 fn plural(count: usize, one: &str, many: &str) -> String {
     if count == 1 {
         format!("{count} {one}")
@@ -998,6 +1026,18 @@ fn print_report_for(
                 .iter()
                 .filter(|address| address.starts_with(&prefix))
                 .count();
+            // A kind read on request that the project did not ask for was not read: one line, only if it let go.
+            if dropped > 0
+                && definition.observed.as_ref().is_some_and(|o| o.on_request)
+                && !result.observed.iter().any(|o| o.section == section)
+            {
+                let _ = writeln!(
+                    out,
+                    "{section}: not asked for in observe; let go of {}",
+                    plural(dropped, "binding", "bindings")
+                );
+                continue;
+            }
             let dropped = if dropped == 0 {
                 String::new()
             } else {

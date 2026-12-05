@@ -134,14 +134,16 @@ fn a_definition_without_the_new_keys_has_none_of_them() {
     // the custom signal, since Roblox has no call that renames a signal, the localization entry,
     // since Roblox has no call that changes an entry's table, key, context or source, and the homepage
     // thumbnail, since Roblox has no call that changes a thumbnail's image.
-    // The supported languages, the three kinds of translator and the events a group hosts are the
-    // ones that filter their list with `where`.
+    // The supported languages, the three kinds of translator, the events a group hosts and the video
+    // thumbnails (a report that keeps the videos of the media list) are the ones that filter their list with
+    // `where`.
     for definition in builtin().unwrap() {
         assert!(definition.order.is_none(), "{}", definition.kind);
         assert!(
             definition.list.as_ref().is_none_or(|l| l.filters.is_empty()
                 || definition.kind == "language"
                 || definition.kind == "groupEvent"
+                || definition.kind == "videoThumbnail"
                 || definition.kind.starts_with("translator")),
             "{}",
             definition.kind

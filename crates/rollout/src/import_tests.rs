@@ -553,7 +553,9 @@ fn new_report() -> String {
         if let Some(section) = &definition.section
             && !filled.contains(&section.as_str())
         {
-            if definition.observed.is_some() {
+            if definition.observed.as_ref().is_some_and(|o| o.on_request) {
+                // A report read on request that the project did not ask for is not read, and is not said.
+            } else if definition.observed.is_some() {
                 // A report on the parent's items has nothing to read until state binds one.
                 let parent = definition.parent.as_deref().unwrap();
                 empty.push_str(&format!(

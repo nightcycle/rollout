@@ -86,6 +86,7 @@ fn starter(environment: &str, universe: &str) -> Result<String, String> {
         auth: AuthMode::default(),
         // Said below, after the environments, with the comment that goes with it.
         state: None,
+        observe: Vec::new(),
         sections: Map::new(),
     };
     let environment = project

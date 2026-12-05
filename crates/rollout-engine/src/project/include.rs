@@ -441,6 +441,7 @@ impl Project {
                 environments: self.environments.clone(),
                 auth: self.auth,
                 state: self.state,
+                observe: self.observe.clone(),
                 sections,
             },
             origins,

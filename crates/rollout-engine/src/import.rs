@@ -401,6 +401,8 @@ async fn import_checked<T: Transport, C: Clock>(
         unbound: Vec::new(),
         warnings: Warnings::new(),
     };
+    // The kinds the project asks to have read are refused here when they are not kinds that are only observed.
+    let asked = crate::observed::observe_requests(input.definitions, project_sections)?;
     for definition in input.definitions {
         // A source that only a context value comes from, and that import has no use for, is not
         // called for the items (the key a secret is sealed to).
@@ -467,7 +469,23 @@ async fn import_checked<T: Transport, C: Clock>(
         let section = definition.section.as_deref().unwrap_or(&definition.kind);
         // A kind that is only observed is bound and reported, and never written to the project.
         if definition.observed.is_some() {
-            import_observed(client, input, definition, section, &mut result).await;
+            if crate::observed::is_observed_now(definition, &asked) {
+                import_observed(client, input, definition, section, &mut result).await;
+            } else {
+                // A kind read on request that the project does not ask for (any more) is not read, and what an
+                // earlier import bound for it is let go: `rollout outputs` must not list it as if it were current.
+                let prefix = format!("{section}.");
+                result.unbound.extend(
+                    input
+                        .state
+                        .resources
+                        .keys()
+                        .filter(|address| {
+                            address.starts_with(&prefix) && !crate::leftover::is_record(address)
+                        })
+                        .cloned(),
+                );
+            }
             continue;
         }
         let context = ReadContext {
