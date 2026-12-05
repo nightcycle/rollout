@@ -1813,6 +1813,18 @@ It named limits, none of them blocking:
 - **Not read.** The sandbox has no language beside its source, so the per-language allowed flag was not read.
 - **After round 59** (`8074ba7`, 2026-12-05 12:08): `rollout check --kind experience --kind language` on the sandbox read 36 values with none unreadable, and exited 0. The previous refresh date now reads as text.
 
+**The asset-rollback probe** (`docs/16` §2.5, 2026-12-05 12:49 to 12:51; the director, with a script of its own through the API key, not the binary). The owner allowed a test Model on the account (`docs/16` Q2 (ii)). The Model is `rollout rollback probe`: a Model holding one Folder, uploaded as `.rbxmx` files A, B and C that differ only in names. Logs: `model-p*.txt`, kept outside the repository.
+- **Content type.** Creating the Model with `application/xml`, which rollout sends for every `.rbxmx`, was refused: 400 `INVALID_ARGUMENT`, "Creating Model from a application/xml file is not supported yet." With `model/x-rbxm`, the type Roblox's guide (`cloud/guides/usage-assets`) gives for `.rbxm` and `.rbxmx`, it was created: `revisionId` 1, `Approved` in the operation's answer, `state: Active`, `isPublished: true`.
+- **P1.** An update with file B made `revisionId` 2, `Approved`. The guide says content updates work "only for .fbx files", and the spec says Models and Places: the live API agrees with the spec. The version list comes newest first.
+- **P2 (U1, U2, U4).** A rollback to version 1 answered 200 with `path` `.../versions/3`: a new version, not version 1 made current again. The asset read straight after says `revisionId` 3; name, description, `state` and `isPublished` were unchanged.
+- **P3 (C1).** Through asset delivery, versions 1 and 3 and the current content were byte-identical to file A (sha256), and version 2 to file B.
+- **P4 (U3).** An update with file C made version 4: numbers are not used again.
+- **P5.** A rename (`updateMask=displayName`, no file) added no version; `revisionId` stayed 4. A metadata change does not commit a version, despite the asset read's "every change ... commits a new version".
+- **P6 (U8, C5).** A rollback to the current version 4 answered 200 naming version 4, and made no version. A rollback to version 2 after the rename made version 5 with B's content, and the name stayed the renamed one: a rollback restores content only. A version that does not exist: 404 `NOT_FOUND`, "Asset with assetId ... does not exist" (the asset exists). Another asset's version path: 400 `INVALID_ARGUMENT`, "AssetId in the url ... does not match AssetId in the request". A bare `1` in place of a path: 500 `INTERNAL`, "Unknown Error.". The refusals changed nothing.
+- **P7 (U5, C4).** Every version read `Approved` throughout. An upload of file A's bytes again made version 6, `Approved` in the operation's answer and in the list straight after.
+- **Archive.** `POST .../assets/{assetId}:archive` was refused: 400 `INVALID_ARGUMENT`, "Asset ... is not an archivable asset type." The spec does not say which types can be archived; the sandbox's decal was archived on 2026-12-01. The Model stays on the account, `Active`, at version 6 (file A); it is used by no experience.
+- **Outcome.** C1, C2, C3 and C5 hold; C4 does not: for a Model, an upload of the same bytes is approved at once, as the rollback is, so a rollback gains nothing over an upload. By `docs/16` §2.2, asset rollback is not built (option (d)). Two faults in rollout follow: the content type of a Model's `.rbxmx` (and, by the guide, `.rbxm`), and `state: archived` for a Model.
+
 ## Tests
 
 ### Unit tests

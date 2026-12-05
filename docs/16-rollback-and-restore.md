@@ -2,7 +2,7 @@
 
 **Status (2026-12-05).** Written by a design reviewer (Claude Opus) before either was built, at the director's request. The director's decisions, recorded in `docs/11`:
 - **Config restore is not built** (section 3, option (d)). Reverting the project and applying gives the same published result through the guarded overwrite. Roblox's restore clears a pending draft with no condition, and it is a route the config guard cannot see. One loading rule is added so that a patch file cannot add such a route: "A kind whose writes the guard sees".
-- **Asset rollback waits on the project owner** (questions Q1 and Q2 in section 5). The probe it needs writes new versions to an asset. The spec documents content updates only for Models and Places, and the sandbox's only asset is a decal, so a useful probe needs a Model, which belongs to the account and not to the sandbox experience. Until the owner answers, asset rollback is not built.
+- **Asset rollback is not built** (section 2, option (d)). The owner allowed a test Model on the account (Q2 (ii)), and the director ran the probe of 2.5 on 2026-12-05 (`docs/09`, "The asset-rollback probe"). A rollback makes a new version holding the old content, byte for byte; numbers are not used again; name, description, `state` and `isPublished` are untouched; refusals are clean 4xx. So C1, C2, C3 and C5 hold. C4 does not: an upload of the same bytes was `Approved` at once, as the rollback was, so for a Model a rollback gains nothing over the upload rollout makes today. A person can still roll back with `rollout api call` (`Assets_RollbackAssetVersion`). Q1 is answered by 2.2's own rule; Q3 by the decision above; Q4 stays open as a suggestion.
 
 The proposal follows as the reviewer wrote it.
 
