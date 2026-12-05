@@ -1794,6 +1794,17 @@ The worker left one thing open and named it in `docs/13`: the holds that `update
 | life16 taken out (the base project) | Forgotten in 8 seconds, exit 0, then no changes. life16 stays on Roblox, completed and unbound |
 | The sandbox pass's description changed, then set back | `1 updated` in 4 seconds and in 5 seconds, each exit 0, then no changes |
 
+**The forty-ninth reading** (Claude Opus, of `1d60dce`, on a snapshot, against the same release bar) **found no blocker and judged round 58 fit to be released as 0.7.0, unattended use included.**
+- **The earlier repros.** 45 asserting repros of the fortieth to forty-eighth readings now fail. Those that pass assert premises, controls, or advice no longer given.
+- **The sweep.** Extended with a check that every change the plan offered is made, or the run exits 1, it ran 116,452 runs over 35 setups. The wrong answers were an empty 200, a 404, a 429, a 5xx, a 5xx after the write took effect, and an operation's system error after the completion took effect, one and two at every slot. It found **no harm and no offered change left unmade with exit 0**. Its only silent runs fall in the documented window, a person publishing at or after rollout's last read.
+- **No false hold.** Every crate's suite passes: holds counted for every kind give no false exit 1 with right answers.
+- **The director's question.** The holds `update_calls` makes at a create or a removal by a set are not counted by the new call, but none is left uncounted. The only one a wrong answer can reach, the guard before a start after a create, is counted where it is made, and the kinds removed by a set have no hold to reach.
+
+It named limits, none of them blocking:
+- **L1.** One wrong 404 while a draft experiment is discarded forgets the draft and exits 0, leaving it on Roblox. This is documented since round 55. The director keeps that round's ruling: it is a limit, because a draft serves nothing to players and the run warns.
+- **L2.** Since round 58, the forget of an experiment that is really gone also waits on the survey. A failed list read holds it for one run, exit 1, with a message about winners that misleads for a draft.
+- **L3.** A `docs/13` sentence said those create-time holds are still a skip. The director corrected it from the reading's trace, and added L2 to "Not covered".
+
 ## Tests
 
 ### Unit tests

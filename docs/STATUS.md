@@ -1,6 +1,6 @@
 # Status
 
-Last updated: 2026-12-05 09:31
+Last updated: 2026-12-05 09:59
 
 ## Progress
 
@@ -51,7 +51,7 @@ The live results are in `docs/09-verification.md`.
 
 | Work | Implementer | Milestone | Started |
 |---|---|---|---|
-| The forty-ninth reading, of round 58 before 0.7.0 (the same release bar) | Claude Opus | M8 | 09:28 |
+| Release 0.7.0 (experiments started, scheduled and completed; configs hardened) | Claude (director) | M9 | 09:59 |
 
 ## Next
 
@@ -118,6 +118,7 @@ Newest first. One line per handoff.
 
 | Date | Agent | What changed | For the next agent |
 |---|---|---|---|
+| 2026-12-05 09:59 | Claude (director) | The forty-ninth reading found no blocker and judged round 58 fit for 0.7.0, unattended use included (116,452 sweep runs, no harm). Its L1 (a draft's discard after one wrong 404) stays a limit, as ruled in round 55; L2 and L3 were written into `docs/13`. The 0.7.0 release has started. | |
 | 2026-12-05 09:31 | Claude (director) | Round 58 run on the sandbox with right answers: life16's whole life and a pass's description round trip, each exit 0 with no false hold. The base project is restored. The forty-ninth reading started at 09:28. | life16 stays on Roblox, completed and unbound. |
 | 2026-12-05 09:27 | Claude (director) | Round 58 committed after the gate (4,664 tests): a 404 before a forget and a failed partial read are judged like any other answer; `update_calls` holds count for every kind. | Create-time and remove-by-set `update_calls` holds are still not counted; the forty-ninth reading is asked whether any is reachable. |
 | 2026-12-05 09:01 | Claude (director) | The forty-eighth reading: 74,385 sweep runs with no harm; two paths that end wrong after two wrong answers (a forget that skips its judgement on a 404 or a failed partial read; a completion held on two empty reads that exits 0). Repros run by the director. Round 58 started. | |
