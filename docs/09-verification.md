@@ -1432,6 +1432,18 @@ It found sound: the kept hold and the held forget in each scenario, several expe
 
 Round 47, committed at 18:53 on 2026-12-04 after the gate (4,461 tests, one run of six minutes), fixes the four rows above: a companion held in part is sent as its held-whole value (`Known::safe`), and one held whole, or with no safe value, stops the call; while rollout's state holds experiments of the kind, a winner that cannot be judged holds the change to `entries`, what goes with it, and the forget, with "run again when Roblox answers"; a draft is rollout's own only with rules `null` or absent; the whole call's note is told only when a key is held, and the plan keeps what the call carries; an entry named `null` is left out of an overwrite or a create, and stays the removal in a `PATCH`. Fifteen engine tests, eleven of which failed on the code before it.
 
+**After round 47** (`7fc4b64`), from 18:53 to 18:56, a debug build, with a seventh experiment created and started at 18:53:44 and completed outside rollout at 18:54:15 (the documented `:complete`, its non-baseline variant: the config published `rolloutTest: "2"`):
+
+| Time | Step | What rollout did | What Roblox did |
+|---|---|---|---|
+| 18:54 | The project unchanged (`running`, `"1"`) | Held, with a top-level note, as after round 46 | — |
+| 18:54:49 | `rolloutProbe: "t"` added beside the held key | "sent whole, with the winner's value kept for the key held below"; `1 updated`, exit 0. The apply's report lists the held `entries` skip **twice** | Published `rolloutTest: "2"`, `rolloutProbe: "t"`; no draft left |
+| 18:55:02 | The project takes the winner, `rolloutProbe: "u"` | An update with **no** "winner's value kept" note (nothing is held); `1 updated` | Published |
+| 18:55:26 | `rolloutProbe: null` (Roblox has it), no experiment running | The overwrite; `1 updated`; then no changes | **Published without `rolloutProbe`**: an entry left out of an overwrite is taken away |
+| 18:55:54 | The experiment taken out, the winner kept | `forgotten`; then the base project (`"1"`) applied as an ordinary update; then no changes | Published |
+
+What it settles: the kept winner, the whole update beside it, the conditional note, and `null` in an overwrite, all as built. Not run live: a rules change beside a held key (the sandbox config has no rules, and a rule's shape has not been checked live), a winner that cannot be judged, and a draft in the overwrite's shape. Left: the doubled skip in apply's report.
+
 ## Tests
 
 ### Unit tests
