@@ -1841,6 +1841,33 @@ It named limits, none of them blocking:
 - **Unchanged.** The base project, whose decal has `state: archived`, plans clean as before.
 - **The probe Model** is now at version 7 (file B). It stays on the account, unused.
 
+**The fiftieth reading** (Claude Opus, of `0af1ce4`, everything since 0.7.0, on a snapshot, against a release bar widened to creates, removals, uploads, refused deploys and the cookie) **found one blocker: 0.8.0 is not released as it stood.**
+- **F1, the blocker (no wrong answer needed).** `parse_desired` judges every asset file's extension against `content-types`, whether or not the plan would send the file. `rollout import` names an asset's download `file.bin`, since the asset kind's `file` has no `extension`. So a project that adopted an asset the documented way (`rollout state bind`, then `rollout import`) planned no change under 0.7.0 and is refused by 0.8.0 with exit 1, every environment with it. The same holds for an asset adopted with `--file-is-current` whose unchanged file is a `.gif`, a `.webp` or has no extension. Reproduced in the engine and end to end through the CLI. The way out the reading found: rename the file to an accepted extension and change the path. State keeps the record by hash, so nothing is uploaded.
+- **F2 (misleads; not a blocker).** A file change for an asset that is not a Model is refused with "give the asset a new label". The change may come from no change of the owner's: a binding without `--file-is-current`, Roblox's `revisionId` moving, or a re-import after state is lost, where the decal's download is not its PNG. Then that advice uploads a second asset, and the way out is `rollout state bind <label> <id> --file-is-current`. 0.7.0 sent the update, which Roblox refuses by the spec, so the run failed there too.
+- **Sound.** The reading found these sound:
+  - every other kind's content types, and the assets' types as the table gives them;
+  - extension case and names with dots;
+  - what `refused-when` compares;
+  - `leaves_items_open` in plan, apply and import;
+  - `observe` and what import lets go of;
+  - the row rule over the 12 filtered kinds, under an empty 200, a 404, a 429 and a 5xx, once and twice;
+  - round 59's load checks and the refresh dates;
+  - row 12 with and without the cookie through the CLI (the key alone: `check`, `plan` and `import` exit 0 and make no call that needs the cookie);
+  - `init` and `schema`.
+- **Regressions: none.** The forty-ninth reading's repros give the same outcomes, the same 45 old asserting repros fail by name, and the r49 sweep ran 116,452 runs with no harm, its silent and stuck counts identical to the forty-ninth's.
+- **Limits it named:**
+  - L1: rbxm, gltf, glb, tga and mov are not run live, and the documents named only tga and mov as changed.
+  - L3: a Place's content update through `assets` is refused, though the spec allows it.
+  - L7: some 0.7.0 asset patch files no longer load.
+  - L8: a dotted key such as `creator.user: "1"` loads, but the schema warns.
+  - L9: `rollout import` rewrites `rollout.yml` without comments, so it drops the schema line `init` writes.
+  - The others are documented already.
+
+**Round 63 on the sandbox** (`c497291`, 2026-12-05 16:33 to 16:35, reads only: plans of the base project with its config's values moved into files).
+- **A mistake of the director's first.** The first project gave `conditionalRules` a `$json`. `conditionalRules` is not a property of the config kind: its properties are `conditionalRules.rules` and `conditionalRules.rulesOrder`. Loading said so, "unknown property; did you mean `conditionalRules.rules`?", and stopped before anything was read.
+- **The values from files.** The project was then written with `entries: { $json: configs/InExperienceConfig.entries.json }` and `conditionalRules.rules: { $json: configs/InExperienceConfig.rules.json }`. The second file starts with a byte-order mark. The plan read state and the config, said "Plan: no changes.", and exited 0. Inline, the same values give the same plan.
+- **A missing file.** With the entries file renamed, the plan stopped with exit 1 before it read state or anything from Roblox: "configs.InExperienceConfig.entries.$json: configs/InExperienceConfig.entries.json: no such file".
+
 ## Tests
 
 ### Unit tests
