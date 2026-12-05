@@ -266,7 +266,9 @@ fn a_missing_or_malformed_image_identity_is_unknown_with_a_warning() {
 #[test]
 fn import_tries_asset_delivery_then_the_list_items_rendered_image_url() {
     let definition = icon();
-    let PropertyKind::File { extension, import } = &definition.property("image").unwrap().kind
+    let PropertyKind::File {
+        extension, import, ..
+    } = &definition.property("image").unwrap().kind
     else {
         panic!("image must be a file");
     };

@@ -548,6 +548,51 @@ fn notes(
     if let Some(rule) = &property.check {
         notes.push(rule_note(rule));
     }
+    if let PropertyKind::File { content_types, .. } = &property.kind
+        && !content_types.is_empty()
+    {
+        let accepted: Vec<String> = content_types
+            .iter()
+            .map(|(extension, content_type)| {
+                format!(
+                    "{} as {}",
+                    code(&format!(".{extension}")),
+                    code(content_type)
+                )
+            })
+            .collect();
+        notes.push(format!(
+            "accepts only these file extensions, each sent with the content type shown, and the plan refuses a file with another: {}",
+            accepted.join(", ")
+        ));
+    }
+    for refusal in &property.refused_when {
+        let which = if refusal.is_not { "is not" } else { "is" };
+        let names: Vec<String> = refusal.is.iter().map(|name| code(name)).collect();
+        let mut scope = String::new();
+        if let Some(value) = &refusal.value {
+            scope.push_str(&format!(" the value {}", code(value)));
+        }
+        if refusal.updates_only {
+            scope.push_str(if scope.is_empty() {
+                " an update"
+            } else {
+                ", as an update"
+            });
+        }
+        let what = if scope.is_empty() {
+            "a write".to_owned()
+        } else {
+            scope.trim_start().to_owned()
+        };
+        notes.push(format!(
+            "the plan refuses {what} while {} {which} {}: {} ({})",
+            code(&refusal.property),
+            join_and(&names),
+            refusal.reason,
+            refusal.source.describe()
+        ));
+    }
     if property.scheduled.is_some() {
         notes.push("Roblox may apply a change later: a value it has queued is no change, and the plan says when it takes effect".to_owned());
     }
@@ -676,9 +721,16 @@ fn sample(property: &PropertyDef) -> Result<Value, String> {
         PropertyKind::Flags { members } => {
             json!([members.first().ok_or("A flags property has no members")?.0])
         }
-        PropertyKind::File { extension, .. } => json!(format!(
+        PropertyKind::File {
+            extension,
+            content_types,
+            ..
+        } => json!(format!(
             "assets/example.{}",
-            extension.as_deref().unwrap_or("bin")
+            extension
+                .as_deref()
+                .or_else(|| content_types.first().map(|(e, _)| e.as_str()))
+                .unwrap_or("bin")
         )),
         PropertyKind::Json
             if property.add_only || property.default.as_ref().is_some_and(Value::is_array) =>

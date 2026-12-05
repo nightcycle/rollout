@@ -802,6 +802,7 @@ fn json_sample_shapes_use_defaults_without_inventing_inner_fields() {
     property.kind = PropertyKind::File {
         extension: None,
         import: vec![],
+        content_types: vec![],
     };
     assert_eq!(sample(&property).unwrap(), json!("assets/example.bin"));
 }

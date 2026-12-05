@@ -554,6 +554,26 @@ homepagePersonalizations:
 - **In doubt, and why.** The plan marks `image` in doubt: the document does not say which image types or sizes an upload accepts, what makes an upload fail, or whether a thumbnail whose image moderation rejects is still made. The upload's status has no failed state (the ID of a finished operation is nullable, which rollout reads as a failure), its aggregate status is a number the document does not explain (rollout never reads it), and the poll lists the finished operations only, so an operation that fails and is never listed is waited for until the five minutes end. The upload's rate is 50 a minute.
 - **What has not been run.** The personalization update and a configuration the sandbox does not have. `rollout state bind --file-is-current`, a label bound back to the old thumbnail of a replacement, a held record that waits for a person, and the first apply that records the identity of an `unread` file have not been run against Roblox (round 31). The upload, the poll, the list, the replacement and the delete ran on the sandbox on 2026-12-03, with images Roblox approved at once; a review that takes time or ends in a rejection was not seen.
 
+## Assets you upload
+
+An `assets` section uploads an asset (an image, a model, audio, a video) from a file. Uploading can cost Robux for some types, so `rollout apply` needs `--allow-purchases` for it, and rollout always asks Roblox for a price of 0.
+
+```yaml
+assets:
+  logo:
+    type: decal
+    name: Logo
+    file: art/logo.png
+  rig:
+    type: model
+    name: Rig
+    file: models/rig.rbxmx
+```
+
+- **The file types.** Roblox's guide lists what the assets API takes, and rollout sends the content type the guide gives for each extension (case ignored): a Model or Animation can be `.fbx`, `.gltf`, `.glb`, `.rbxm` or `.rbxmx` (the last two go as `model/x-rbxm`); audio `.mp3`, `.ogg`, `.wav` or `.flac`; an image or decal `.png`, `.jpeg`, `.jpg`, `.bmp` or `.tga`; a video `.mp4` or `.mov`. A file with any other extension is refused by `rollout plan`, before anything is sent, with the extensions it takes. Mesh is not here: the guide says only Roblox uploads those. Only `.rbxmx` has been tried against Roblox (2026-12-05, a Model); the rest are the guide's word.
+- **Only a Model's file can be changed in place.** Roblox's document gives updating an asset's content for Models (and Places, which are their own section), and the guide's table says audio, images and decals, meshes and videos are "not available for updating". So a changed `file` for an asset that already exists is refused by `rollout plan` unless its `type` is `model`, and the message says so. To upload a new file, give the asset a new label, so a new asset is created, and archive the old one with `state: archived` if its type allows (the next point). A create with a file is fine for every type. The check uses the `type` you write: an asset you adopted with `rollout state bind` and left `type` out of is not checked, and Roblox's own answer comes at apply.
+- **A Model cannot be archived.** `state: archived` is refused by `rollout plan` for a Model, because Roblox answered "is not an archivable asset type" (2026-12-05). A Model stays on Roblox, active, and leaving its label out of the project only forgets it. A decal can be archived and restored (seen 2026-12-01).
+
 ## An asset's history
 
 Status: **Proposed**, built 2026-12-04. Nothing here has been run against Roblox.

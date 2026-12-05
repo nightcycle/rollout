@@ -742,6 +742,55 @@ pub struct PropertyDef {
     /// has reached in a later step than the project's is nothing to write, and the plan says so as information
     /// ("A value the item has moved past" in `docs/13`). Empty for a property that does not say.
     pub moves_on: Vec<Vec<Value>>,
+    /// `refused-when`: the writes of this property that Roblox refuses for some value of another property of the
+    /// same item ("A write Roblox refuses for some values of another property" in `docs/13`). The plan refuses
+    /// them, with the reason and where it comes from, before anything is sent.
+    pub refused_when: Vec<Refusal>,
+}
+
+/// One entry of a property's `refused-when`: Roblox refuses a write of the property while another property of the
+/// item has one of the values `is` lists (or any value but those, with `is_not`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Refusal {
+    /// The other property: an `enum` of the same kind.
+    pub property: String,
+    /// Names (as `rollout.yml` spells them) of values of that property.
+    pub is: Vec<String>,
+    /// The refusal is for every value of the other property except those in `is`.
+    pub is_not: bool,
+    /// Only a write of this value of the property is refused (a name of one of its values, when it is an `enum`).
+    pub value: Option<String>,
+    /// Only a change to an item that exists is refused: a create may still send the value.
+    pub updates_only: bool,
+    /// What the user is told. Written for them.
+    pub reason: String,
+    pub source: RefusalSource,
+}
+
+/// Where a refusal comes from. Nothing is refused on a guess: each says which.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RefusalSource {
+    /// Roblox refused such a write on this date (`YYYY-MM-DD`).
+    Seen(String),
+    /// Roblox's documents say so, and this says where.
+    Documented(String),
+}
+
+impl RefusalSource {
+    /// `seen live on 2026-12-05`, or `documented: <where>`.
+    pub fn describe(&self) -> String {
+        match self {
+            RefusalSource::Seen(date) => format!("seen live on {date}"),
+            RefusalSource::Documented(place) => format!("documented: {place}"),
+        }
+    }
+}
+
+impl Refusal {
+    /// Whether `other` (the value of the other property, by name) is one this refusal is for.
+    pub fn applies_to(&self, other: &str) -> bool {
+        self.is.iter().any(|name| name == other) != self.is_not
+    }
 }
 
 /// What a property's `translate` says ("A value for the call another property chooses" in `docs/13`): the project
@@ -855,6 +904,10 @@ pub enum PropertyKind {
     File {
         extension: Option<String>,
         import: Vec<ImportSource>,
+        /// `content-types`: the extensions (lower case, no dot) the property's file may have, each with the content type
+        /// sent for it ("Files" in `docs/13`). Empty when the property does not say: the file is then sent with the
+        /// type its extension usually has, and any extension is allowed.
+        content_types: Vec<(String, String)>,
     },
 }
 
@@ -2018,6 +2071,9 @@ fn parse_definition(value: &Value) -> Parsed<Definition> {
         return invalid(problem.location, problem.message);
     }
     if let Some(problem) = observed_problems(&definition).into_iter().next() {
+        return invalid(problem.location, problem.message);
+    }
+    if let Some(problem) = refusal_problems(&definition).into_iter().next() {
         return invalid(problem.location, problem.message);
     }
     // An ID of pieces, a list made for each value and `$id.<n>` agree with each other, or a call would
@@ -4106,6 +4162,8 @@ fn parse_property(
     let held_when_changed = o.string("held-when-changed")?;
     let moves_on_loc = o.at("moves-on");
     let moves_on_value = o.raw("moves-on");
+    let refused_loc = o.at("refused-when");
+    let refused_value = o.raw("refused-when");
 
     let mut flag_writes = Vec::new();
     let mut each: Option<String> = None;
@@ -4160,7 +4218,16 @@ fn parse_property(
                 None => Vec::new(),
                 Some(v) => parse_imports(v, &import_loc, singleton)?,
             };
-            PropertyKind::File { extension, import }
+            let types_loc = o.at("content-types");
+            let content_types = match o.raw("content-types") {
+                None => Vec::new(),
+                Some(v) => parse_content_types(v, &types_loc)?,
+            };
+            PropertyKind::File {
+                extension,
+                import,
+                content_types,
+            }
         }
         other => {
             return invalid(
@@ -4763,6 +4830,7 @@ fn parse_property(
         when_left_out,
         held_when_changed,
         moves_on: Vec::new(),
+        refused_when: Vec::new(),
     };
     if let Some(default) = default {
         let default_loc = join(loc, "default");
@@ -4794,7 +4862,351 @@ fn parse_property(
     if let Some(raw) = moves_on_value {
         property.moves_on = parse_moves_on(&property, raw, &moves_on_loc)?;
     }
+    if let Some(raw) = refused_value {
+        if property.write.is_empty()
+            && property.write_when.is_empty()
+            && property.flag_writes.is_empty()
+            && !property.in_create_params
+        {
+            return invalid(
+                refused_loc,
+                "`refused-when` is about a write, and this property has none",
+            );
+        }
+        property.refused_when = parse_refused_when(&property, raw, &refused_loc)?;
+    }
     Ok(property)
+}
+
+/// What is wrong with a content type: it is `type/subtype`, as the `Content-Type` of a part is, with no space, no
+/// parameter and no second slash.
+pub(crate) fn content_type_problem(text: &str) -> Option<String> {
+    let token = |part: &str| {
+        !part.is_empty()
+            && part
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || "!#$&^_.+-".contains(c))
+    };
+    match text.split_once('/') {
+        Some((kind, subtype)) if token(kind) && token(subtype) => None,
+        _ => Some(format!(
+            "\"{text}\" is not a content type: expected `type/subtype`, such as `image/png`"
+        )),
+    }
+}
+
+/// What is wrong with an extension a `content-types` map names: lower case, no dot, not empty.
+pub(crate) fn extension_problem(text: &str) -> Option<String> {
+    if text.is_empty() {
+        Some("an extension is empty".to_owned())
+    } else if text.contains('.') {
+        Some(format!(
+            "\"{text}\" has a dot: name the extension alone (`png`, not `.png`)"
+        ))
+    } else if text.chars().any(|c| c.is_uppercase()) {
+        Some(format!(
+            "\"{text}\" has upper case: name the extension in lower case (a project's file is matched with its case ignored)"
+        ))
+    } else if text.chars().any(|c| c.is_whitespace() || c == '/') {
+        Some(format!("\"{text}\" is not an extension"))
+    } else {
+        None
+    }
+}
+
+/// `content-types`: a map from extension to the content type sent for a file of that extension.
+fn parse_content_types(value: &Value, loc: &str) -> Parsed<Vec<(String, String)>> {
+    let Value::Object(map) = value else {
+        return invalid(
+            loc,
+            format!(
+                "expected a map from extension to content type, found {}",
+                describe(value)
+            ),
+        );
+    };
+    if map.is_empty() {
+        return invalid(
+            loc,
+            "the map is empty: name the extensions the file may have, or leave `content-types` out",
+        );
+    }
+    let mut out = Vec::new();
+    for (extension, content_type) in map {
+        let here = join(loc, extension);
+        if let Some(message) = extension_problem(extension) {
+            return invalid(here, message);
+        }
+        let Value::String(content_type) = content_type else {
+            return invalid(
+                here,
+                format!("expected text, found {}", describe(content_type)),
+            );
+        };
+        if let Some(message) = content_type_problem(content_type) {
+            return invalid(here, message);
+        }
+        out.push((extension.clone(), content_type.clone()));
+    }
+    Ok(out)
+}
+
+/// A date written `YYYY-MM-DD`.
+fn is_date(text: &str) -> bool {
+    let bytes = text.as_bytes();
+    bytes.len() == 10
+        && bytes.iter().enumerate().all(|(i, b)| match i {
+            4 | 7 => *b == b'-',
+            _ => b.is_ascii_digit(),
+        })
+}
+
+/// The names of a refusal's values, as a list in text, for a message.
+fn quoted_names(values: &[EnumValue]) -> String {
+    values
+        .iter()
+        .map(|v| format!("`{}`", v.name))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// `refused-when`: a list of entries, each `{ property, is | is-not, value, on, reason, seen | documented }`
+/// ("A write Roblox refuses for some values of another property" in `docs/13`). What is checked here is what
+/// the property alone shows: the shape, and that `value` is one of its own values. That the other property exists
+/// and that the names are its values is checked with the whole definition ([`refusal_problems`]).
+fn parse_refused_when(property: &PropertyDef, raw: &Value, loc: &str) -> Parsed<Vec<Refusal>> {
+    let Value::Array(entries) = raw else {
+        return invalid(
+            loc,
+            format!("expected a list of refusals, found {}", describe(raw)),
+        );
+    };
+    if entries.is_empty() {
+        return invalid(
+            loc,
+            "the list is empty: give a refusal, or leave `refused-when` out",
+        );
+    }
+    let mut out = Vec::new();
+    for (index, entry) in entries.iter().enumerate() {
+        let here = format!("{loc}[{index}]");
+        let mut o = Obj::new(entry, &here)?;
+        let other = o.required_string("property")?;
+        let is_loc = o.at("is");
+        let is_value = o.raw("is");
+        let is_not_loc = o.at("is-not");
+        let is_not_value = o.raw("is-not");
+        let value_loc = o.at("value");
+        let value = o.string("value")?;
+        let on_loc = o.at("on");
+        let on = o.string("on")?;
+        let reason = o.required_string("reason")?;
+        let seen_loc = o.at("seen");
+        let seen = o.string("seen")?;
+        let source_loc = o.at("documented");
+        let documented = o.string("documented")?;
+        o.finish()?;
+        let (list, is_not, list_loc) = match (is_value, is_not_value) {
+            (Some(list), None) => (list, false, is_loc),
+            (None, Some(list)) => (list, true, is_not_loc),
+            (Some(_), Some(_)) => {
+                return invalid(is_not_loc, "give `is` or `is-not`, not both");
+            }
+            (None, None) => {
+                return invalid(
+                    here,
+                    "give `is` (the values it is refused for) or `is-not` (it is refused for every value but these)",
+                );
+            }
+        };
+        let names: Vec<String> = match list {
+            Value::Array(items) if !items.is_empty() => {
+                let mut names = Vec::new();
+                for item in items {
+                    match item {
+                        Value::String(name) if !name.is_empty() => names.push(name.clone()),
+                        other => {
+                            return invalid(
+                                list_loc,
+                                format!("expected the name of a value, found {}", describe(other)),
+                            );
+                        }
+                    }
+                }
+                names
+            }
+            other => {
+                return invalid(
+                    list_loc,
+                    format!(
+                        "expected a list of one value name or more, found {}",
+                        describe(other)
+                    ),
+                );
+            }
+        };
+        if let Some(value) = &value {
+            match &property.kind {
+                PropertyKind::Enum { values } if values.iter().any(|v| v.name == *value) => {}
+                PropertyKind::Enum { values } => {
+                    return invalid(
+                        value_loc,
+                        format!(
+                            "`{value}` is not a value of this property; its values are {}",
+                            quoted_names(values)
+                        ),
+                    );
+                }
+                _ => {
+                    return invalid(
+                        value_loc,
+                        "`value` names a value of an `enum`, and this property is not one",
+                    );
+                }
+            }
+        }
+        let updates_only = match on.as_deref() {
+            None => false,
+            Some("update") => true,
+            Some(other) => {
+                return invalid(
+                    on_loc,
+                    format!(
+                        "expected `update`, found \"{other}\": a refusal is for every write, or for updates only"
+                    ),
+                );
+            }
+        };
+        let source = match (seen, documented) {
+            (Some(date), None) if is_date(&date) => RefusalSource::Seen(date),
+            (Some(date), None) => {
+                return invalid(
+                    seen_loc,
+                    format!("\"{date}\" is not a date: write it `YYYY-MM-DD`"),
+                );
+            }
+            (None, Some(place)) => RefusalSource::Documented(place),
+            (Some(_), Some(_)) => {
+                return invalid(source_loc, "give `seen` or `documented`, not both");
+            }
+            (None, None) => {
+                return invalid(
+                    here,
+                    "say where the refusal comes from: `seen: <date>` for a live refusal, or `documented: <where>`",
+                );
+            }
+        };
+        out.push(Refusal {
+            property: other,
+            is: names,
+            is_not,
+            value,
+            updates_only,
+            reason,
+            source,
+        });
+    }
+    Ok(out)
+}
+
+/// What is wrong with the `refused-when` of the properties, with the whole definition in view: the other property
+/// is there, is an `enum`, and the values named are its values; and a property does not name itself. Loading says
+/// the first of these of a definition made from text, and the contract all of them for one built another way.
+pub(crate) fn refusal_problems(definition: &Definition) -> Vec<CreateIdProblem> {
+    let mut out = Vec::new();
+    for (name, property) in &definition.properties {
+        for (index, refusal) in property.refused_when.iter().enumerate() {
+            let here = format!("properties.{name}.refused-when[{index}]");
+            let mut say = |key: &str, message: String| {
+                out.push(CreateIdProblem {
+                    location: format!("{here}.{key}"),
+                    message,
+                });
+            };
+            let list_key = if refusal.is_not { "is-not" } else { "is" };
+            if refusal.reason.trim().is_empty() {
+                say("reason", "the reason is empty".to_owned());
+            }
+            if refusal.is.is_empty() {
+                say(list_key, "names no value".to_owned());
+            }
+            if refusal.property == *name {
+                say(
+                    "property",
+                    "a write is refused for a value of another property of the item, not of itself"
+                        .to_owned(),
+                );
+                continue;
+            }
+            let Some(other) = definition.property(&refusal.property) else {
+                say(
+                    "property",
+                    format!("there is no property `{}`", refusal.property),
+                );
+                continue;
+            };
+            let PropertyKind::Enum { values } = &other.kind else {
+                say(
+                    "property",
+                    format!(
+                        "`{}` is not an `enum`, and a refusal names its values",
+                        refusal.property
+                    ),
+                );
+                continue;
+            };
+            for listed in &refusal.is {
+                if !values.iter().any(|v| v.name == *listed) {
+                    say(
+                        list_key,
+                        format!(
+                            "`{listed}` is not a value of `{}`; its values are {}",
+                            refusal.property,
+                            quoted_names(values)
+                        ),
+                    );
+                }
+            }
+            if let Some(value) = &refusal.value {
+                match &property.kind {
+                    PropertyKind::Enum { values } if values.iter().any(|v| v.name == *value) => {}
+                    _ => say(
+                        "value",
+                        format!("`{value}` is not a value of this property"),
+                    ),
+                }
+            }
+        }
+    }
+    out
+}
+
+/// What is wrong with the `content-types` of the file properties, for a definition built another way: an extension
+/// with a dot or upper case, a value that is not `type/subtype`. (Loading refuses an empty map; one that is empty
+/// here is a property that says nothing.)
+pub(crate) fn content_type_problems(definition: &Definition) -> Vec<CreateIdProblem> {
+    let mut out = Vec::new();
+    for (name, property) in &definition.properties {
+        let PropertyKind::File { content_types, .. } = &property.kind else {
+            continue;
+        };
+        let here = format!("properties.{name}.content-types");
+        for (extension, content_type) in content_types {
+            if let Some(message) = extension_problem(extension) {
+                out.push(CreateIdProblem {
+                    location: here.clone(),
+                    message,
+                });
+            }
+            if let Some(message) = content_type_problem(content_type) {
+                out.push(CreateIdProblem {
+                    location: format!("{here}.{extension}"),
+                    message,
+                });
+            }
+        }
+    }
+    out
 }
 
 /// `moves-on`: a list of the steps the values of a property move through on Roblox, each a value or a list of values

@@ -684,6 +684,16 @@ pub(crate) fn parse_desired(
                 message: "expected a path; found null".to_owned(),
             });
         }
+        // A file the property does not accept ("Files" in `docs/13`, `content-types`) is judged here, as the project is
+        // read: it needs no call and no file on disk, so nothing has been read or sent when it stops the plan.
+        if let Value::String(file) = &normalized
+            && let Some(problem) = rollout_resources::file_extension_problem(property, file)
+        {
+            return Err(EngineError::Invalid {
+                location: here,
+                message: format!("the file of `{path}`: {problem}"),
+            });
+        }
         out.push((path, normalized));
     }
     Ok(out)
@@ -775,6 +785,72 @@ fn check_sent(definitions: &[Definition], resources: &[ResourcePlan]) -> Result<
                     message,
                 }
             })?;
+        }
+    }
+    Ok(())
+}
+
+/// Refuse the writes the plan would send that a property's `refused-when` says Roblox refuses ("A write Roblox refuses
+/// for some values of another property" in `docs/13`): every value of a create or a replacement, and each change of
+/// an update, judged against the value the project gives the other property of the same item. A refusal for updates
+/// only (`on: update`) is judged for an update's changes alone, and a refusal for one value (`value:`) for that value
+/// alone. The other property is the project's own value: one the project leaves out is not judged, for the plan holds
+/// no other word of what the item is. The first refusal stops the plan, with the item, the property, the reason and
+/// where the reason comes from, before anything is sent: the project asks for something that cannot be done, which is
+/// not a skip.
+fn refuse_sent(definitions: &[Definition], resources: &[ResourcePlan]) -> Result<(), EngineError> {
+    for resource in resources {
+        let Some(definition) = definitions.iter().find(|d| d.kind == resource.kind) else {
+            continue;
+        };
+        let updating = resource.action == Action::Update;
+        let values: Vec<(&str, &Value)> = match resource.action {
+            Action::Create | Action::Replace => resource
+                .desired
+                .iter()
+                .map(|(name, value)| (name.as_str(), value))
+                .collect(),
+            Action::Update => resource
+                .changes
+                .iter()
+                .map(|change| (change.name.as_str(), &change.to))
+                .collect(),
+            Action::Remove | Action::None => Vec::new(),
+        };
+        for (name, value) in values {
+            let Some(property) = definition.property(name) else {
+                continue;
+            };
+            for refusal in &property.refused_when {
+                if refusal.updates_only && !updating {
+                    continue;
+                }
+                if let Some(only) = &refusal.value
+                    && value.as_str() != Some(only.as_str())
+                {
+                    continue;
+                }
+                let Some(Value::String(other)) = resource
+                    .desired
+                    .iter()
+                    .find(|(n, _)| *n == refusal.property)
+                    .map(|(_, v)| v)
+                else {
+                    continue;
+                };
+                if !refusal.applies_to(other) {
+                    continue;
+                }
+                return Err(EngineError::Invalid {
+                    location: format!("{}.{name}", resource.address),
+                    message: format!(
+                        "Roblox refuses this write while `{}` is `{other}`. {} ({})",
+                        refusal.property,
+                        refusal.reason,
+                        refusal.source.describe()
+                    ),
+                });
+            }
         }
     }
     Ok(())
@@ -4690,6 +4766,7 @@ async fn plan_checked<T: Transport, C: Clock>(
         versions.extend(cache.versions());
     }
     check_sent(input.definitions, &resources)?;
+    refuse_sent(input.definitions, &resources)?;
     // A completion goes before the update of the config it frees, and a config that a running experiment would make
     // Roblox refuse is planned in part ("A write that is refused while another item runs" in `docs/13`).
     crate::blocked::judge_plan(

@@ -1575,7 +1575,9 @@ async fn import_resource<T: Transport, C: Clock>(
             Observed::Known(known) => known,
         };
         let written = match &property.kind {
-            PropertyKind::File { extension, import } => {
+            PropertyKind::File {
+                extension, import, ..
+            } => {
                 import_file(
                     client,
                     input,

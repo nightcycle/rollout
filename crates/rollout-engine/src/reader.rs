@@ -587,7 +587,7 @@ pub async fn list_items_noted<T: Transport, C: Clock>(
     let partial: Vec<String> = read
         .shortfalls
         .iter()
-        .filter(|(_, shortfall)| shortfall.is_partial())
+        .filter(|(_, shortfall)| shortfall.leaves_items_open())
         .map(|(_, shortfall)| shortfall.describe())
         .collect();
     Ok(Listing {
@@ -712,6 +712,15 @@ impl Shortfall {
             self,
             Shortfall::PageLimit(_) | Shortfall::PageFull { .. } | Shortfall::Unproven(_)
         )
+    }
+
+    /// An item the read does not show may still be there: the read stopped short ([`Shortfall::is_partial`]), or a row
+    /// that may be one of the kind's had no usable ID, so it may be the very item that is looked for ("A list's read
+    /// is whole or not" in `docs/13`). [`list_items_noted`] reports these as `partial`, so that a plan says it could
+    /// not tell and plans neither a create nor a removal. A row that a filter positively leaves out is no shortfall
+    /// at all, and is not here. `is_partial` itself is unchanged, and now only this method calls it.
+    pub fn leaves_items_open(&self) -> bool {
+        self.is_partial() || matches!(self, Shortfall::RowWithoutId)
     }
 }
 
