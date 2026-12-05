@@ -1,6 +1,6 @@
 # Status
 
-Last updated: 2026-12-05 08:32
+Last updated: 2026-12-05 09:01
 
 ## Progress
 
@@ -51,7 +51,7 @@ The live results are in `docs/09-verification.md`.
 
 | Work | Implementer | Milestone | Started |
 |---|---|---|---|
-| The forty-eighth reading, of round 57 before 0.7.0 (the same release bar) | Claude Opus | M8 | 08:27 |
+| Round 58: no forget of a finished experiment skips its judgement; every hold at apply the plan did not show fails the run (the forty-eighth reading's findings) | Claude Sonnet | M8 | 09:00 |
 
 ## Next
 
@@ -118,6 +118,7 @@ Newest first. One line per handoff.
 
 | Date | Agent | What changed | For the next agent |
 |---|---|---|---|
+| 2026-12-05 09:01 | Claude (director) | The forty-eighth reading: 74,385 sweep runs with no harm; two paths that end wrong after two wrong answers (a forget that skips its judgement on a 404 or a failed partial read; a completion held on two empty reads that exits 0). Repros run by the director. Round 58 started. | |
 | 2026-12-05 08:32 | Claude (director) | Round 57 run on the sandbox. The forty-seventh reading's F2 ran live: one change completed life15 on life14's kept key and forgot life14, with no held write and exit 0. A start whose operation finished with Roblox's system error took effect; rollout's outcome-unknown handling was right. The base project is restored. The forty-eighth reading started at 08:27. | life14 and life15 stay on Roblox, completed and unbound. |
 | 2026-12-05 08:26 | Claude (director) | Round 57 committed after the gate (4,654 tests): the body's values from Roblox are compared with the guard's last read; a completion in the same plan counts for an earlier winner. The director reworded one docs/13 sentence that stated an untested timing fact, and converted the worker's CRLF lib.rs to LF. | |
 | 2026-12-05 07:50 | Claude (director) | The forty-seventh reading: one blocker (a person's change to a key held for a kept winner is overwritten with the judgement's value), and one stop of the example job (completing a second experiment on a kept winner's key loops the advice). About 41,600 sweep runs found nothing else. Repros run by the director. Round 57 started. | |

@@ -1765,6 +1765,17 @@ The new tests use a small stateful model of Roblox (`round57_sim.rs`, test-only)
 
 **A new live fact.** An experiment's start operation can finish with Roblox's system error and still take effect. Rollout's handling was right: it treated the outcome as not known, exited 1, held the start while the operational status was `syncing`, and the next plan read the result.
 
+**The forty-eighth reading** (Claude Opus, of `3e2206c`, on a snapshot, against the same release bar) ran the earlier repros. 42 of the asserting repros of the fortieth to forty-seventh readings now fail; the rest assert premises, controls, or advice no longer given.
+
+Its sweep, extended for round 57, ran 74,385 runs over five new setups with a second experiment on a kept winner's key, and found no harm. That covers 9,946 runs of one and two wrong answers and 22,812 runs with a person writing before each request. It found two paths where a run ends wrong, both reached only with two wrong answers. The director ran its three asserting repros on 2026-12-05 at 09:00; all three pass on this commit. The director counts both as blockers: F2's third step is a person's ordinary act, not a wrong answer, and the bar names an empty 200 without naming the endpoint.
+
+| # | Finding | Wrong answers needed | Round 58 |
+|---|---|---|---|
+| F2 | A finished experiment can be forgotten without its judgement. A 404 at its own read just before the forget forgets it with a warning. A failed config read in the partial judgement holds the config but marks it judged with no kept forgets. Once round 57 lets the plan offer the earlier experiment's forget beside the second one's completion, a failed completion followed by either path forgets the earlier winner (exit 1). If a person then completes the second experiment with no winner, the next deploy rolls the winner back with exit 0 | 2 (404 and 404, or 404 and an empty 200), then a person's completion in the Creator Hub | No forget of a finished experiment skips its judgement |
+| F1 | Two empty experiment reads before a completion make `completeWith`'s label not found. `update_calls` holds the call, but its holds are recorded only for kinds with `blocked-by`, so the completion is not made and the run exits 0 | 2 empty 200s at the experiment read | Every hold at apply the plan did not show fails the run |
+
+It named two limits: a completion's publish that lands late also holds the earlier forget (exit 1, ended by the next run); and an entry a person adds after the plan, to a project that manages `entries`, is removed by the overwrite without the plan having shown it.
+
 ## Tests
 
 ### Unit tests
