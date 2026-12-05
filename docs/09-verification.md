@@ -1718,6 +1718,19 @@ Each new hold has a test showing that the next run, with every answer right, end
 
 The documents now name the window rollout cannot close. A change published in the instant between the last read and the overwrite is overwritten, because Roblox's overwrite takes no precondition on the published version.
 
+**Round 56 on the sandbox** (`ffae8d5`, 2026-12-05 07:23 to 07:29). life12 and life13 stay on Roblox, completed and unbound.
+
+| Step | What was seen |
+|---|---|
+| An entries-only project adds `rolloutProbe` (the rules carried), then the base project takes it away | Each was one overwrite with no hold, exit 0, then no changes. The last-read comparison raised no false hold |
+| life12 created with `state: running` (treatment `"2"`) | `1 created` in 34 seconds, exit 0, then no changes |
+| life12 completed with its treatment, with the project at `"2"` | `1 updated` in 27 seconds, exit 0. The completion published `"2"`, then no changes |
+| life13 created with `state: running` on the same key (treatment `"3"`) | `1 created` in 34 seconds, exit 0, then no changes |
+| life12 taken out of the project, with the project at `"1"` and `rolloutProbe: "f1"` added | **The forty-sixth reading's F1.** The plan held `rolloutTest` twice: for life13, which is running, and for life12's winner. It also held life12's forget, with advice to set `"2"`, and offered `rolloutProbe` as a write of that entry alone (plan exit 2). Apply wrote `rolloutProbe` alone in 16 seconds and exited 0. life12 stayed in state and the config kept `"2"`. The next plan showed no changes and 3 properties skipped |
+| The advice followed: the project set to `"2"` | life12 was forgotten in 14 seconds. Nothing was written, exit 0, then no changes |
+| life13 completed with its control | `1 updated` in 24 seconds, exit 0. Nothing was published, then no changes |
+| The base project, with life13 out | life13's treatment `"3"` was not the config's value, so its forget went. The config was set back to `"1"` without `rolloutProbe`, which is the documented way to change a key after a forget. Exit 0, then no changes |
+
 ## Tests
 
 ### Unit tests
