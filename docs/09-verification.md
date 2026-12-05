@@ -1403,6 +1403,22 @@ It found sound: the thirty-fifth reading's nine fixes; the order of a completion
 
 Round 46, committed at 17:55 on 2026-12-04 after the gate (4,444 tests, one run of seven minutes), fixes the five rows above. A winner is inferred, since Roblox's read names none: a completed experiment that rollout's state holds, a non-baseline variant's value that the published config holds at its key (`blocked-by.kept`, checked by the contract against the experiment's schema). A change that would put another value there is a held write, and so is the forget of that experiment; apply compares its holds with the plan's and sends nothing for the item when they differ; the reset quotes the hash (`reset.fixed`); a draft that is exactly rollout's change is published; an entry named `null` equals an absent one. Eleven of its tests failed on the code before it; the new keys' tests could not be built without it.
 
+**After round 46** (`c6aa730`), from 17:56 to 18:00, a debug build, with a sixth experiment created and started at 17:56:14 (exit 0):
+
+| Time | Step | What rollout or the probe did | What Roblox did |
+|---|---|---|---|
+| 17:56 | Probe: a `PATCH` of the draft with `rolloutProbe: "q"`, nothing published (as a publish that failed would leave it); the project given the same entry | The plan: sent in part, and "a draft holding exactly this change is pending …; it is published with the update" | — |
+| 17:57:15 | Applied | `1 updated`, exit 0; then no changes | Published; no draft left (404) |
+| 17:57:27 | Probe: a `PATCH`, then `DELETE …/draft` with a wrong `draftHash`, then with the draft's own | — | **The wrong hash refused**: 400, `"The provided draft hash does not match the current draft."`, the draft still there; **its own hash accepted**: 200, the draft then 404 |
+| 17:57:37 | Probe, outside rollout: the documented `:complete` with the non-baseline variant | — | Completed within 14 seconds; the config published `rolloutTest: "2"` |
+| 17:58 | The project unchanged (`state: running`, `rolloutTest: "1"`): plan, then apply | **Held**: a top-level note and a `(held write)` note, "entries.rolloutTest is "2" on Roblox because the completion of experiment <id> (rolloutTestLife6) rolled out its winner, and the project has "1" for it: applying it would roll the winner back for every player. To keep the winner, set rolloutTest to "2" in the project; …"; the plan's JSON has top-level `notes`, so the example deploy job's step stops; apply sent nothing | — |
+| 17:59:04 | `rolloutProbe` changed to `"s"` | "sent whole, with the winner's value kept for the key held below"; `1 updated`, exit 0 | Published `rolloutTest: "2"`, `rolloutProbe: "s"`; no draft left |
+| 17:59:26 | The experiment taken out of the project, the config still `"1"` | **The forget held** as well as the config, each with a top-level note; apply sent nothing, and the state still holds the experiment | — |
+| 17:59:48 | The project takes the winner (`"2"`), and names `rolloutGone: null`, a key Roblox lacks | The forget only; no config change (the `null` entry equals the absent one); `1 removed (1 only forgotten)` | — |
+| 17:59:58 | Back to the base project (`"1"`, a deliberate change once the experiment is forgotten) | An ordinary update; `1 updated`; then no changes | Published |
+
+What it settles: after a completion outside rollout, neither the project's old value nor the experiment's forget rolls the winner back, and the deploy job stops on it; a draft that is exactly rollout's change is published; Roblox checks a reset's `draftHash`. Not run live: apply's holds differing from the plan's (the window is inside one apply), and the reset after `EmptyDraft`.
+
 ## Tests
 
 ### Unit tests
