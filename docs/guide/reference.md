@@ -119,7 +119,7 @@ experience:
 | `iconModeration` | enum | `approved`, `pendingReview`, `unavailable`, `rejected`, `error` |  | read-only |
 | `translationQuota.monthly.remaining` | integer |  |  | read-only; needs a cookie to read |
 | `translationQuota.monthly.capacity` | integer |  |  | read-only; needs a cookie to read |
-| `translationQuota.monthly.previousRefresh` | time |  |  | read-only; needs a cookie to read |
+| `translationQuota.monthly.previousRefresh` | string |  |  | read-only; needs a cookie to read |
 | `translationQuota.monthly.nextRefresh` | time |  |  | read-only; needs a cookie to read |
 | `translationQuota.bank.remaining` | integer |  |  | read-only; needs a cookie to read |
 | `translationQuota.bank.capacity` | integer |  |  | read-only; needs a cookie to read |

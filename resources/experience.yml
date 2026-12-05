@@ -365,37 +365,48 @@ properties:
   # The automatic translation quota, as the document gives it, all read-only: a monthly allowance that Roblox
   # refreshes (when it last did and when it next will) and a bank that carries over. The document does not say
   # what a unit is, whether the bank refills, or what enabling translation spends.
+  # Seen live on 2026-12-05 (the sandbox, read only): every value but the previous refresh read as the document says, so
+  # they are `probed`; the sandbox has no language beside its source, so the language's allowed flag was not read.
   translationQuota.monthly.remaining:
     type: integer
+    verified: probed
     read: translationQuota:/monthlyQuota/remaining
     read-only: true
   translationQuota.monthly.capacity:
     type: integer
+    verified: probed
     read: translationQuota:/monthlyQuota/capacity
     read-only: true
+  # Read as text, not as a time: seen live on 2026-12-05 it came back as "0001-01-01T00:00:00" (no zone) where no refresh has
+  # happened, which is not RFC 3339 (overlays/translation-quota-refresh-text.yml).
   translationQuota.monthly.previousRefresh:
-    type: time
+    type: string
     read: translationQuota:/monthlyQuota/previousRefreshDate
     read-only: true
   translationQuota.monthly.nextRefresh:
     type: time
+    verified: probed
     read: translationQuota:/monthlyQuota/nextRefreshDate
     read-only: true
   translationQuota.bank.remaining:
     type: integer
+    verified: probed
     read: translationQuota:/bankQuota/remaining
     read-only: true
   translationQuota.bank.capacity:
     type: integer
+    verified: probed
     read: translationQuota:/bankQuota/capacity
     read-only: true
   # Whether automatic translation can be enabled for the experience, and whether its switches are shown, as the
   # document words them (`isAutomaticTranslationAllowed`, `isAutomaticTranslationSwitchesUIEnabled`).
   translationEligibility.allowed:
     type: boolean
+    verified: probed
     read: translationFeature:/isAutomaticTranslationAllowed
     read-only: true
   translationEligibility.switchesEnabled:
     type: boolean
+    verified: probed
     read: translationFeature:/isAutomaticTranslationSwitchesUIEnabled
     read-only: true

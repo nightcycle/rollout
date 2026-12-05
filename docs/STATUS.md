@@ -1,6 +1,6 @@
 # Status
 
-Last updated: 2026-12-05 11:43
+Last updated: 2026-12-05 12:07
 
 ## Progress
 
@@ -51,7 +51,6 @@ The live results are in `docs/09-verification.md`.
 
 | Work | Implementer | Milestone | Started |
 |---|---|---|---|
-| Round 59: the quota's refresh date Roblox sends with no zone (a patch file); a loading rule so the config guard sees every config write; config restore recorded as not built | Claude Sonnet | M8 | 11:42 |
 
 ## Next
 
@@ -118,6 +117,7 @@ Newest first. One line per handoff.
 
 | Date | Agent | What changed | For the next agent |
 |---|---|---|---|
+| 2026-12-05 12:07 | Claude (director) | Round 59 committed after the gate (4,688 tests). A patch file records Roblox's `previousRefreshDate` with no zone, and the field is read as text. Loading refuses a write to a `blocked-by` kind that the guard does not see. Config restore is recorded as not built in the README, the guide and `docs/14`. The seven quota and eligibility values read live are marked `probed`. | |
 | 2026-12-05 11:43 | Claude (director) | Row 12 read live: every value read except the monthly `previousRefreshDate`, which Roblox sends as `0001-01-01T00:00:00` with no zone. The design of rollback and restore was committed as `docs/16`: config restore is not built, and asset rollback waits on the owner. Round 59 started. | |
 | 2026-12-05 11:40 | Claude (director) | Row 12 committed after the gate (4,678 tests): the automatic-translation quota (monthly and bank, remaining and capacity, the monthly refresh dates), the eligibility report, and each language's allowed flag, all read-only properties. The quota and eligibility are cookie-only, because the overlay takes the key away; the allowed list is key-only with a scope no key is offered. | No command displays read-only values: `check` reads them and `import` leaves them out. |
 | 2026-12-05 11:05 | Claude (director) | Started `docs/14` order row 12 (read-only translation quota and eligibility) and, in parallel, a design proposal for explicit rollback and restore. A config restore stages a past revision for publishing past the guard, and an asset rollback changes content outside the file record, so neither is built before the design is settled. | |

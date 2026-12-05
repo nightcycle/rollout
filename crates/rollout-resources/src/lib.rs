@@ -227,4 +227,6 @@ mod round44_tests;
 #[cfg(test)]
 mod round46_tests;
 #[cfg(test)]
+mod round59_tests;
+#[cfg(test)]
 mod upload_wait_tests;

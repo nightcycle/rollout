@@ -1,0 +1,12 @@
+rollout-patch:
+  reason: On 2026-12-05 a live call to GET gameinternationalization/v1/automatic-translation/games/{gameId}/quota answered monthlyQuota.previousRefreshDate as "0001-01-01T00:00:00", .NET's minimum date with no zone, which Roblox gives where no refresh has happened. The document types the field date-time, and this answer is not an RFC 3339 date and time. nextRefreshDate came back as RFC 3339 ("2027-01-05T17:41:03.452Z"), so it is left as the document has it.
+  verified: 2026-12-05
+
+# The model is used by the quota's response and by nothing else. Patching the model, and not a copy of it, keeps any
+# field Roblox adds, and lets this file be reported as no longer needed once the document is corrected.
+spec:
+  components:
+    schemas:
+      Roblox.GameInternationalization.Api.MonthlyQuotaModel:
+        properties:
+          previousRefreshDate: { type: string, format: null }

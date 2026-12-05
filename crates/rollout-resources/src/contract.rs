@@ -6,9 +6,9 @@ use rollout_spec::{Method, Spec, request_fields, response_fields};
 
 use crate::definition::{
     Definition, IdPart, KEY_ID, ListDef, Money, PIECES_ID, PROPERTY_PLACES, ParamValue,
-    PropertyKind, ReadRef, context_name, create_id_problems, example_label_problem, input_problems,
-    money_name_problems, observed_problems, pieces_problems, starts_as_problems,
-    write_guard_problems,
+    PropertyKind, ReadRef, blocked_writes_problems, context_name, create_id_problems,
+    example_label_problem, input_problems, money_name_problems, observed_problems, pieces_problems,
+    starts_as_problems, write_guard_problems,
 };
 use crate::map_fields::{MEMBER, member_fields};
 use crate::member::{ID_SEGMENT, ONLY_SEGMENT, split_id_segment};
@@ -441,6 +441,10 @@ impl Checker<'_> {
                         );
                     }
                 }
+            }
+            // Every write is one the guard sees ("A kind whose writes the guard sees" in `docs/13`).
+            for problem in blocked_writes_problems(definition) {
+                self.problem("bad-blocked-by", &problem.location, problem.message);
             }
             if let Some((_, target)) = definition
                 .update

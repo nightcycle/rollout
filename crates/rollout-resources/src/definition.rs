@@ -2010,6 +2010,9 @@ fn parse_definition(value: &Value) -> Parsed<Definition> {
     if let Some(problem) = write_guard_problems(&definition).into_iter().next() {
         return invalid(problem.location, problem.message);
     }
+    if let Some(problem) = blocked_writes_problems(&definition).into_iter().next() {
+        return invalid(problem.location, problem.message);
+    }
     if let Some(problem) = observed_problems(&definition).into_iter().next() {
         return invalid(problem.location, problem.message);
     }
@@ -3276,6 +3279,42 @@ pub(crate) fn write_guard_problems(definition: &Definition) -> Vec<CreateIdProbl
                 );
             }
         }
+    }
+    out
+}
+
+/// What is wrong with a kind that says `blocked-by` and writes in a way the guard does not see ("A kind whose writes
+/// the guard sees" in `docs/13`): every update target is written by the blocked property (the entries the guard judges),
+/// and a removal is never a call, which carries no entries to judge.
+pub(crate) fn blocked_writes_problems(definition: &Definition) -> Vec<CreateIdProblem> {
+    let mut out = Vec::new();
+    let Some(blocked) = &definition.blocked_by else {
+        return out;
+    };
+    if let Some(property) = definition.property(&blocked.property) {
+        for (name, _) in &definition.update {
+            let written = property
+                .write
+                .iter()
+                .chain(property.write_when.iter().map(|(_, write)| write))
+                .chain(property.flag_writes.iter().map(|(_, write)| write))
+                .any(|write| write.target == *name);
+            if !written {
+                out.push(CreateIdProblem {
+                    location: format!("update.{name}"),
+                    message: format!(
+                        "the kind has `blocked-by`, so every update target must be written by `{}`, whose entries the guard judges before the call; `{name}` is not, and a write the guard cannot see could change a repository it holds",
+                        blocked.property
+                    ),
+                });
+            }
+        }
+    }
+    if matches!(definition.remove, RemoveDef::Call(_)) {
+        out.push(CreateIdProblem {
+            location: "remove".to_owned(),
+            message: "the kind has `blocked-by`, so a `remove` that is a call is refused: it carries no entries for the guard to judge".to_owned(),
+        });
     }
     out
 }

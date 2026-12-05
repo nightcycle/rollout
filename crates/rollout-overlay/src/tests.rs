@@ -624,6 +624,7 @@ fn builtins_load_and_every_one_changes_the_embedded_spec() {
             "place-list-items",
             "public-reads",
             "repository-names-roblox-allows",
+            "translation-quota-refresh-text",
         ]
     );
     for overlay in &overlays {
@@ -636,6 +637,8 @@ fn builtins_load_and_every_one_changes_the_embedded_spec() {
             || overlay.name == "repository-names-roblox-allows"
         {
             Some("2026-12-04")
+        } else if overlay.name == "translation-quota-refresh-text" {
+            Some("2026-12-05")
         } else {
             Some("2026-12-01")
         };
@@ -667,6 +670,7 @@ fn builtins_load_and_every_one_changes_the_embedded_spec() {
     assert_eq!(changed("place-list-items"), Some(1));
     assert_eq!(changed("public-reads"), Some(6));
     assert_eq!(changed("repository-names-roblox-allows"), Some(0));
+    assert_eq!(changed("translation-quota-refresh-text"), Some(0));
 }
 
 /// The document's `Repository` enum lists nine names; Roblox allows six with an API key (seen live on 2026-12-04), and the
@@ -1150,4 +1154,30 @@ fn the_experiment_state_filter_loses_deleted_and_the_state_schema_keeps_it() {
         .pointer("/components/schemas/ExperimentState/enum")
         .unwrap();
     assert!(state.as_array().unwrap().contains(&deleted));
+}
+
+/// Roblox answered the quota's `previousRefreshDate` as "0001-01-01T00:00:00" on 2026-12-05, which the document types
+/// `date-time`. The patch makes it a plain string and leaves the next refresh date as the document has it.
+#[test]
+fn the_quota_refresh_patch_makes_the_previous_refresh_date_a_plain_string() {
+    let mut spec = Spec::embedded().unwrap();
+    let overlays = builtin().unwrap();
+    let patch = overlays
+        .iter()
+        .find(|overlay| overlay.name == "translation-quota-refresh-text")
+        .unwrap();
+    assert_eq!(patch.verified.as_deref(), Some("2026-12-05"));
+    assert!(patch.reason.contains("0001-01-01T00:00:00"));
+    assert!(patch.reason.contains("no zone"));
+    assert!(patch.reason.contains("date-time"));
+    let model = "Roblox.GameInternationalization.Api.MonthlyQuotaModel";
+    let pointer = format!("/components/schemas/{model}/properties");
+    let before = spec.document().pointer(&pointer).cloned().unwrap();
+    assert_eq!(before["previousRefreshDate"]["format"], json!("date-time"));
+    let reports = apply_to_spec(&mut spec, std::slice::from_ref(patch)).unwrap();
+    assert!(reports[0].changed && !reports[0].is_stale());
+    let after = spec.document().pointer(&pointer).cloned().unwrap();
+    assert_eq!(after["previousRefreshDate"], json!({"type": "string"}));
+    assert_eq!(after["nextRefreshDate"], before["nextRefreshDate"]);
+    assert_eq!(after["remaining"], before["remaining"]);
 }

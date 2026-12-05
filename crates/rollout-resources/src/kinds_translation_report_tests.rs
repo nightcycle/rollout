@@ -32,7 +32,7 @@ const EXPERIENCE: [(&str, &str, &str, bool); 8] = [
         "translationQuota.monthly.previousRefresh",
         "translationQuota",
         "/monthlyQuota/previousRefreshDate",
-        true,
+        false,
     ),
     (
         "translationQuota.monthly.nextRefresh",
@@ -122,7 +122,13 @@ fn the_properties_are_read_only_untested_and_read_from_the_pointers_the_spec_nam
         let property = d.property(name).unwrap();
         assert!(property.read_only, "{name}");
         assert!(property.write.is_empty(), "{name}");
-        assert_eq!(property.verified, Verified::Documented, "{name}");
+        // Read live on the sandbox on 2026-12-05, but not the previous refresh (read as text since).
+        let want_verified = if name.ends_with("previousRefresh") {
+            Verified::Documented
+        } else {
+            Verified::Probed
+        };
+        assert_eq!(property.verified, want_verified, "{name}");
         assert!(!property.omitted_when_unset, "{name}");
         assert_eq!(
             property.read,
@@ -134,6 +140,8 @@ fn the_properties_are_read_only_untested_and_read_from_the_pointers_the_spec_nam
         );
         let want = if name.ends_with("allowed") || name.ends_with("switchesEnabled") {
             PropertyKind::Boolean
+        } else if name.ends_with("previousRefresh") {
+            PropertyKind::String
         } else if is_time {
             PropertyKind::Time
         } else {
@@ -241,7 +249,7 @@ fn a_response_shaped_as_the_spec_says_is_read_into_every_property() {
 fn a_missing_or_mistyped_field_makes_only_that_value_unknown_with_a_warning() {
     let quota = json!({
         "monthlyQuota": {"remaining": "many", "capacity": 500,
-            "previousRefreshDate": "not a time"},
+            "previousRefreshDate": {"at": 7}},
         "bankQuota": {"remaining": 20}
     });
     let feature = json!({"isAutomaticTranslationAllowed": "yes",
@@ -357,4 +365,44 @@ fn a_failed_allowed_list_leaves_only_that_value_unknown() {
         read_failure(d.property("automaticTranslationAllowed").unwrap(), &sources).unwrap();
     assert!(reason.contains("403"), "{reason}");
     assert!(read_failure(d.property("name").unwrap(), &sources).is_none());
+}
+
+/// The quota as the sandbox answered on 2026-12-05: the previous refresh is .NET's minimum date with no zone, where no
+/// refresh has happened, which is not RFC 3339.
+#[test]
+fn the_quota_as_roblox_answered_on_2026_12_05_is_read_into_every_property_with_no_warning() {
+    let quota = json!({
+        "monthlyQuota": {"previousRefreshDate": "0001-01-01T00:00:00",
+            "nextRefreshDate": "2027-01-05T17:41:03.452Z", "remaining": 7, "capacity": 9},
+        "bankQuota": {"remaining": 3, "capacity": 4}
+    });
+    let mut warnings = Warnings::new();
+    let out = observe(
+        &experience(),
+        &sources(quota, feature_body()),
+        "experience",
+        &mut warnings,
+    );
+    assert!(warnings.is_empty(), "{warnings:?}");
+    assert!(
+        out.iter()
+            .filter(|(name, _)| name.starts_with("translation"))
+            .all(|(_, value)| matches!(value, Observed::Known(_)))
+    );
+    assert_eq!(
+        value_of(&out, "translationQuota.monthly.previousRefresh"),
+        Observed::Known(json!("0001-01-01T00:00:00"))
+    );
+    assert!(matches!(
+        value_of(&out, "translationQuota.monthly.nextRefresh"),
+        Observed::Known(_)
+    ));
+    assert_eq!(
+        value_of(&out, "translationQuota.monthly.remaining"),
+        Observed::Known(json!(7))
+    );
+    assert_eq!(
+        value_of(&out, "translationQuota.bank.capacity"),
+        Observed::Known(json!(4))
+    );
 }

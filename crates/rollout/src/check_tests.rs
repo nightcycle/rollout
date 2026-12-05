@@ -462,6 +462,17 @@ fn both_credentials(name: &str) -> Option<String> {
 }
 
 fn clean_experience() -> RoutedTransport {
+    clean_experience_with_quota(json!({
+        "monthlyQuota": {
+            "previousRefreshDate": "2026-12-01T00:00:00Z",
+            "nextRefreshDate": "2027-01-01T00:00:00Z",
+            "remaining": 4, "capacity": 5
+        },
+        "bankQuota": {"remaining": 1, "capacity": 2},
+    }))
+}
+
+fn clean_experience_with_quota(quota: Value) -> RoutedTransport {
     let transport = RoutedTransport::new();
     transport.route_json(Method::Get, "/100/configuration", 200, json!({
         "genre": "All", "universeAvatarType": "PlayerChoice", "universeAnimationType": "Standard",
@@ -486,14 +497,7 @@ fn clean_experience() -> RoutedTransport {
         Method::Get,
         "/automatic-translation/games/100/quota",
         200,
-        json!({
-            "monthlyQuota": {
-                "previousRefreshDate": "2026-12-01T00:00:00Z",
-                "nextRefreshDate": "2027-01-01T00:00:00Z",
-                "remaining": 4, "capacity": 5
-            },
-            "bankQuota": {"remaining": 1, "capacity": 2},
-        }),
+        quota,
     );
     transport.route_json(
         Method::Get,
@@ -2229,5 +2233,35 @@ fn a_config_history_is_read_for_the_configs_state_binds_as_one_page() {
     assert!(
         urls[0].contains("/repositories/InExperienceConfig/revisions?MaxPageSize=100"),
         "{urls:?}"
+    );
+}
+
+/// The quota as the sandbox answered on 2026-12-05: the previous refresh is .NET's minimum date with no zone, where no
+/// refresh has happened, which is not RFC 3339. It is read as text, so `check` finds nothing unreadable.
+#[test]
+fn the_quota_as_roblox_answered_with_no_zone_on_the_refresh_date_checks_clean() {
+    let project = Project::with_project();
+    let result = project.run(
+        &["--env", "production", "--kind", "experience"],
+        clean_experience_with_quota(json!({
+            "monthlyQuota": {
+                "previousRefreshDate": "0001-01-01T00:00:00",
+                "nextRefreshDate": "2027-01-05T17:41:03.452Z",
+                "remaining": 4, "capacity": 5
+            },
+            "bankQuota": {"remaining": 1, "capacity": 2},
+        })),
+    );
+    assert_eq!(result.code, 0, "{}{}", result.out, result.err);
+    assert!(result.err.is_empty());
+    assert!(
+        result.out.contains("experience: 36 ok, 17 unset"),
+        "{}",
+        result.out
+    );
+    assert!(
+        result.out.contains("0 missing, 0 unreadable"),
+        "{}",
+        result.out
     );
 }

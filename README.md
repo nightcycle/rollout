@@ -53,7 +53,7 @@ Three phrases recur in the notes:
 
 These tables are generated from the definitions in `resources/`. The marks follow the legend above: ✅ works with an API key or with no credential, 🍪 needs a `.ROBLOSECURITY` cookie, and ❌ is not available. **Checked** says how far each property has been proven: `documented` means it matches Roblox's document and has not been run, `probed` means the read has been run against Roblox, and `verified` means a full round trip has been run. A level followed by `in doubt` marks a write that Roblox's document, or a read of the live API, gives a reason to think will be refused, and that no live write has settled; the list at the end of the tables says why.
 
-36 kinds, 309 properties: 202 documented, 24 probed, 83 verified, 30 in doubt.
+36 kinds, 309 properties: 195 documented, 31 probed, 83 verified, 30 in doubt.
 
 #### `experience`
 
@@ -106,14 +106,14 @@ Can be updated. rollout cannot list this kind. rollout cannot create one. Removi
 | `sourceLanguageNativeName` | string | ❌ | 🍪 | ❌ | documented |
 | `icon` | file | ✅ | ✅ | ❌ | documented |
 | `iconModeration` | enum | ❌ | ✅ | ❌ | documented |
-| `translationQuota.monthly.remaining` | integer | ❌ | 🍪 | ❌ | documented |
-| `translationQuota.monthly.capacity` | integer | ❌ | 🍪 | ❌ | documented |
-| `translationQuota.monthly.previousRefresh` | time | ❌ | 🍪 | ❌ | documented |
-| `translationQuota.monthly.nextRefresh` | time | ❌ | 🍪 | ❌ | documented |
-| `translationQuota.bank.remaining` | integer | ❌ | 🍪 | ❌ | documented |
-| `translationQuota.bank.capacity` | integer | ❌ | 🍪 | ❌ | documented |
-| `translationEligibility.allowed` | boolean | ❌ | 🍪 | ❌ | documented |
-| `translationEligibility.switchesEnabled` | boolean | ❌ | 🍪 | ❌ | documented |
+| `translationQuota.monthly.remaining` | integer | ❌ | 🍪 | ❌ | probed |
+| `translationQuota.monthly.capacity` | integer | ❌ | 🍪 | ❌ | probed |
+| `translationQuota.monthly.previousRefresh` | string | ❌ | 🍪 | ❌ | documented |
+| `translationQuota.monthly.nextRefresh` | time | ❌ | 🍪 | ❌ | probed |
+| `translationQuota.bank.remaining` | integer | ❌ | 🍪 | ❌ | probed |
+| `translationQuota.bank.capacity` | integer | ❌ | 🍪 | ❌ | probed |
+| `translationEligibility.allowed` | boolean | ❌ | 🍪 | ❌ | probed |
+| `translationEligibility.switchesEnabled` | boolean | ❌ | 🍪 | ❌ | probed |
 
 #### `places`
 
@@ -877,7 +877,7 @@ These are not yet broken down by field. Each resource stays in one row; exceptio
 | Secret name and domain | ✅ (list only) | ✅ (list only) | ✅ (partial) | `/cloud/v2/universes/{id}/secrets` (BETA). Name is `id`, set only at creation; domain can be updated. rollout creates a secret with its sealed value (built on 2026-12-01; not yet run against Roblox). No single-secret GET; list needs `universe.secret:read`. |
 | Secret value | ❌ | ❌ | ✅ | Write-only in the API, so rollout sends it when the secret is created and afterwards only with `--rewrite`; the project names an environment variable, never the value. rollout fetches the universe public key, encrypts with a LibSodium sealed box, base64-encodes and sends `secret` plus `key_id`. The sealed box was opened with LibSodium itself; the call has not yet been run against Roblox. List prose excludes content despite the shared schema. |
 | Notification strings | ✅ | ✅ | ✅ | `notifications/v1/developer-configuration` (EXPERIMENTAL). List requires `Count` 1–100, confirmed live; removal is an archive. |
-| Configs | ✅ | ✅ | ✅ (partial) | `creator-configs-public-api/v1/configs` (BETA). Stage then publish using `draftHash`; null deletes, overwrite removes omissions. Entry descriptions are readable but have no documented writer. rollout implements `configs`, labelled by repository name, with draft overwrite followed by immediate publish. Updates require entries, rules and rule order together. First publish, an entry change and its removal were seen live on 2026-12-01; no conditional rules returns null, treated as empty rules and order. |
+| Configs | ✅ | ✅ | ✅ (partial) | `creator-configs-public-api/v1/configs` (BETA). Stage then publish using `draftHash`; null deletes, overwrite removes omissions. Entry descriptions are readable but have no documented writer. rollout implements `configs`, labelled by repository name, with draft overwrite followed by immediate publish. Updates require entries, rules and rule order together. First publish, an entry change and its removal were seen live on 2026-12-01; no conditional rules returns null, treated as empty rules and order. **Restore is not built**: the project is the config's desired state, so the way back to an earlier revision is to revert `rollout.yml` and apply, which publishes through the guarded overwrite. Roblox's restore stages a revision that no call can read first, clears any pending draft with nothing to make that conditional, and restores the rules, entries and winners the project does not manage. |
 | Experiments | ✅ | ✅ | ✅ (partial) | `creator-configs-public-api/v1/experimentation` (EXPERIMENTAL). Poll mutations; PATCH replaces mutable fields. Start/schedule/complete are transitions; completion rolls out a variant, deletion retains a Deleted record. |
 | Data store entries | ✅ | ✅ | ✅ | `/cloud/v2/.../data-stores` (STABLE). Lists return keys only; GET returns values. PATCH requires the value and clears omitted users/attributes; use the live etag for conditional writes. State saves ran live on 2026-12-01 for one job at a time, and the lock held when two and three applies were started at once. Roblox keeps about one revision per hour, so data store state history and rollback reach back by the hour. |
 | Ordered data store entries | ✅ | ✅ | ✅ | Cloud v2 (STABLE) lists/reads/writes numeric entries within a supplied store and scope. This family has no store/scope enumeration. |

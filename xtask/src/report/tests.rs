@@ -589,6 +589,7 @@ fn stale_builtin_overlays_are_listed_in_json_and_body() {
             "place-list-items",
             "public-reads",
             "repository-names-roblox-allows",
+            "translation-quota-refresh-text",
         ])
     );
     let body = report["body"].as_str().unwrap();
@@ -606,6 +607,7 @@ fn stale_builtin_overlays_are_listed_in_json_and_body() {
     assert!(body.contains("- place-list-items: can be deleted"));
     assert!(body.contains("- public-reads: can be deleted"));
     assert!(body.contains("- repository-names-roblox-allows: can be deleted"));
+    assert!(body.contains("- translation-quota-refresh-text: can be deleted"));
     let overlays: Vec<_> = rollout_overlay::builtin()
         .unwrap()
         .into_iter()
