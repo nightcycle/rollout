@@ -1,6 +1,6 @@
 # Status
 
-Last updated: 2026-12-04 18:00
+Last updated: 2026-12-04 18:24
 
 ## Progress
 
@@ -51,7 +51,7 @@ The live results are in `docs/09-verification.md`.
 
 | Work | Implementer | Milestone | Started |
 |---|---|---|---|
-| The thirty-seventh reading, of round 46 before 0.7.0 | Claude Opus | M8 | 18:00 |
+| Round 47: the thirty-seventh reading's findings (a held key never sent by a companion; fail closed; the own draft's shape) | Claude Sonnet | M8 | 18:24 |
 
 ## Next
 
@@ -118,6 +118,7 @@ Newest first. One line per handoff.
 
 | Date | Agent | What changed | For the next agent |
 |---|---|---|---|
+| 2026-12-04 18:24 | Claude (director) | The thirty-seventh reading: round 46 not yet fit for unattended use (`docs/09`): a rules change beside a kept key can carry the project's old value in the overwrite, and an unreadable experiment holds nothing. Repros run by the director. Round 47 started. | 0.7.0 waits for round 47 and a reading of it. |
 | 2026-12-04 18:00 | Claude (director) | Round 46 run live (`docs/09`, "After round 46"): a winner rolled out outside rollout is held against the old value and against the forget, and the deploy job stops; rollout's own draft published; Roblox checks a reset's hash. The thirty-seventh reading started. | The sandbox is back to its base project; six completed experiments stay on Roblox, unbound. |
 | 2026-12-04 17:55 | Claude (director) | Round 46 committed after the gate (4,444 tests): a winner kept as a held write, the forget held with it; nothing sent when apply's holds differ from the plan's; the reset's hash; rollout's own draft published; `null` equals absent. | |
 | 2026-12-04 17:13 | Claude (director) | The thirty-sixth reading: not fit for unattended use (`docs/09`): a winner rolled out in the Creator Hub is undone by the next deploy with no note. Repros run by the director. Round 46 started. | 0.7.0 waits for round 46, its live run, and a reading of it. |

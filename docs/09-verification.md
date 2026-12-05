@@ -1419,6 +1419,17 @@ Round 46, committed at 17:55 on 2026-12-04 after the gate (4,444 tests, one run 
 
 What it settles: after a completion outside rollout, neither the project's old value nor the experiment's forget rolls the winner back, and the deploy job stops on it; a draft that is exactly rollout's change is published; Roblox checks a reset's `draftHash`. Not run live: apply's holds differing from the plan's (the window is inside one apply), and the reset after `EmptyDraft`.
 
+**The thirty-seventh reading** (Claude Opus, of `c6aa730` and `782db4a`, on a snapshot; 4,444 tests pass there) found round 46 **not yet fit for unattended use** in a project that manages experiments. The director ran its eight repros at 18:23 and saw the bodies of the first two:
+
+| # | Finding | Harm | Round 47 |
+|---|---|---|---|
+| 1 | A kept key that only apply's judgement finds (the plan's list read failed once, or the completion's publish landed after it) is dropped from the values, and a rules change beside it goes as the whole overwrite with `entries` taken from the project's map: `"rolloutTest":"1"` sent and published, the report saying held | The rollback round 46 exists to prevent | A held key is never sent with the project's value: a companion held in part goes as its held-whole value, one held whole stops the call |
+| 2 | A held completed experiment whose list or variants cannot be read holds nothing: a warning, which the deploy job does not stop on, and its forget goes | The same rollback, guarded only by a warning | Fail closed: a held write while state holds experiments of the kind |
+| 3 | A draft in the overwrite's shape (rules `{}` / `[]`) whose entries are exactly rollout's is taken for rollout's own and published | Would publish a whole replacement (unlikely: it must predate the experiment) | Only the `PATCH`'s shape (rules `null` or absent) |
+| 4 | A rules change beside a kept key offered and never made, or made and also reported skipped; the "winner's value kept" note when nothing is held; an entry named `null` sent as a literal `null` in an overwrite | Misleading; `null` in an overwrite not seen live | Plan and apply agree; `null` left out of an overwrite |
+
+It found sound: the kept hold and the held forget in each scenario, several experiments on one key, the plan's holds against apply's, the reset's hash, rollout's own `PATCH` draft, `null` on the partial path, and no regression for a project with no experiment in its state.
+
 ## Tests
 
 ### Unit tests
