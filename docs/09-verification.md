@@ -1811,6 +1811,7 @@ It named limits, none of them blocking:
 - **Read correctly.** The automatic-translation quota and the eligibility report: both quotas' `remaining` and `capacity`, the monthly `nextRefreshDate` (RFC 3339, about a month ahead), `isAutomaticTranslationAllowed: true` and `isAutomaticTranslationSwitchesUIEnabled: true`.
 - **A live finding.** The monthly `previousRefreshDate` came back as `"0001-01-01T00:00:00"`, .NET's minimum date with no zone, where no refresh has happened. The spec types it `date-time`, so `check` reported it unreadable and exited 1. Round 59 records the disagreement as a patch file and reads the field as text.
 - **Not read.** The sandbox has no language beside its source, so the per-language allowed flag was not read.
+- **After round 59** (`8074ba7`, 2026-12-05 12:08): `rollout check --kind experience --kind language` on the sandbox read 36 values with none unreadable, and exited 0. The previous refresh date now reads as text.
 
 ## Tests
 
