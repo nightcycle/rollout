@@ -1,0 +1,146 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "<name>.groupEvents.yml",
+  "description": "A scheduled event of an experience, shown to players, hosted by a group. Several resources: a map from label to properties, as it is written under `groupEvents` in rollout.yml.",
+  "type": [
+    "object",
+    "null"
+  ],
+  "additionalProperties": {
+    "type": [
+      "object",
+      "null"
+    ],
+    "properties": {
+      "groupId": {
+        "description": "integer.",
+        "type": [
+          "integer",
+          "null"
+        ]
+      },
+      "title": {
+        "description": "string.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "subtitle": {
+        "description": "string.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "description": {
+        "description": "string.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "tagline": {
+        "description": "string.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "startTime": {
+        "description": "time (RFC 3339, like 2026-12-20T18:00:00Z).",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "endTime": {
+        "description": "time (RFC 3339, like 2026-12-20T18:00:00Z).",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "visibility": {
+        "description": "enum: private, public.",
+        "anyOf": [
+          {
+            "enum": [
+              "private",
+              "public"
+            ]
+          },
+          {
+            "type": "string",
+            "pattern": "^[pP][rR][iI][vV][aA][tT][eE]$|^[pP][uU][bB][lL][iI][cC]$"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "featuringStatus": {
+        "description": "enum: enabled, disabled.",
+        "anyOf": [
+          {
+            "enum": [
+              "enabled",
+              "disabled"
+            ]
+          },
+          {
+            "type": "string",
+            "pattern": "^[eE][nN][aA][bB][lL][eE][dD]$|^[dD][iI][sS][aA][bB][lL][eE][dD]$"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "placeId": {
+        "description": "integer.",
+        "type": [
+          "integer",
+          "null"
+        ]
+      },
+      "categories": {
+        "description": "json (a whole value, never null).",
+        "type": [
+          "object",
+          "array",
+          "string",
+          "number",
+          "boolean"
+        ]
+      },
+      "thumbnails": {
+        "description": "json (a whole value, never null).",
+        "type": [
+          "object",
+          "array",
+          "string",
+          "number",
+          "boolean"
+        ]
+      },
+      "displayTitle": {
+        "description": "string. Read-only: rollout cannot write it; leave it out.",
+        "not": {}
+      },
+      "displaySubtitle": {
+        "description": "string. Read-only: rollout cannot write it; leave it out.",
+        "not": {}
+      },
+      "displayDescription": {
+        "description": "string. Read-only: rollout cannot write it; leave it out.",
+        "not": {}
+      },
+      "allThumbnailsCreated": {
+        "description": "boolean. Read-only: rollout cannot write it; leave it out.",
+        "not": {}
+      }
+    },
+    "additionalProperties": false
+  }
+}

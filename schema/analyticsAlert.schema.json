@@ -1,0 +1,208 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "<name>.analyticsAlert.yml",
+  "description": "An experience analytics alert with scalar conditions and list-based reads. One resource, as it is written under a label in rollout.yml.",
+  "type": [
+    "object",
+    "null"
+  ],
+  "properties": {
+    "name": {
+      "description": "string.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "metric": {
+      "description": "string.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "description": {
+      "description": "string.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "severity": {
+      "description": "enum: SEV_0, SEV_1, SEV_2.",
+      "anyOf": [
+        {
+          "enum": [
+            "SEV_0",
+            "SEV_1",
+            "SEV_2"
+          ]
+        },
+        {
+          "type": "string",
+          "pattern": "^[sS][eE][vV]_0$|^[sS][eE][vV]_1$|^[sS][eE][vV]_2$"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "interval": {
+      "description": "enum: OneMinute, HalfHour, OneHour, OneDay.",
+      "anyOf": [
+        {
+          "enum": [
+            "OneMinute",
+            "HalfHour",
+            "OneHour",
+            "OneDay"
+          ]
+        },
+        {
+          "type": "string",
+          "pattern": "^[oO][nN][eE][mM][iI][nN][uU][tT][eE]$|^[hH][aA][lL][fF][hH][oO][uU][rR]$|^[oO][nN][eE][hH][oO][uU][rR]$|^[oO][nN][eE][dD][aA][yY]$"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "consecutiveOccurrences": {
+      "description": "integer.",
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "condition": {
+      "type": "object",
+      "properties": {
+        "operator": {
+          "description": "enum: Gt, Gte, Lt, Lte.",
+          "anyOf": [
+            {
+              "enum": [
+                "Gt",
+                "Gte",
+                "Lt",
+                "Lte"
+              ]
+            },
+            {
+              "type": "string",
+              "pattern": "^[gG][tT]$|^[gG][tT][eE]$|^[lL][tT]$|^[lL][tT][eE]$"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "threshold": {
+          "description": "number.",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "evaluationMode": {
+          "description": "enum: Absolute, PeriodOverPeriod.",
+          "anyOf": [
+            {
+              "enum": [
+                "Absolute",
+                "PeriodOverPeriod"
+              ]
+            },
+            {
+              "type": "string",
+              "pattern": "^[aA][bB][sS][oO][lL][uU][tT][eE]$|^[pP][eE][rR][iI][oO][dD][oO][vV][eE][rR][pP][eE][rR][iI][oO][dD]$"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "periodOffsetMultiplier": {
+          "description": "integer.",
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "configState": {
+      "description": "enum: Enabled, Disabled, PausedByRoblox, Syncing, Error.",
+      "anyOf": [
+        {
+          "enum": [
+            "Enabled",
+            "Disabled",
+            "PausedByRoblox",
+            "Syncing",
+            "Error"
+          ]
+        },
+        {
+          "type": "string",
+          "pattern": "^[eE][nN][aA][bB][lL][eE][dD]$|^[dD][iI][sS][aA][bB][lL][eE][dD]$|^[pP][aA][uU][sS][eE][dD][bB][yY][rR][oO][bB][lL][oO][xX]$|^[sS][yY][nN][cC][iI][nN][gG]$|^[eE][rR][rR][oO][rR]$"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "filter": {
+      "description": "json (a whole value, never null).",
+      "type": [
+        "object",
+        "array",
+        "string",
+        "number",
+        "boolean"
+      ]
+    },
+    "breakdown": {
+      "description": "json (a whole value, never null).",
+      "type": [
+        "object",
+        "array",
+        "string",
+        "number",
+        "boolean"
+      ]
+    },
+    "webhookReceiverConfig": {
+      "description": "json (a whole value, never null).",
+      "type": [
+        "object",
+        "array",
+        "string",
+        "number",
+        "boolean"
+      ]
+    },
+    "firingStatus": {
+      "description": "enum: OK, Firing. Read-only: rollout cannot write it; leave it out.",
+      "not": {}
+    },
+    "lastFiredAt": {
+      "description": "string. Read-only: rollout cannot write it; leave it out.",
+      "not": {}
+    },
+    "createdAt": {
+      "description": "string. Read-only: rollout cannot write it; leave it out.",
+      "not": {}
+    },
+    "lastModifiedAt": {
+      "description": "string. Read-only: rollout cannot write it; leave it out.",
+      "not": {}
+    },
+    "lastModifiedBy": {
+      "description": "string. Read-only: rollout cannot write it; leave it out.",
+      "not": {}
+    }
+  },
+  "additionalProperties": false
+}

@@ -943,4 +943,5 @@ Roblox's document also covers accounts, avatars, trades, friends, inventory, gro
 ## Documentation
 
 - [User guide](docs/guide/README.md): getting started, the project file, authentication, what to do when Roblox changes its API, and state.
+- [Editor support](docs/guide/project-file.md#editor-support): a JSON Schema of `rollout.yml` for VS Code (Red Hat's YAML extension), which `rollout init` links on the first line and `rollout schema` writes for a project with patch files.
 - [Build plan](docs/README.md): how rollout is designed and built, and [`docs/STATUS.md`](docs/STATUS.md) for where the build stands.

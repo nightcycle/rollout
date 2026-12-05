@@ -49,7 +49,7 @@ passes:
     icon: passes/vip.png
 ```
 
-The top-level keys are `environments`, `auth`, `state`, `observe`, and one key for each **section** (`experience`, `places`, `passes` and so on). The file is read as YAML. `environments` is required.
+The top-level keys are `environments`, `auth`, `state`, `observe`, and one key for each **section** (`experience`, `places`, `passes` and so on). The file is read as YAML. `environments` is required. VS Code can complete and check it as you type: see [Editor support](#editor-support).
 
 A top-level key that is not `environments`, `auth`, `state`, `observe` or a known section is an error when you run `plan` or `apply`: `unknown section; known sections: ...`.
 
@@ -942,6 +942,42 @@ rollout cannot create an experience, place or log attribute rule. Create them on
 
 For a kind rollout can create, the plan checks the proposed body against the required fields in the patched spec. If one is missing, it skips the create with a reason such as `Roblox requires name: set passes.vip.name`. Apply checks every built body again, including required fields inside `json` values, and fails a call without sending it if one is missing: `not sent: Roblox requires ...`.
 
+## Editor support
+
+Status: **Proposed**, built 2026-12-05. It has not been tried in an editor.
+
+VS Code can complete, explain and check `rollout.yml` as it does a Rojo `.project.json`. Install the [YAML extension by Red Hat](https://marketplace.visualstudio.com/items?itemName=redhat.vscode-yaml) (`redhat.vscode-yaml`), then point the file at rollout's schema with one comment line, which has to be the first line of the file:
+
+```yaml
+# yaml-language-server: $schema=https://raw.githubusercontent.com/nightcycle/rollout/v0.8.0/schema/rollout.schema.json
+```
+
+- **A new project already has it.** `rollout init` writes that line, with the version of the rollout that wrote the file, so the schema is the one that version reads. The version is the crate's, and the line names the tag of its release.
+- **An existing project** takes the line as its first line, with the version of the rollout you run (`rollout --version`) in place of `0.8.0`. When you upgrade rollout, change the version in the line too. 0.8.0 is the first release with the schema; an older tag has none.
+- **What you get.** Completion for the top-level keys, the sections, every property and every allowed value. Hover text for each section and property: what it is, its type and allowed values, and the 🍪 mark and its sentence on a property that needs the cookie (see [Authentication](authentication.md)). Warnings for an unknown section, a misspelled property, a value of the wrong type, a value that is not one of the allowed names, and a property that is read-only.
+- **A project with patch files** has properties the built-in schema does not know. Write its own schema, which has them in it:
+
+  ```
+  rollout schema --out rollout.schema.json
+  ```
+
+  `rollout schema` reads the `patches/` folder of the current folder (or `--project <dir>`), builds the schema from the built-in definitions with those patches applied, and writes it to standard output or to `--out`. It needs no credentials, no state and no network. Put `# yaml-language-server: $schema=./rollout.schema.json` as the first line of `rollout.yml` instead, and run the command again when you add or change a patch, or upgrade rollout. The file is generated, so it is safe to leave out of git and make again.
+- **Fragment files** (see [What a fragment is called](#what-a-fragment-is-called)) have other roots, so each form has a schema of its own, in the same `schema/` folder: `<kind>.schema.json` for a file of one resource (`pass.schema.json` for `*.pass.yml`) and `<section>.schema.json` for a file of several (`passes.schema.json` for `*.passes.yml`). The experience is one resource, so it has `experience.schema.json` only, for `*.experience.yml`. A fragment cannot hold `$include`, and the schemas say so. An editor cannot find a fragment's schema from its name alone, so map the names in `.vscode/settings.json`, one entry for each kind you split into files:
+
+  ```json
+  {
+    "yaml.schemas": {
+      "https://raw.githubusercontent.com/nightcycle/rollout/v0.8.0/schema/place.schema.json": "**/*.place.yml",
+      "https://raw.githubusercontent.com/nightcycle/rollout/v0.8.0/schema/pass.schema.json": "**/*.pass.yml",
+      "https://raw.githubusercontent.com/nightcycle/rollout/v0.8.0/schema/passes.schema.json": "**/*.passes.yml",
+      "https://raw.githubusercontent.com/nightcycle/rollout/v0.8.0/schema/experience.schema.json": "**/*.experience.yml"
+    }
+  }
+  ```
+
+  The fragment schemas are for the built-in definitions and know nothing of a patch file: a property that a patch adds is warned of in a fragment. Leave that kind out of the mapping, or keep its fragment under `rollout.yml`.
+- **The limit.** The schema checks the shape of the file. `rollout plan` still checks every loading rule: that a path finds its file, that a label is defined in one file, the variables a path names, a value Roblox is known to refuse, and the fields a create needs. An editor that shows no warning has not shown that the project loads. Where the loader accepts more than the guide says, the schema accepts it too: an enum name in another case of its letters (`visibility: Public`), a number with a zero fraction for a whole number (`price: 499.0`), a whole number or text as a label.
+
 ## Patches
 
-A `patches/` folder in the project holds your own fixes for Roblox API changes. It is covered in [When Roblox changes](when-roblox-changes.md). It is read by `plan`, `apply`, `import` and `doctor`.
+A `patches/` folder in the project holds your own fixes for Roblox API changes. It is covered in [When Roblox changes](when-roblox-changes.md). It is read by `plan`, `apply`, `import`, `doctor` and `schema`.

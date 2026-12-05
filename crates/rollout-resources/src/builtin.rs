@@ -342,3 +342,17 @@ pub fn builtin_definition(kind: &str) -> Result<Option<Definition>, DefinitionEr
         .map(|(_, text)| Definition::from_yaml_str(text))
         .transpose()
 }
+
+/// The first line of the opening comment of a built-in kind's file: what the kind is, in the words the
+/// resource reference and the project schema use. `None` for a kind that is not built in, or a file that
+/// opens with no comment.
+pub fn builtin_description(kind: &str) -> Option<String> {
+    let (_, text) = FILES.iter().find(|(name, _)| *name == kind)?;
+    text.trim_start_matches('\u{feff}')
+        .lines()
+        .skip_while(|line| line.trim().is_empty())
+        .map_while(|line| line.trim().strip_prefix('#').map(str::trim))
+        .next()
+        .filter(|line| !line.is_empty())
+        .map(str::to_owned)
+}

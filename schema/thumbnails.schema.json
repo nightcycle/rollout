@@ -1,0 +1,30 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "<name>.thumbnails.yml",
+  "description": "An image on the experience's page, in the source language, shown in order with alt text. Several resources: a map from label to properties, as it is written under `thumbnails` in rollout.yml.",
+  "type": [
+    "object",
+    "null"
+  ],
+  "additionalProperties": {
+    "type": [
+      "object",
+      "null"
+    ],
+    "properties": {
+      "image": {
+        "description": "file (a path, relative to the project folder), extension png. 🍪 needs a cookie to read. Read-only: rollout cannot write it; leave it out.",
+        "not": {}
+      },
+      "altText": {
+        "description": "string. 🍪 needs a cookie to read. Read-only: rollout cannot write it; leave it out.",
+        "not": {}
+      },
+      "state": {
+        "description": "enum: approved, pendingReview, unavailable, rejected, error. 🍪 needs a cookie to read. Read-only: rollout cannot write it; leave it out.",
+        "not": {}
+      }
+    },
+    "additionalProperties": false
+  }
+}

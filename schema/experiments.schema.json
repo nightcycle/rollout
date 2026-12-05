@@ -1,0 +1,156 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "<name>.experiments.yml",
+  "description": "A draft experiment: an A/B test of in-game configs (or of matchmaking) that is made, changed and discarded from the project. Several resources: a map from label to properties, as it is written under `experiments` in rollout.yml.",
+  "type": [
+    "object",
+    "null"
+  ],
+  "additionalProperties": {
+    "type": [
+      "object",
+      "null"
+    ],
+    "properties": {
+      "name": {
+        "description": "string.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "description": {
+        "description": "string.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "exposurePercent": {
+        "description": "integer.",
+        "type": [
+          "integer",
+          "null"
+        ]
+      },
+      "durationSeconds": {
+        "description": "integer.",
+        "type": [
+          "integer",
+          "null"
+        ]
+      },
+      "productType": {
+        "description": "enum: inGameConfigs, matchmaking.",
+        "anyOf": [
+          {
+            "enum": [
+              "inGameConfigs",
+              "matchmaking"
+            ]
+          },
+          {
+            "type": "string",
+            "pattern": "^[iI][nN][gG][aA][mM][eE][cC][oO][nN][fF][iI][gG][sS]$|^[mM][aA][tT][cC][hH][mM][aA][kK][iI][nN][gG]$"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "universeGoalMetric": {
+        "description": "enum: averageSessionTime, playtimePerUser, day1Retention, day7Retention, payerConversionRate, averageRevenuePerUser, averageRevenuePerPayingUser.",
+        "anyOf": [
+          {
+            "enum": [
+              "averageSessionTime",
+              "playtimePerUser",
+              "day1Retention",
+              "day7Retention",
+              "payerConversionRate",
+              "averageRevenuePerUser",
+              "averageRevenuePerPayingUser"
+            ]
+          },
+          {
+            "type": "string",
+            "pattern": "^[aA][vV][eE][rR][aA][gG][eE][sS][eE][sS][sS][iI][oO][nN][tT][iI][mM][eE]$|^[pP][lL][aA][yY][tT][iI][mM][eE][pP][eE][rR][uU][sS][eE][rR]$|^[dD][aA][yY]1[rR][eE][tT][eE][nN][tT][iI][oO][nN]$|^[dD][aA][yY]7[rR][eE][tT][eE][nN][tT][iI][oO][nN]$|^[pP][aA][yY][eE][rR][cC][oO][nN][vV][eE][rR][sS][iI][oO][nN][rR][aA][tT][eE]$|^[aA][vV][eE][rR][aA][gG][eE][rR][eE][vV][eE][nN][uU][eE][pP][eE][rR][uU][sS][eE][rR]$|^[aA][vV][eE][rR][aA][gG][eE][rR][eE][vV][eE][nN][uU][eE][pP][eE][rR][pP][aA][yY][iI][nN][gG][uU][sS][eE][rR]$"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "inGameConfigVariants": {
+        "description": "json (a whole value, never null).",
+        "type": [
+          "object",
+          "array",
+          "string",
+          "number",
+          "boolean"
+        ]
+      },
+      "matchmakingVariants": {
+        "description": "json (a whole value, never null).",
+        "type": [
+          "object",
+          "array",
+          "string",
+          "number",
+          "boolean"
+        ]
+      },
+      "targetingRule": {
+        "description": "json (a whole value, never null).",
+        "type": [
+          "object",
+          "array",
+          "string",
+          "number",
+          "boolean"
+        ]
+      },
+      "operationalStatus": {
+        "description": "enum: ready, creating, updating, starting, stopping, scheduling, deleting, rampingUp, syncing, rollingOut. Read-only: rollout cannot write it; leave it out.",
+        "not": {}
+      },
+      "state": {
+        "description": "enum: draft, scheduled, running, completed, deleted.",
+        "anyOf": [
+          {
+            "enum": [
+              "draft",
+              "scheduled",
+              "running",
+              "completed",
+              "deleted"
+            ]
+          },
+          {
+            "type": "string",
+            "pattern": "^[dD][rR][aA][fF][tT]$|^[sS][cC][hH][eE][dD][uU][lL][eE][dD]$|^[rR][uU][nN][nN][iI][nN][gG]$|^[cC][oO][mM][pP][lL][eE][tT][eE][dD]$|^[dD][eE][lL][eE][tT][eE][dD]$"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "scheduledStartTime": {
+        "description": "time (RFC 3339, like 2026-12-20T18:00:00Z).",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "completeWith": {
+        "description": "string.",
+        "type": [
+          "string",
+          "null"
+        ]
+      }
+    },
+    "additionalProperties": false
+  }
+}

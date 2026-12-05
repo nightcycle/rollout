@@ -15,7 +15,7 @@ rollout is infrastructure-as-code for Roblox experiences. You describe an experi
 |---|---|
 | [Getting started](getting-started.md) | Install rollout, set credentials, import an experience, read a plan, change a value, apply it. |
 | [Moving from Mantle](migrating-from-mantle.md) | Import a deployed Mantle experience, compare every configuration field, and account for differences in environments, state and commands. |
-| [The project file](project-file.md) | Everything `rollout.yml` accepts: environments, overrides, sections, labels, files, splitting the project into several files with `$include`, and what removing something does. |
+| [The project file](project-file.md) | Everything `rollout.yml` accepts: environments, overrides, sections, labels, files, splitting the project into several files with `$include`, what removing something does, and editor support (a JSON Schema for VS Code). |
 | [Resource reference](reference.md) | Every built-in kind, its properties, types, allowed values, defaults, cookie requirements and lifecycle, with generated YAML examples. |
 | [Authentication](authentication.md) | The API key and the cookie: which is used when, `auth: key-only`, and keeping both out of your repository. |
 | [When Roblox changes](when-roblox-changes.md) | What rollout does when a field is renamed or removed, and how to fix it with `rollout patch new`. |

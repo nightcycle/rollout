@@ -236,27 +236,7 @@ fn checked_with_doubt(property: &PropertyDef) -> String {
 }
 
 pub(super) fn write_targets(property: &PropertyDef) -> Vec<&str> {
-    property
-        .write
-        .iter()
-        .map(|write| write.target.as_str())
-        .chain(
-            property
-                .write_when
-                .iter()
-                .map(|(_, write)| write.target.as_str()),
-        )
-        .chain(
-            property
-                .flag_writes
-                .iter()
-                .map(|(_, write)| write.target.as_str()),
-        )
-        // The call that takes the property's value away.
-        .chain(property.unset.as_deref())
-        // The create takes the property's value in one of its parameters.
-        .chain(property.in_create_params.then_some("create"))
-        .collect()
+    rollout_resources::write_targets(property)
 }
 
 pub(super) fn cookie_only_write(

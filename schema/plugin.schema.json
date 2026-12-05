@@ -1,0 +1,45 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "<name>.plugin.yml",
+  "description": "The details of an existing Studio plugin, adopted by its asset ID. One resource, as it is written under a label in rollout.yml.",
+  "type": [
+    "object",
+    "null"
+  ],
+  "properties": {
+    "name": {
+      "description": "string. 🍪 needs a cookie to write.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "description": {
+      "description": "string. 🍪 needs a cookie to write.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "commentsEnabled": {
+      "description": "boolean. 🍪 needs a cookie to write.",
+      "type": [
+        "boolean",
+        "null"
+      ]
+    },
+    "versionId": {
+      "description": "integer. Read-only: rollout cannot write it; leave it out.",
+      "not": {}
+    },
+    "created": {
+      "description": "string. Read-only: rollout cannot write it; leave it out.",
+      "not": {}
+    },
+    "updated": {
+      "description": "string. Read-only: rollout cannot write it; leave it out.",
+      "not": {}
+    }
+  },
+  "additionalProperties": false
+}

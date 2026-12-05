@@ -1,0 +1,52 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "<name>.config.yml",
+  "description": "A named config repository whose published runtime settings are replaced through a draft. One resource, as it is written under a label in rollout.yml.",
+  "type": [
+    "object",
+    "null"
+  ],
+  "properties": {
+    "entries": {
+      "description": "json (a whole value, never null).",
+      "type": [
+        "object",
+        "array",
+        "string",
+        "number",
+        "boolean"
+      ]
+    },
+    "conditionalRules": {
+      "type": "object",
+      "properties": {
+        "rules": {
+          "description": "json (a whole value, never null).",
+          "type": [
+            "object",
+            "array",
+            "string",
+            "number",
+            "boolean"
+          ]
+        },
+        "rulesOrder": {
+          "description": "json (a whole value, never null).",
+          "type": [
+            "object",
+            "array",
+            "string",
+            "number",
+            "boolean"
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "configVersion": {
+      "description": "integer. Read-only: rollout cannot write it; leave it out.",
+      "not": {}
+    }
+  },
+  "additionalProperties": false
+}

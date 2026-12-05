@@ -126,7 +126,7 @@ rollout plan: production (universe 5678901234)
 Plan: no changes.
 ```
 
-No skip, no warning and no hint. `plan`, `apply`, `import` and `doctor` all read `patches/` in the project folder, so the same fix applies to all of them. Commit `patches/` so the people and the CI jobs that share your project get the fix as well.
+No skip, no warning and no hint. `plan`, `apply`, `import` and `doctor` all read `patches/` in the project folder, so the same fix applies to all of them. A property a patch adds is not in the editor's schema until you run `rollout schema --out rollout.schema.json` again: see [Editor support](project-file.md#editor-support). Commit `patches/` so the people and the CI jobs that share your project get the fix as well.
 
 ## A false alarm: the field is missing because it is not set
 

@@ -9,6 +9,16 @@ use rollout_engine::{AuthMode, Environment, Project};
 use serde_json::Map;
 
 const PLACEHOLDER: &str = "YOUR_UNIVERSE_ID";
+
+/// The first line of a new `rollout.yml`: the editor's language server (Red Hat's YAML extension) reads it and checks the
+/// file against the schema of the version of rollout that wrote it, so the schema is the one that version reads. The
+/// version is the crate's, taken when rollout is built.
+const SCHEMA_LINE: &str = concat!(
+    "# yaml-language-server: $schema=https://raw.githubusercontent.com/nightcycle/rollout/v",
+    env!("CARGO_PKG_VERSION"),
+    "/schema/rollout.schema.json\n"
+);
+
 const EXAMPLES: &str = r#"
 # auth: key-only # Reject properties that require a .ROBLOSECURITY cookie.
 
@@ -93,7 +103,7 @@ fn starter(environment: &str, universe: &str) -> Result<String, String> {
         .to_yaml_string()
         .map_err(|error| error.to_string())?;
     Ok(format!(
-        "# Starting from an existing experience? Use `rollout import` instead.\n{environment}{STATE}{EXAMPLES}"
+        "{SCHEMA_LINE}# Starting from an existing experience? Use `rollout import` instead.\n{environment}{STATE}{EXAMPLES}"
     ))
 }
 

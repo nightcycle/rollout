@@ -1,0 +1,22 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "<name>.translatorGroups.yml",
+  "description": "A group whose members may translate the experience. Several resources: a map from label to properties, as it is written under `translatorGroups` in rollout.yml.",
+  "type": [
+    "object",
+    "null"
+  ],
+  "additionalProperties": {
+    "type": [
+      "object",
+      "null"
+    ],
+    "properties": {
+      "name": {
+        "description": "string. 🍪 needs a cookie to read. Read-only: rollout cannot write it; leave it out.",
+        "not": {}
+      }
+    },
+    "additionalProperties": false
+  }
+}

@@ -1,0 +1,63 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "<name>.localizationEntries.yml",
+  "description": "An entry of a localization table: a piece of text the game shows, with its translations. Several resources: a map from label to properties, as it is written under `localizationEntries` in rollout.yml.",
+  "type": [
+    "object",
+    "null"
+  ],
+  "additionalProperties": {
+    "type": [
+      "object",
+      "null"
+    ],
+    "properties": {
+      "table": {
+        "description": "uuid.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "key": {
+        "description": "string.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "context": {
+        "description": "string.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "source": {
+        "description": "string.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "example": {
+        "description": "string.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "translations": {
+        "description": "json (a whole value, never null).",
+        "type": "object",
+        "additionalProperties": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    },
+    "additionalProperties": false
+  }
+}

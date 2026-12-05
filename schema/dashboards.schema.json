@@ -1,0 +1,53 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "<name>.dashboards.yml",
+  "description": "An experience's custom analytics dashboard, with scalar metadata and an inline published document. Several resources: a map from label to properties, as it is written under `dashboards` in rollout.yml.",
+  "type": [
+    "object",
+    "null"
+  ],
+  "additionalProperties": {
+    "type": [
+      "object",
+      "null"
+    ],
+    "properties": {
+      "name": {
+        "description": "string.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "description": {
+        "description": "string.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "isPinned": {
+        "description": "boolean.",
+        "type": [
+          "boolean",
+          "null"
+        ]
+      },
+      "document": {
+        "description": "json (a whole value, never null).",
+        "type": [
+          "object",
+          "array",
+          "string",
+          "number",
+          "boolean"
+        ]
+      },
+      "latestPublishedVersion": {
+        "description": "string. Read-only: rollout cannot write it; leave it out.",
+        "not": {}
+      }
+    },
+    "additionalProperties": false
+  }
+}

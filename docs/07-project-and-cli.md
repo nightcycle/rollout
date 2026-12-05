@@ -44,12 +44,6 @@ experience:
     discord:
       title: Join the Discord
       uri: https://discord.gg/example
-  icon: marketing/icon.png
-
-thumbnails:
-  battle:
-    image: marketing/thumbnail-1.png
-    altText: Two ships exchanging cannon fire
 
 places:
   start:
@@ -96,7 +90,8 @@ Points to note:
 
 | Command | What it does |
 |---|---|
-| `rollout init` | Writes a starter `rollout.yml`. |
+| `rollout init` | Writes a starter `rollout.yml`, whose first line links the JSON Schema of this version of rollout, so VS Code can check the file. |
+| `rollout schema [--project <dir>] [--out <path>]` | Writes the JSON Schema of `rollout.yml` to standard output or `--out`, with the properties the project's own patch files add. Offline: no credentials, no state. Proposed; see "Editor support" in the project-file guide. |
 | `rollout import --universe <id> --env <name>` | Builds a project from a live experience: values into the file, files onto disk, bindings into state. |
 | `rollout plan` | Reads live values, compares them with the project, and prints the changes. Writes nothing. |
 | `rollout apply` | Prints a plan, asks for lower-case `yes` at a terminal, and applies that same plan. Use `--yes` without a terminal. No write has been checked against Roblox. |

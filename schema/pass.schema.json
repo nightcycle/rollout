@@ -1,0 +1,59 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "<name>.pass.yml",
+  "description": "A game pass sold in the experience. One resource, as it is written under a label in rollout.yml.",
+  "type": [
+    "object",
+    "null"
+  ],
+  "properties": {
+    "name": {
+      "description": "string.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "description": {
+      "description": "string.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "forSale": {
+      "description": "boolean.",
+      "type": [
+        "boolean",
+        "null"
+      ]
+    },
+    "price": {
+      "description": "integer.",
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "regionalPricing": {
+      "description": "boolean.",
+      "type": [
+        "boolean",
+        "null"
+      ]
+    },
+    "trial": {
+      "description": "boolean.",
+      "type": [
+        "boolean",
+        "null"
+      ]
+    },
+    "icon": {
+      "description": "file (a path, relative to the project folder), extension png.",
+      "type": "string",
+      "pattern": "\\S"
+    }
+  },
+  "additionalProperties": false
+}

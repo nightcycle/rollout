@@ -1,0 +1,47 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "<name>.languages.yml",
+  "description": "A language the experience is offered in, beside its source language. Several resources: a map from label to properties, as it is written under `languages` in rollout.yml.",
+  "type": [
+    "object",
+    "null"
+  ],
+  "additionalProperties": {
+    "type": [
+      "object",
+      "null"
+    ],
+    "properties": {
+      "name": {
+        "description": "string. 🍪 needs a cookie to read. Read-only: rollout cannot write it; leave it out.",
+        "not": {}
+      },
+      "automaticTranslation": {
+        "description": "boolean.",
+        "type": [
+          "boolean",
+          "null"
+        ]
+      },
+      "imageTranslation": {
+        "description": "boolean.",
+        "type": [
+          "boolean",
+          "null"
+        ]
+      },
+      "nameTranslation": {
+        "description": "boolean.",
+        "type": [
+          "boolean",
+          "null"
+        ]
+      },
+      "automaticTranslationAllowed": {
+        "description": "boolean. Read-only: rollout cannot write it; leave it out.",
+        "not": {}
+      }
+    },
+    "additionalProperties": false
+  }
+}

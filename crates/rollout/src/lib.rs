@@ -15,6 +15,7 @@ mod init;
 mod outputs;
 mod patch;
 mod plan;
+mod schema;
 mod spec;
 mod state;
 mod state_store;
@@ -58,6 +59,8 @@ enum Command {
     Spec(spec::SpecArgs),
     /// Check the built-in and project overlays.
     Patch(patch::PatchArgs),
+    /// Write the JSON Schema of rollout.yml, with this project's patch files in it, so an editor can check the file.
+    Schema(schema::SchemaArgs),
     /// Build or extend rollout.yml from live resource values and save the selected state store.
     Import(import::ImportArgs),
     /// Compare the project with the live experience and print the changes. Writes nothing.
@@ -279,6 +282,9 @@ async fn run_command<T: Transport, C: Clock>(
         Some(Command::Spec(args)) if !version => {
             return spec::run(args, out, err);
         }
+        Some(Command::Schema(args)) if !version => {
+            return schema::run(args, out, err);
+        }
         Some(Command::Apply(args)) if !version => {
             return Box::pin(apply::run(
                 args,
@@ -385,6 +391,7 @@ async fn run_command<T: Transport, C: Clock>(
         Some(
             Command::Init(_)
             | Command::Spec(_)
+            | Command::Schema(_)
             | Command::Plan(_)
             | Command::Import(_)
             | Command::Doctor(_)
@@ -402,6 +409,10 @@ async fn run_command<T: Transport, C: Clock>(
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+#[path = "../../rollout-resources/src/schema_validator.rs"]
+mod schema_validator;
 
 #[cfg(test)]
 mod include_tests;

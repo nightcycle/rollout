@@ -16,9 +16,10 @@ mod member;
 mod observe;
 mod plan;
 mod required;
+mod schema;
 mod writes;
 
-pub use builtin::{builtin, builtin_definition, builtin_with_patches};
+pub use builtin::{builtin, builtin_definition, builtin_description, builtin_with_patches};
 pub use contract::{ContractProblem, validate, validate_blocked_by};
 pub use definition::{
     AbsentOnlyIf, AsList, BlockedBy, CharClass, ConfirmEmpty, DEFAULT_OBSERVED_PAGES, Definition,
@@ -60,6 +61,7 @@ pub use plan::{
     update_targets, update_targets_in, wire_value, written_together,
 };
 pub use required::{MissingField, missing_required};
+pub use schema::{CookieFacts, fragment_schemas, project_schema, render_schema, write_targets};
 pub use writes::{
     Approval, BodyKind, Done, FixedValue, NothingToPublish, OrderDef, RemovalWarning, RemoveDef,
     ResetDef, TargetDef, ThenDef, UnknownWhen, WaitDef, WriteRef,
@@ -231,5 +233,9 @@ mod round44_tests;
 mod round46_tests;
 #[cfg(test)]
 mod round59_tests;
+#[cfg(test)]
+mod schema_tests;
+#[cfg(test)]
+mod schema_validator;
 #[cfg(test)]
 mod upload_wait_tests;

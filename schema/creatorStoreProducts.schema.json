@@ -1,0 +1,84 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "<name>.creatorStoreProducts.yml",
+  "description": "The distribution and base price of a Creator Store product, adopted by its ID. Several resources: a map from label to properties, as it is written under `creatorStoreProducts` in rollout.yml.",
+  "type": [
+    "object",
+    "null"
+  ],
+  "additionalProperties": {
+    "type": [
+      "object",
+      "null"
+    ],
+    "properties": {
+      "published": {
+        "description": "boolean.",
+        "type": [
+          "boolean",
+          "null"
+        ]
+      },
+      "basePrice": {
+        "type": "object",
+        "properties": {
+          "currencyCode": {
+            "description": "string.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "quantity": {
+            "type": "object",
+            "properties": {
+              "significand": {
+                "description": "integer.",
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "exponent": {
+                "description": "integer.",
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              }
+            },
+            "additionalProperties": false
+          }
+        },
+        "additionalProperties": false
+      },
+      "assetId": {
+        "description": "string. Read-only: rollout cannot write it; leave it out.",
+        "not": {}
+      },
+      "purchasable": {
+        "description": "boolean. Read-only: rollout cannot write it; leave it out.",
+        "not": {}
+      },
+      "seller": {
+        "type": "object",
+        "properties": {
+          "user": {
+            "description": "string. Read-only: rollout cannot write it; leave it out.",
+            "not": {}
+          },
+          "group": {
+            "description": "string. Read-only: rollout cannot write it; leave it out.",
+            "not": {}
+          }
+        },
+        "additionalProperties": false
+      },
+      "restrictions": {
+        "description": "json (a whole value, never null). Read-only: rollout cannot write it; leave it out.",
+        "not": {}
+      }
+    },
+    "additionalProperties": false
+  }
+}

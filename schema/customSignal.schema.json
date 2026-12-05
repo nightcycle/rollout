@@ -1,0 +1,255 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "<name>.customSignal.yml",
+  "description": "A custom signal of a matchmaking scoring configuration: how one attribute of the players and the servers is compared. Its weight is the configuration's to set (`customSignalWeights`), and is only reported here. One resource, as it is written under a label in rollout.yml.",
+  "type": [
+    "object",
+    "null"
+  ],
+  "properties": {
+    "scoringConfiguration": {
+      "description": "string.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "name": {
+      "description": "string.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "type": {
+      "description": "enum: Invalid, PlayerCategorical, ServerCategorical, ServerNumerical, PlayerNumerical.",
+      "anyOf": [
+        {
+          "enum": [
+            "Invalid",
+            "PlayerCategorical",
+            "ServerCategorical",
+            "ServerNumerical",
+            "PlayerNumerical"
+          ]
+        },
+        {
+          "type": "string",
+          "pattern": "^[iI][nN][vV][aA][lL][iI][dD]$|^[pP][lL][aA][yY][eE][rR][cC][aA][tT][eE][gG][oO][rR][iI][cC][aA][lL]$|^[sS][eE][rR][vV][eE][rR][cC][aA][tT][eE][gG][oO][rR][iI][cC][aA][lL]$|^[sS][eE][rR][vV][eE][rR][nN][uU][mM][eE][rR][iI][cC][aA][lL]$|^[pP][lL][aA][yY][eE][rR][nN][uU][mM][eE][rR][iI][cC][aA][lL]$"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "weight": {
+      "description": "number. Read-only: rollout cannot write it; leave it out. A signal's weight is set under its scoring configuration, in `customSignalWeights`, by the signal's name: Roblox ignores the weight in the signal's own calls.",
+      "not": {}
+    },
+    "description": {
+      "description": "string.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "playerCategorical": {
+      "type": "object",
+      "properties": {
+        "playerAttribute": {
+          "description": "string.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "curve": {
+          "description": "enum: Invalid, PositiveLinear, NegativeLinear.",
+          "anyOf": [
+            {
+              "enum": [
+                "Invalid",
+                "PositiveLinear",
+                "NegativeLinear"
+              ]
+            },
+            {
+              "type": "string",
+              "pattern": "^[iI][nN][vV][aA][lL][iI][dD]$|^[pP][oO][sS][iI][tT][iI][vV][eE][lL][iI][nN][eE][aA][rR]$|^[nN][eE][gG][aA][tT][iI][vV][eE][lL][iI][nN][eE][aA][rR]$"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "serverCategorical": {
+      "type": "object",
+      "properties": {
+        "serverAttribute": {
+          "description": "string.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "playerAttribute": {
+          "description": "string.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "comparison": {
+          "description": "enum: Invalid, EqualityToPlayer, EqualityToConstant.",
+          "anyOf": [
+            {
+              "enum": [
+                "Invalid",
+                "EqualityToPlayer",
+                "EqualityToConstant"
+              ]
+            },
+            {
+              "type": "string",
+              "pattern": "^[iI][nN][vV][aA][lL][iI][dD]$|^[eE][qQ][uU][aA][lL][iI][tT][yY][tT][oO][pP][lL][aA][yY][eE][rR]$|^[eE][qQ][uU][aA][lL][iI][tT][yY][tT][oO][cC][oO][nN][sS][tT][aA][nN][tT]$"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "constant": {
+          "description": "string.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "serverNumerical": {
+      "type": "object",
+      "properties": {
+        "serverAttribute": {
+          "description": "string.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "playerAttribute": {
+          "description": "string.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "comparison": {
+          "description": "enum: Invalid, AbsoluteDifferentToPlayer, AbsoluteDifferentToConstant.",
+          "anyOf": [
+            {
+              "enum": [
+                "Invalid",
+                "AbsoluteDifferentToPlayer",
+                "AbsoluteDifferentToConstant"
+              ]
+            },
+            {
+              "type": "string",
+              "pattern": "^[iI][nN][vV][aA][lL][iI][dD]$|^[aA][bB][sS][oO][lL][uU][tT][eE][dD][iI][fF][fF][eE][rR][eE][nN][tT][tT][oO][pP][lL][aA][yY][eE][rR]$|^[aA][bB][sS][oO][lL][uU][tT][eE][dD][iI][fF][fF][eE][rR][eE][nN][tT][tT][oO][cC][oO][nN][sS][tT][aA][nN][tT]$"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "maxRelevantDifference": {
+          "description": "number.",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "constant": {
+          "description": "number.",
+          "type": [
+            "number",
+            "null"
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "playerNumerical": {
+      "type": "object",
+      "properties": {
+        "playerAttribute": {
+          "description": "string.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "aggregation": {
+          "description": "enum: Invalid, Average, Median, Sum.",
+          "anyOf": [
+            {
+              "enum": [
+                "Invalid",
+                "Average",
+                "Median",
+                "Sum"
+              ]
+            },
+            {
+              "type": "string",
+              "pattern": "^[iI][nN][vV][aA][lL][iI][dD]$|^[aA][vV][eE][rR][aA][gG][eE]$|^[mM][eE][dD][iI][aA][nN]$|^[sS][uU][mM]$"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "comparison": {
+          "description": "enum: Invalid, AbsoluteDifferentToPlayer, AbsoluteDifferentToConstant.",
+          "anyOf": [
+            {
+              "enum": [
+                "Invalid",
+                "AbsoluteDifferentToPlayer",
+                "AbsoluteDifferentToConstant"
+              ]
+            },
+            {
+              "type": "string",
+              "pattern": "^[iI][nN][vV][aA][lL][iI][dD]$|^[aA][bB][sS][oO][lL][uU][tT][eE][dD][iI][fF][fF][eE][rR][eE][nN][tT][tT][oO][pP][lL][aA][yY][eE][rR]$|^[aA][bB][sS][oO][lL][uU][tT][eE][dD][iI][fF][fF][eE][rR][eE][nN][tT][tT][oO][cC][oO][nN][sS][tT][aA][nN][tT]$"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "maxRelevantDifference": {
+          "description": "number.",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "constant": {
+          "description": "number.",
+          "type": [
+            "number",
+            "null"
+          ]
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  "additionalProperties": false
+}
