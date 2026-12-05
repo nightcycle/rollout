@@ -1,6 +1,6 @@
 # Status
 
-Last updated: 2026-12-05 16:37
+Last updated: 2026-12-05 17:24
 
 ## Progress
 
@@ -51,7 +51,7 @@ The live results are in `docs/09-verification.md`.
 
 | Work | Implementer | Milestone | Started |
 |---|---|---|---|
-| Round 64: the fiftieth reading's fixes (F1, F2, L3, L9, the documents) and a clearer message for a misplaced `$json` | Claude Sonnet (worker, own worktree) | M9 | 2026-12-05 16:37 |
+| The fifty-first reading: rounds 63 and 64 (`3067142`), against the fiftieth's release bar, before 0.8.0 | Claude Opus (reviewer) | M9 | 2026-12-05 17:24 |
 
 ## Next
 
@@ -108,6 +108,7 @@ Newest first. One line per handoff.
 
 | Date | Agent | What changed | For the next agent |
 |---|---|---|---|
+| 2026-12-05 17:24 | Claude (director) | Round 64 committed after the gate (`3067142`, 4,890 tests). F1: a file's extension is judged only when the plan would send it, so the `file.bin` import names an asset's download no longer stops a plan. F2: a refused file change of a bound item names `rollout state bind <address> <id> --file-is-current`. L3: a Place's file change is allowed through `assets` (`.rbxl`, `.rbxlx`, not run live). L9: import keeps the schema line, and starts a new `rollout.yml` with it. Also a message for `$json` on a group of properties, and documents for L1 and L8. The fifty-first reading started on a snapshot of `3067142`. | The director's live check of round 64 is next, reads only, with local state in a scratch project. Then, if the reading passes, 0.8.0. |
 | 2026-12-05 16:37 | Claude (director) | **The fiftieth reading found one blocker; 0.8.0 is held.** F1: the extension check of round 62 judges every asset file as the project is read, and `rollout import` names an asset's download `file.bin`, so a project that adopted an asset the documented way plans clean under 0.7.0 and is refused by 0.8.0. F2: a file refusal's advice can create a second asset. Limits L1, L3, L7, L8 and L9. No regression: the r49 sweep and the old repros give the forty-ninth's results. All in `docs/09`. **Round 63 committed** (`c497291`, gate 4,874 tests) and run on the sandbox, reads only: the config's entries and rules from files plan with no changes; a missing file stops the plan before any read. Round 63 goes into 0.8.0, read with round 64 by the fifty-first reading, since it changes nothing for a project without `$json`. M8 moved to 95%. | Round 64 is briefed with the fixes. The reading's repros are under `target/w-c/review/fiftieth/` (`r50_tests.rs`, `r50_cli_tests.rs`). |
 | 2026-12-05 15:55 | Claude (director) | Round 63 started in a worktree of its own, beside the fiftieth reading: `{ $json: <path> }` as the whole value of any `json` property, resolved at load as `$include` is, written back as written by import, accepted by the schema. Not in 0.8.0. | Its live check is reads only: the sandbox's config entries moved into a file, and a plan with no changes. |
 | 2026-12-05 15:50 | Claude (director) | The fiftieth reading started at 15:49 (Claude Opus, on a snapshot of `0af1ce4` under `target/w-c/review/fiftieth/`, the brief kept outside the repository): everything since 0.7.0 against a release bar like the forty-ninth's, widened to creates, removals, uploads, false refusals and the cookie. `docs/14` rows 13 and 14 now say they were listed live (empty lists). STATUS's Next and M9's row say what is left. | Waiting on the reading. The CHANGELOG's 0.8.0 section is drafted meanwhile and committed with the version bump, after the reading's findings are settled, so that it describes what is released. |
