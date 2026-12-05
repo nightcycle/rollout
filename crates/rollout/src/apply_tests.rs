@@ -1622,6 +1622,7 @@ fn report_formats_every_outcome_and_partial_failure() {
         written: vec![],
         unconfirmed: vec![],
         skipped: vec![],
+        held: vec![],
         notes: vec![],
         error: None,
     };
@@ -1660,6 +1661,55 @@ fn report_formats_every_outcome_and_partial_failure() {
 }
 
 #[test]
+fn a_change_held_at_apply_is_counted_in_the_summary_and_ends_the_report_with_what_to_do() {
+    use rollout_engine::{ApplyReport, Outcome, ResourceResult, Skipped};
+    let held = Skipped {
+        name: "entries".to_owned(),
+        reason: "held: entries read empty just before the call and was not confirmed 10 seconds later; run again.".to_owned(),
+    };
+    let report = ApplyReport {
+        resources: vec![ResourceResult {
+            address: "configs.DataStoresConfig".to_owned(),
+            kind: "config".to_owned(),
+            id: Some("DataStoresConfig".to_owned()),
+            outcome: Outcome::Skipped,
+            written: vec![],
+            unconfirmed: vec![],
+            skipped: vec![held.clone()],
+            held: vec![held],
+            notes: vec![],
+            error: None,
+        }],
+        orders: vec![],
+        warnings: rollout_lenient::Warnings::new(),
+        state_saves: 0,
+    };
+    assert!(!report.succeeded());
+    let mut out = Vec::new();
+    crate::apply::print_summary(&report, &mut out);
+    let text = String::from_utf8(out).unwrap();
+    assert!(
+        text.starts_with(
+            "Apply complete: 0 created, 0 replaced, 0 updated, 0 removed, 1 skipped, 0 failed, 1 held.
+"
+        ),
+        "{text}"
+    );
+    let last = text.lines().last().unwrap_or_default();
+    assert!(
+        last.starts_with("1 change(s)")
+            && last.contains("held")
+            && last.contains("run rollout apply again"),
+        "{text}"
+    );
+    assert_eq!(report.to_json()["succeeded"], json!(false));
+    assert_eq!(
+        report.to_json()["resources"][0]["held"][0]["name"],
+        json!("entries")
+    );
+}
+
+#[test]
 fn the_report_prints_the_notes_of_a_resource_below_what_was_written() {
     use rollout_engine::{ApplyReport, Note, Outcome, ResourceResult};
     let report = ApplyReport {
@@ -1671,6 +1721,7 @@ fn the_report_prints_the_notes_of_a_resource_below_what_was_written() {
             written: vec!["budget.amountMicros".to_owned()],
             unconfirmed: vec![],
             skipped: vec![],
+            held: vec![],
             notes: vec![Note {
                 name: "budget.amountMicros".to_owned(),
                 text: "scheduled: takes effect at 2026-12-02T08:00:00Z".to_owned(),
@@ -1900,6 +1951,7 @@ fn replacements_and_order_writes_are_printed_and_counted() {
         written: vec![],
         unconfirmed: vec![],
         skipped: vec![],
+        held: vec![],
         notes: vec![],
         error: None,
     };

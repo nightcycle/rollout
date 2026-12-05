@@ -3,7 +3,7 @@
 use serde_json::{Map, Value};
 use thiserror::Error;
 
-use crate::desired::{canonical_json, normalize_desired};
+use crate::desired::{canonical_json, normalize_desired, normalize_observed};
 use crate::helpers::context_text;
 use crate::member::{ID_SEGMENT, ONLY_SEGMENT, id_segments, split_id_segment};
 use crate::writes::{
@@ -52,6 +52,94 @@ pub struct Definition {
     pub only_when: Vec<WriteGuard>,
     /// A read value that says the item is no longer on Roblox ("An item that is gone" in `docs/13`).
     pub gone_when: Option<GoneWhen>,
+    /// A read value that says a finished item is one Roblox keeps and rollout stops managing: taken out of the
+    /// project, it is only forgotten, with nothing sent ("An item that is finished" in `docs/13`). A condition as
+    /// `only-when`'s are; `unset-passes` is not used.
+    pub forget_when: Option<WriteGuard>,
+    /// What Roblox refuses a whole write of this kind while it holds, and how the kind is changed in part meanwhile
+    /// ("A write that is refused while another item runs" in `docs/13`).
+    pub blocked_by: Option<BlockedBy>,
+}
+
+/// One thing the draft is compared with the published config by: the draft holds it as `draft` says, the published
+/// config as `published` says, and they are equal when the values are (an absent or null one, `{}` and `[]` are the
+/// same: nothing).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DraftCompare {
+    /// Pointer in the draft's read.
+    pub draft: String,
+    /// Pointer in the published read.
+    pub published: String,
+    /// The draft wraps each member of a map in an object, and the value is at this pointer in it (`/value`).
+    pub each: Option<String>,
+    /// A property of the kind whose partial call changes this: the draft after the call is the published config with
+    /// those changes.
+    pub property: Option<String>,
+}
+
+/// What a kind's `blocked-by` says: which items of another kind block a whole write of this kind's items, which
+/// entries they use, which call is made in part instead, and what to check before it ("A write that is refused while
+/// another item runs" in `docs/13`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct BlockedBy {
+    /// The kind whose items block (`experiment`). Its definition is the project's: its list, its reads.
+    pub kind: String,
+    /// The IDs of this kind's items it applies to (`InExperienceConfig`); no other item is ever blocked.
+    pub repositories: Vec<String>,
+    /// A row of the other kind's list is a blocker when the value at `at` is one of `is` (the wire form).
+    pub running_at: String,
+    pub running_is: Vec<String>,
+    /// The properties of the other kind that hold the elements which use an entry, and the pointer in an element to the
+    /// key of the entry it uses.
+    pub uses_from: Vec<String>,
+    pub uses_key: String,
+    /// The map property of this kind whose keys a blocker uses (`entries`).
+    pub property: String,
+    /// The update target a blocked item is not written by (`overwrite`), and the one that is called in its place (`patch`).
+    pub whole: String,
+    pub partial: String,
+    /// What the partial call merges into: the source read for it, and the sentence.
+    pub draft_source: String,
+    pub draft_text: String,
+    /// The statuses of the draft's read that mean there is no draft, which is a draft with nothing pending (`404`).
+    pub draft_absent_on: Vec<u16>,
+    /// The body fields of the partial call that are left out when there is no draft (the draft's hash, which there is
+    /// none to quote).
+    pub draft_omit_when_absent: Vec<String>,
+    /// The source the draft is compared with (the published config), and what is compared.
+    pub draft_against: String,
+    pub draft_compare: Vec<DraftCompare>,
+    /// A property of the other kind and the values a plan's change to it ends the block with (`state`: `completed`): the
+    /// other kind's item goes before this kind's updates, and no longer blocks them.
+    pub freed_property: String,
+    pub freed_is: Vec<Value>,
+    /// What keeps a winner (`kept`): the state of an item of the other kind that a completion has rolled out, and where
+    /// the variants name the key and the value that was published. `None` for a kind that does not say.
+    pub kept: Option<KeptWinner>,
+    /// How many seconds a whole call waits before it reads again to confirm a carried value that reads empty
+    /// (`confirm-empty-after`, "A carried value that reads empty" in `docs/13`).
+    pub confirm_empty_after: u64,
+    /// Roblox's own words for the refusal, and what is not known of the rest (a property the partial call does not carry).
+    pub text: String,
+    pub doubt: String,
+}
+
+/// What `blocked-by.kept` says ("A winner a completion rolled out" in `docs/13`): an item of the other kind that Roblox
+/// reports in one of these states has rolled out the winning variant's entry, and the project's own value for that key
+/// does not undo it without a person saying so.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KeptWinner {
+    /// A row of the other kind's list is a finished one when the value at `completed_at` is one of `completed_is` (the
+    /// wire form).
+    pub completed_at: String,
+    pub completed_is: Vec<String>,
+    /// Pointer, inside a variant (an element of `uses.from`), to the flag that says it is the baseline: a baseline
+    /// publishes nothing.
+    pub baseline: String,
+    /// Pointer, inside a variant, to the value it publishes at its key (`uses.key`).
+    pub value: String,
+    /// One sentence saying why rollout keeps it, shown after the hold.
+    pub text: String,
 }
 
 /// One condition of a kind's `only-when`: a property read from Roblox, the values it may have for a
@@ -184,6 +272,50 @@ pub struct SourceDef {
     pub params: Vec<(String, ParamValue)>,
     pub anonymous: bool,
     pub optional: bool,
+    /// Where in the response the version of what it describes is (`version-at`, "A read whose version goes backwards" in
+    /// `docs/13`): a whole number that never goes down. A response with none there, or a lower one than the run has
+    /// already seen for the same item, is not read.
+    pub version_at: Option<String>,
+    /// A response that answers with nothing at every one of these pointers is read once more after a wait, and the later
+    /// read is the one used (`confirm-empty`, "A read that answers empty" in `docs/13`).
+    pub confirm_empty: Option<ConfirmEmpty>,
+    /// A second call that has to agree before this read's 404 is believed (`absent-only-if`, "An item that is never gone" in
+    /// `docs/13`): the answer 404 says the item is not there only when this call says so too. A kind whose items cannot be
+    /// removed (a config) has one, so that a 404 Roblox gives for an item it has is not taken for a gap to fill.
+    pub absent_only_if: Option<AbsentOnlyIf>,
+}
+
+/// `read.<source>.absent-only-if`: `{ op, params, items }`. When the source answers 404, `op` is called, and `items` points
+/// at the list in its response. The 404 is believed when `op` answers 404 or its list is empty or missing; it is not when
+/// the list has a member; and when `op` cannot be read, nothing is known. Of the config, the revision list of its repository.
+#[derive(Debug, Clone, PartialEq)]
+pub struct AbsentOnlyIf {
+    pub op: String,
+    pub params: Vec<(String, ParamValue)>,
+    pub items: String,
+}
+
+/// `read.<source>.confirm-empty`: `{ at: [pointers], after: seconds }`. A response is *empty* when the value at every
+/// pointer is absent, `null`, an empty map or an empty list. One answer of that kind was seen live on 2026-12-04 (a 200
+/// with `entries: {}` and `conditionalRules: null`), so rollout never uses it before it has read again.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConfirmEmpty {
+    pub at: Vec<String>,
+    pub after: u64,
+}
+
+impl ConfirmEmpty {
+    /// Whether `response` has nothing at any of the pointers: absent, `null`, `{}` or `[]`.
+    pub fn is_empty(&self, response: &Value) -> bool {
+        self.at
+            .iter()
+            .all(|pointer| match response.pointer(pointer) {
+                None | Some(Value::Null) => true,
+                Some(Value::Object(map)) => map.is_empty(),
+                Some(Value::Array(list)) => list.is_empty(),
+                Some(_) => false,
+            })
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -221,6 +353,9 @@ pub struct ListDef {
     /// The kind's `id` is `pieces`: the ID is the pieces escaped and joined, a piece may be empty, and
     /// the ID can be taken apart again. Set when the definition is loaded, from the top-level key.
     pub pieces: bool,
+    /// A list that yields no item at all is read once more after a wait where a blocked write's survey needs a winner to be
+    /// seen (`list.confirm-empty`, "A read that answers empty" in `docs/13`). `at` is the list's `items`.
+    pub confirm_empty: Option<ConfirmEmpty>,
 }
 
 /// What `list.scope` says ("A list made for each value" in `docs/13`): the list is made once for each
@@ -555,6 +690,13 @@ pub struct PropertyDef {
     /// Roblox assigns" in `docs/13`), as paths within an item (`variantMeta/variantId`): when the project leaves one
     /// out of an item, what Roblox has for it, whatever it is, is no change.
     pub assigned: Vec<String>,
+    /// A `json` list of names whose elements are kept only while the same read still has what they name ("A name with
+    /// nothing behind it" in `docs/13`): an element that names no member of the object at this pointer (of a source the
+    /// property reads, so the same response) is left out of what is read, as Roblox's own publish leaves it out.
+    pub names_in: Option<ReadRef>,
+    /// What each member of this `json` map must have to be sent ("A rule with nothing in it" in `docs/13`): a project
+    /// value with a member that lacks it is not sent, and neither is any property it names.
+    pub members_need: Option<MembersNeed>,
     /// What the value must be before it is sent ("A rule a value must meet" in `docs/13`), judged
     /// for a value the plan would send (a create, or a value that differs from Roblox's), not for one equal to what Roblox has.
     pub check: Option<ValueRule>,
@@ -572,6 +714,66 @@ pub struct PropertyDef {
     /// The map is kept by Roblox as a list of objects, one for each entry ("A map kept as a list" in
     /// `docs/13`): what it reads is turned into a map, and what it writes into a list.
     pub as_list: Option<AsList>,
+    /// Values of a property that chooses its call with `write-when` for which no call is made: each is held,
+    /// with the sentence that says why (`write-when: { draft: { hold: "..." } }`, "A value that no call writes"
+    /// in `docs/13`). Empty for any other property.
+    pub write_hold: Vec<(Value, String)>,
+    /// `input-for: <property>`: this property is a value for the call that the named property's `write-when`
+    /// chooses, never a change of its own ("A value for the call another property chooses" in `docs/13`).
+    pub input_for: Option<String>,
+    /// `optional: true`, with `input-for`: the call is made without it when the project does not set it.
+    pub optional: bool,
+    /// `translate`, with `input-for`: the value the project writes names something Roblox's own read shows, and the
+    /// call carries what that read pairs it with.
+    pub translate: Option<Translate>,
+    /// `when-left-out`, with `input-for` and `optional`: what the plan says of the call when the project leaves the
+    /// value out (`stopped with no winner: no variant is rolled out`).
+    pub when_left_out: Option<String>,
+    /// `held-when-changed`, with `input-for` and a `read`: the sentence that holds the project's value when the
+    /// property that chooses the call already reads the value the project asks for and this one differs from what
+    /// Roblox has ("A value that is held once the call is made" in `docs/13`).
+    pub held_when_changed: Option<String>,
+    /// `moves-on`: the order the values of the property move in on Roblox, each step a list of values that are the
+    /// same step (`draft`, `scheduled`, `running`, then `completed` and `cancelled` together). A value that Roblox
+    /// has reached in a later step than the project's is nothing to write, and the plan says so as information
+    /// ("A value the item has moved past" in `docs/13`). Empty for a property that does not say.
+    pub moves_on: Vec<Vec<Value>>,
+}
+
+/// What a property's `translate` says ("A value for the call another property chooses" in `docs/13`): the project
+/// writes a label, and the call carries the ID that Roblox's read of the item pairs with it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Translate {
+    /// The properties, of the same kind, whose live values are lists of objects: the label is looked for in each,
+    /// in this order (an in-game experiment's variants, then a matchmaking experiment's).
+    pub from: Vec<String>,
+    /// Pointer, inside one object of the list, to the text the project's value is matched with.
+    pub label: String,
+    /// Pointer, inside the same object, to the value the call carries.
+    pub take: String,
+    /// What the value is called, for the plan to show it beside the label (`variant`: `other (variant 9002)`).
+    pub called: Option<String>,
+    /// What the call does with the entry the label names, besides what it carries (`publishes`).
+    pub publishes: Option<Publishes>,
+}
+
+/// What a `translate` says the call does with the entry the label names: Roblox writes the entry's value to a map
+/// of another kind of the project, as a completion publishes the winning variant's config entry ("A call that
+/// publishes an entry" in `docs/13`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Publishes {
+    /// Pointer, inside the entry, to the key the call writes.
+    pub key: String,
+    /// Pointer, inside the entry, to the value it writes at the key. An entry with no value there publishes none.
+    pub value: String,
+    /// The kind of the item that holds the map, and the label the project gives that item (`config`,
+    /// `InExperienceConfig`).
+    pub kind: String,
+    pub label: String,
+    /// The property of that kind that is the map.
+    pub property: String,
+    /// One sentence saying why rollout says this, shown after what the plan says.
+    pub text: String,
 }
 
 /// What a property's `as-list` says ("A map kept as a list" in `docs/13`): where each object of the
@@ -724,6 +926,15 @@ impl PropertyDef {
             _ if self.read.is_empty() => Grade::None,
             _ => Grade::Full,
         }
+    }
+
+    /// The step of the property's `moves-on` order that `value` is in, counted from 0, or `None` when the property
+    /// has no order or the value is not in it.
+    pub fn step_of(&self, value: &Value) -> Option<usize> {
+        self.moves_on.iter().position(|step| {
+            step.iter()
+                .any(|listed| crate::desired::value_eq(listed, value))
+        })
     }
 
     /// Whether anything writes this property: a `write`, a `write-when` or a flag member's write,
@@ -1619,6 +1830,8 @@ fn parse_definition(value: &Value) -> Parsed<Definition> {
     let observed_value = o.raw("observed");
     let only_when_value = o.raw("only-when");
     let gone_when_value = o.raw("gone-when");
+    let forget_when_value = o.raw("forget-when");
+    let blocked_by_value = o.raw("blocked-by");
     let example_label = match o.raw("example-label") {
         None => None,
         Some(Value::String(text)) => Some(text.clone()),
@@ -1679,8 +1892,8 @@ fn parse_definition(value: &Value) -> Parsed<Definition> {
         Some(v) => parse_context(v)?,
         None => Vec::new(),
     };
-    let create = create_value.map(parse_create).transpose()?;
-    let update = update_value
+    let mut create = create_value.map(parse_create).transpose()?;
+    let mut update = update_value
         .map(parse_update)
         .transpose()?
         .unwrap_or_default();
@@ -1696,6 +1909,9 @@ fn parse_definition(value: &Value) -> Parsed<Definition> {
         )?,
     };
     check_sent_with(&properties)?;
+    parse_target_guards(update_value, &mut update, &properties)?;
+    parse_starts_as(create_value, create.as_mut(), &properties)?;
+    check_inputs(&properties, &update)?;
     // A create that makes the new item's ID of the project's values makes the ID the list gives it, or
     // every create would bind an ID that no list shows.
     if let (Some(create), Some(list)) = (&create, &list)
@@ -1742,6 +1958,20 @@ fn parse_definition(value: &Value) -> Parsed<Definition> {
     let gone_when = gone_when_value
         .map(|v| parse_gone_when(v, &properties))
         .transpose()?;
+    let forget_when = forget_when_value
+        .map(|v| parse_condition(v, &properties, "forget-when"))
+        .transpose()?;
+    if let Some(forget) = &forget_when
+        && forget.unset_passes
+    {
+        return invalid(
+            "forget-when.unset-passes",
+            "a finished item is told by a value Roblox gives, so `unset-passes` has no meaning here",
+        );
+    }
+    let blocked_by = blocked_by_value
+        .map(|v| parse_blocked_by(v, &properties, &update, &read))
+        .transpose()?;
     let definition = Definition {
         kind,
         section,
@@ -1761,7 +1991,22 @@ fn parse_definition(value: &Value) -> Parsed<Definition> {
         observed,
         only_when,
         gone_when,
+        forget_when,
+        blocked_by,
     };
+    if let Some((name, _)) = definition
+        .read
+        .iter()
+        .find(|(_, source)| source.absent_only_if.is_some())
+        && (definition.create.is_none()
+            || definition.singleton
+            || definition.read.iter().any(|(n, s)| n == name && s.optional))
+    {
+        return invalid(
+            join(&join("read", name), "absent-only-if"),
+            "is for a kind whose items are made by a `create`, found by a read that is not `optional`, and not a singleton: it says a 404 for the item is believed only when a second call agrees, and a create is sent only then",
+        );
+    }
     if let Some(problem) = write_guard_problems(&definition).into_iter().next() {
         return invalid(problem.location, problem.message);
     }
@@ -1930,7 +2175,20 @@ fn parse_list(value: &Value) -> Parsed<ListDef> {
     let except_value = o.raw("except");
     let scope_loc = o.at("scope");
     let scope_value = o.raw("scope");
+    let confirm_loc = o.at("confirm-empty");
+    let confirm_value = o.raw("confirm-empty");
     o.finish()?;
+    let confirm_empty = confirm_value
+        .map(|value| parse_confirm_empty(value, &confirm_loc))
+        .transpose()?;
+    if let Some(confirm) = &confirm_empty
+        && confirm.at.iter().any(|pointer| *pointer != items)
+    {
+        return invalid(
+            join(&confirm_loc, "at"),
+            "a list's `confirm-empty` is read at the list's `items` pointer: the list is empty when it yields no item",
+        );
+    }
     let scope = scope_value
         .map(|v| parse_scope(v, &scope_loc))
         .transpose()?;
@@ -2066,6 +2324,7 @@ fn parse_list(value: &Value) -> Parsed<ListDef> {
         scope,
         // The definition sets it from its top-level `id`, which the list does not know.
         pieces: false,
+        confirm_empty,
     })
 }
 
@@ -2190,6 +2449,12 @@ impl WriteGuard {
                 None
             }
             Observed::Known(Value::Null) | Observed::Absent if self.unset_passes => None,
+            // A sentence that says `{found}` is the whole hold, worded as the call it holds ("rollout starts an
+            // experiment only from a draft, and this one is completed: ..."): the guard's own words come first
+            // only for a sentence that does not.
+            Observed::Known(Value::Null) | Observed::Absent if self.speaks_for_itself() => {
+                Some(format!("held: {}", self.said("not set on Roblox")))
+            }
             Observed::Known(Value::Null) | Observed::Absent => Some(format!(
                 "held: {} is not set on Roblox, and rollout writes only while it is {wanted}: {}",
                 self.property, self.text
@@ -2199,6 +2464,9 @@ impl WriteGuard {
                     Value::String(text) => text.clone(),
                     other => other.to_string(),
                 };
+                if self.speaks_for_itself() {
+                    return Some(format!("held: {}", self.said(&found)));
+                }
                 Some(format!(
                     "held: {} is {found}, and rollout writes only while it is {wanted}: {}",
                     self.property, self.text
@@ -2206,10 +2474,36 @@ impl WriteGuard {
             }
             Observed::Unknown => Some(format!(
                 "held: {} could not be read, so rollout cannot tell whether it is {wanted}, and it writes nothing it cannot judge: {}",
-                self.property, self.text
+                self.property,
+                self.said("unreadable")
             )),
         }
     }
+
+    /// Whether the sentence says where the value read goes in it (`{found}`).
+    fn speaks_for_itself(&self) -> bool {
+        self.text.contains(FOUND)
+    }
+
+    /// The sentence, with the value read put where it says `{found}`.
+    fn said(&self, found: &str) -> String {
+        self.text.replace(FOUND, found)
+    }
+}
+
+/// Where a condition's sentence says the value the property was read as goes.
+const FOUND: &str = "{found}";
+
+/// What is wrong with the braces of a condition's sentence: `{found}` is the one place it may name, and a brace that
+/// is not part of it would be shown as it stands.
+pub(crate) fn placeholder_problem(text: &str) -> Option<String> {
+    let stripped = text.replace(FOUND, "");
+    if stripped.contains('{') || stripped.contains('}') {
+        return Some(
+            "a sentence may use `{found}` for the value Roblox has, and no other brace".to_owned(),
+        );
+    }
+    None
 }
 
 impl GoneWhen {
@@ -2248,6 +2542,9 @@ fn parse_condition(
     if text.trim().is_empty() {
         return invalid(text_loc, "the sentence that says why is empty");
     }
+    if let Some(message) = placeholder_problem(&text) {
+        return invalid(text_loc, message);
+    }
     let Some(is) = is else {
         return invalid(is_loc, "required key is missing");
     };
@@ -2266,7 +2563,7 @@ fn parse_condition(
     };
     let mut allowed: Vec<Value> = Vec::new();
     for item in listed {
-        match normalize_desired(&property, def, item) {
+        match normalize_observed(&property, def, item) {
             Ok(Value::Null) => {
                 return invalid(is_loc, "a guard needs a value, and `null` is none");
             }
@@ -2288,18 +2585,514 @@ fn parse_condition(
 
 /// `only-when`: one condition as a mapping, or a list of conditions that must all be met.
 fn parse_only_when(value: &Value, properties: &[(String, PropertyDef)]) -> Parsed<Vec<WriteGuard>> {
+    parse_only_when_at(value, properties, "only-when")
+}
+
+/// `only-when` of the kind, or of one update target (`update.<target>.only-when`): `loc` is where it stands.
+fn parse_only_when_at(
+    value: &Value,
+    properties: &[(String, PropertyDef)],
+    loc: &str,
+) -> Parsed<Vec<WriteGuard>> {
     match value {
-        Value::Array(items) if items.is_empty() => invalid(
-            "only-when",
-            "a guard needs a condition, and the list is empty",
-        ),
+        Value::Array(items) if items.is_empty() => {
+            invalid(loc, "a guard needs a condition, and the list is empty")
+        }
         Value::Array(items) => items
             .iter()
             .enumerate()
-            .map(|(index, item)| parse_condition(item, properties, &format!("only-when[{index}]")))
+            .map(|(index, item)| parse_condition(item, properties, &format!("{loc}[{index}]")))
             .collect(),
-        single => Ok(vec![parse_condition(single, properties, "only-when")?]),
+        single => Ok(vec![parse_condition(single, properties, loc)?]),
     }
+}
+
+/// The `only-when` of each update target that has one, parsed once the kind's properties are known.
+fn parse_target_guards(
+    update_value: Option<&Value>,
+    update: &mut [(String, crate::writes::TargetDef)],
+    properties: &[(String, PropertyDef)],
+) -> Parsed<()> {
+    let Some(Value::Object(targets)) = update_value else {
+        return Ok(());
+    };
+    for (name, target) in targets {
+        let Some(raw) = target.get("only-when") else {
+            continue;
+        };
+        let guards = parse_only_when_at(raw, properties, &format!("update.{name}.only-when"))?;
+        if let Some((_, call)) = update.iter_mut().find(|(n, _)| n == name) {
+            call.only_when = guards;
+        }
+    }
+    Ok(())
+}
+
+/// `create.starts-as`, parsed once the kind's properties are known: a mapping from a property of the kind to the value a
+/// new item reads as for it ("What a new item reads as" in `docs/13`). Each property is one the kind reads (a new item's
+/// read is what the value stands for), not a file or a sealed value, and each value goes through the check the project's
+/// own values do.
+fn parse_starts_as(
+    create_value: Option<&Value>,
+    create: Option<&mut crate::writes::TargetDef>,
+    properties: &[(String, PropertyDef)],
+) -> Parsed<()> {
+    let (Some(Value::Object(target)), Some(create)) = (create_value, create) else {
+        return Ok(());
+    };
+    let Some(raw) = target.get("starts-as") else {
+        return Ok(());
+    };
+    let loc = "create.starts-as";
+    let Value::Object(map) = raw else {
+        return invalid(loc, format!("expected a mapping, found {}", describe(raw)));
+    };
+    if map.is_empty() {
+        return invalid(loc, "needs a property, and the mapping is empty");
+    }
+    let mut out: Vec<(String, Value)> = Vec::new();
+    for (name, value) in map {
+        let here = join(loc, name);
+        let Some((_, def)) = properties.iter().find(|(n, _)| n == name) else {
+            return invalid(here, format!("there is no property `{name}`"));
+        };
+        if def.read.is_empty()
+            || matches!(
+                def.kind,
+                PropertyKind::File { .. } | PropertyKind::Sealed { .. }
+            )
+        {
+            return invalid(
+                here,
+                format!(
+                    "`{name}` has no `read`, or is a file or a sealed value: a new item reads as a value only for a property Roblox reports"
+                ),
+            );
+        }
+        match normalize_desired(name, def, value) {
+            Ok(Value::Null) => return invalid(here, "a value is needed, and `null` is none"),
+            Ok(canonical) => out.push((name.clone(), canonical)),
+            Err(message) => return invalid(here, message),
+        }
+    }
+    create.starts_as = out;
+    Ok(())
+}
+
+/// What is wrong with the properties that are values for another property's call (`input-for`, "A value for the
+/// call another property chooses" in `docs/13`): the property they are for chooses a call with `write-when`, each
+/// call the value is written to is one of those, and a `translate` reads a property of the kind that holds a list.
+fn check_inputs(
+    properties: &[(String, PropertyDef)],
+    update: &[(String, crate::writes::TargetDef)],
+) -> Parsed<()> {
+    for (name, property) in properties {
+        let Some(owner) = &property.input_for else {
+            continue;
+        };
+        let here = format!("properties.{name}.input-for");
+        let Some((_, chooser)) = properties.iter().find(|(n, _)| n == owner) else {
+            return invalid(here, format!("there is no property `{owner}`"));
+        };
+        if chooser.write_when.is_empty() {
+            return invalid(
+                here,
+                format!(
+                    "`{owner}` chooses no call with `write-when`, so there is no call for this value"
+                ),
+            );
+        }
+        if chooser.input_for.is_some() {
+            return invalid(
+                here,
+                format!("`{owner}` is itself a value for another call"),
+            );
+        }
+        for reference in &property.write {
+            let chosen = chooser
+                .write_when
+                .iter()
+                .any(|(_, r)| r.target == reference.target && r.pointer.is_empty());
+            if !chosen {
+                return invalid(
+                    format!("properties.{name}.write"),
+                    format!(
+                        "`{}` is not a call that `{owner}` chooses by name in `write-when`: a value for a call is written only into one",
+                        reference.target
+                    ),
+                );
+            }
+            let json = update
+                .iter()
+                .any(|(n, t)| *n == reference.target && t.body == crate::writes::BodyKind::Json);
+            if !json {
+                return invalid(
+                    format!("properties.{name}.write"),
+                    format!(
+                        "`{}` has no `body: json` for the value to go in",
+                        reference.target
+                    ),
+                );
+            }
+        }
+        if property.held_when_changed.is_some() && property.read.is_empty() {
+            return invalid(
+                format!("properties.{name}.held-when-changed"),
+                "`held-when-changed` compares the project's value with what Roblox has, so the property needs a `read`",
+            );
+        }
+        if property.when_left_out.is_some() && !property.optional {
+            return invalid(
+                format!("properties.{name}.when-left-out"),
+                "`when-left-out` says what the call does without the value, so the value is `optional: true`",
+            );
+        }
+        if let Some(translate) = &property.translate {
+            if let Some(publishes) = &translate.publishes {
+                for (key, pointer) in [("key", &publishes.key), ("value", &publishes.value)] {
+                    if pointer.is_empty() || pointer_problem(pointer, false).is_some() {
+                        return invalid(
+                            format!("properties.{name}.translate.publishes.{key}"),
+                            "a pointer here must name a field",
+                        );
+                    }
+                }
+            }
+            for from_name in &translate.from {
+                let there = properties
+                    .iter()
+                    .find(|(n, _)| n == from_name)
+                    .map(|(_, p)| p);
+                match there {
+                    None => {
+                        return invalid(
+                            format!("properties.{name}.translate.from"),
+                            format!("there is no property `{from_name}`"),
+                        );
+                    }
+                    Some(from)
+                        if from.read.is_empty() || !matches!(from.kind, PropertyKind::Json) =>
+                    {
+                        return invalid(
+                            format!("properties.{name}.translate.from"),
+                            format!(
+                                "`{from_name}` must be a `json` property with a `read`: its live value is the list the label is looked up in"
+                            ),
+                        );
+                    }
+                    Some(_) => {}
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// A text or a list of texts, as `blocked-by` takes them (`is: EXPERIMENT_STATE_RUNNING`).
+fn texts_of(value: Option<&Value>, loc: &str) -> Parsed<Vec<String>> {
+    let items: Vec<&Value> = match value {
+        None => return invalid(loc, "required key is missing"),
+        Some(Value::Array(items)) => items.iter().collect(),
+        Some(single) => vec![single],
+    };
+    if items.is_empty() {
+        return invalid(loc, "needs a value, and the list is empty");
+    }
+    items
+        .into_iter()
+        .map(|item| match item {
+            Value::String(text) if !text.is_empty() => Ok(text.clone()),
+            other => invalid(loc, format!("expected text, found {}", describe(other))),
+        })
+        .collect()
+}
+
+/// `blocked-by` ("A write that is refused while another item runs" in `docs/13`). The other kind is the project's, so
+/// what is checked here is this definition's own half: the property is a map it reads, the two calls are different
+/// update targets, the partial one carries the property and not as a whole call, and the draft is a source it reads.
+fn parse_blocked_by(
+    value: &Value,
+    properties: &[(String, PropertyDef)],
+    update: &[(String, TargetDef)],
+    read: &[(String, SourceDef)],
+) -> Parsed<BlockedBy> {
+    let mut o = Obj::new(value, "blocked-by")?;
+    let kind = o.required_string("kind")?;
+    let repositories_loc = o.at("repositories");
+    let repositories = texts_of(o.raw("repositories"), &repositories_loc)?;
+    let running_loc = o.at("running");
+    let running_value = o.raw("running");
+    let uses_loc = o.at("uses");
+    let uses_value = o.raw("uses");
+    let property_loc = o.at("property");
+    let property = o.required_string("property")?;
+    let confirm_loc = o.at("confirm-empty-after");
+    let confirm_value = o.raw("confirm-empty-after");
+    let call_loc = o.at("call");
+    let call_value = o.raw("call");
+    let draft_loc = o.at("draft");
+    let draft_value = o.raw("draft");
+    let freed_loc = o.at("freed-by");
+    let freed_value = o.raw("freed-by");
+    let kept_loc = o.at("kept");
+    let kept_value = o.raw("kept");
+    let text_loc = o.at("text");
+    let text = o.required_string("text")?;
+    let doubt = o.required_string("doubt")?;
+    o.finish()?;
+    if text.trim().is_empty() {
+        return invalid(text_loc, "the sentence is empty");
+    }
+    let confirm_empty_after = match confirm_value {
+        Some(Value::Number(number)) => match number.as_u64() {
+            Some(n) if (1..=MAX_CONFIRM_EMPTY_AFTER).contains(&n) => n,
+            _ => {
+                return invalid(
+                    confirm_loc,
+                    format!(
+                        "expected a whole number of seconds from 1 to {MAX_CONFIRM_EMPTY_AFTER}"
+                    ),
+                );
+            }
+        },
+        Some(other) => {
+            return invalid(
+                confirm_loc,
+                format!("expected a whole number, found {}", describe(other)),
+            );
+        }
+        None => return invalid(confirm_loc, "required key is missing"),
+    };
+    fn need<'v>(value: Option<&'v Value>, loc: &str) -> Parsed<&'v Value> {
+        value.map_or_else(|| invalid(loc.to_owned(), "required key is missing"), Ok)
+    }
+    let mut running = Obj::new(need(running_value, &running_loc)?, &running_loc)?;
+    let running_at = running.required_pointer("at")?;
+    let running_is_loc = running.at("is");
+    let running_is = texts_of(running.raw("is"), &running_is_loc)?;
+    running.finish()?;
+    let mut uses = Obj::new(need(uses_value, &uses_loc)?, &uses_loc)?;
+    let uses_from_loc = uses.at("from");
+    let uses_from = texts_of(uses.raw("from"), &uses_from_loc)?;
+    let uses_key = uses.required_pointer("key")?;
+    uses.finish()?;
+    let mut call = Obj::new(need(call_value, &call_loc)?, &call_loc)?;
+    let whole = call.required_string("whole")?;
+    let partial = call.required_string("partial")?;
+    call.finish()?;
+    let mut draft = Obj::new(need(draft_value, &draft_loc)?, &draft_loc)?;
+    let draft_source = draft.required_string("source")?;
+    let absent_loc = draft.at("absent-on");
+    let absent_value = draft.raw("absent-on");
+    let omit_loc = draft.at("omit-when-absent");
+    let omit_value = draft.raw("omit-when-absent");
+    let draft_against = draft.required_string("against")?;
+    let compare_loc = draft.at("compare");
+    let compare_value = draft.raw("compare");
+    let draft_text = draft.required_string("text")?;
+    draft.finish()?;
+    let draft_absent_on = match absent_value {
+        None => return invalid(absent_loc, "required key is missing"),
+        Some(Value::Array(items)) if !items.is_empty() => items
+            .iter()
+            .map(
+                |item| match item.as_u64().and_then(|n| u16::try_from(n).ok()) {
+                    Some(status) if (400..600).contains(&status) => Ok(status),
+                    _ => invalid(
+                        absent_loc.clone(),
+                        format!("expected an HTTP error status such as 404, found {item}"),
+                    ),
+                },
+            )
+            .collect::<Parsed<Vec<u16>>>()?,
+        Some(_) => return invalid(absent_loc, "expected a list of statuses, such as [404]"),
+    };
+    let draft_omit_when_absent = match omit_value {
+        None => Vec::new(),
+        Some(_) => texts_of(omit_value, &omit_loc)?,
+    };
+    let draft_compare = parse_draft_compare(compare_value, &compare_loc)?;
+    let mut freed = Obj::new(need(freed_value, &freed_loc)?, &freed_loc)?;
+    let freed_property = freed.required_string("property")?;
+    let freed_is_loc = freed.at("is");
+    let freed_is: Vec<Value> = texts_of(freed.raw("is"), &freed_is_loc)?
+        .into_iter()
+        .map(Value::String)
+        .collect();
+    freed.finish()?;
+    let kept = kept_value
+        .map(|value| parse_kept(value, &kept_loc))
+        .transpose()?;
+    for pointer in draft_omit_when_absent
+        .iter()
+        .chain([&running_at, &uses_key])
+        .chain(
+            draft_compare
+                .iter()
+                .flat_map(|c| [&c.draft, &c.published].into_iter().chain(c.each.as_ref())),
+        )
+    {
+        if let Some(message) = pointer_problem(pointer, false) {
+            return invalid(draft_loc, message);
+        }
+    }
+    for compare in &draft_compare {
+        if let Some(name) = &compare.property
+            && !properties.iter().any(|(property, _)| property == name)
+        {
+            return invalid(
+                join(&compare_loc, "property"),
+                format!("there is no property `{name}`"),
+            );
+        }
+    }
+    match properties.iter().find(|(name, _)| *name == property) {
+        Some((_, def)) if matches!(def.kind, PropertyKind::Json) && !def.read.is_empty() => {}
+        _ => {
+            return invalid(
+                property_loc,
+                format!("`{property}` must be a `json` property of the kind that reads a map"),
+            );
+        }
+    }
+    let target = |name: &str| update.iter().find(|(n, _)| n == name).map(|(_, t)| t);
+    if whole == partial {
+        return invalid(call_loc, "`whole` and `partial` name the same call");
+    }
+    for (key, name) in [("whole", &whole), ("partial", &partial)] {
+        if target(name).is_none() {
+            return invalid(
+                join(&call_loc, key),
+                format!("`{name}` is not an update target"),
+            );
+        }
+    }
+    if target(&partial).is_some_and(|t| t.whole) {
+        return invalid(
+            join(&call_loc, "partial"),
+            "the partial call is not `whole`: it carries only the entries that change",
+        );
+    }
+    if !properties
+        .iter()
+        .any(|(name, def)| *name == property && def.write.iter().any(|w| w.target == partial))
+    {
+        return invalid(
+            join(&call_loc, "partial"),
+            format!(
+                "`{property}` is not written to `{partial}`: the partial call would carry nothing"
+            ),
+        );
+    }
+    for (key, name) in [("source", &draft_source), ("against", &draft_against)] {
+        if !read.iter().any(|(source, _)| source == name) {
+            return invalid(
+                join(&draft_loc, key),
+                format!("there is no source `{name}` under `read`"),
+            );
+        }
+    }
+    Ok(BlockedBy {
+        kind,
+        repositories,
+        running_at,
+        running_is,
+        uses_from,
+        uses_key,
+        property,
+        whole,
+        partial,
+        draft_source,
+        draft_text,
+        draft_absent_on,
+        draft_omit_when_absent,
+        draft_against,
+        draft_compare,
+        freed_property,
+        freed_is,
+        kept,
+        confirm_empty_after,
+        text,
+        doubt,
+    })
+}
+
+/// The most seconds `blocked-by.confirm-empty-after` may ask a whole call to wait: a longer wait would outlast the lock's
+/// lease for no gain.
+const MAX_CONFIRM_EMPTY_AFTER: u64 = 60;
+
+/// `blocked-by.kept`: `{ completed: { at, is }, baseline, value, text }` ("A winner a completion rolled out" in `docs/13`).
+fn parse_kept(value: &Value, loc: &str) -> Parsed<KeptWinner> {
+    let mut o = Obj::new(value, loc)?;
+    let completed_loc = o.at("completed");
+    let completed_value = o.raw("completed");
+    let baseline_loc = o.at("baseline");
+    let baseline = o.required_pointer("baseline")?;
+    let value_loc = o.at("value");
+    let entry_value = o.required_pointer("value")?;
+    let text_loc = o.at("text");
+    let text = o.required_string("text")?;
+    o.finish()?;
+    let Some(completed_value) = completed_value else {
+        return invalid(completed_loc, "required key is missing");
+    };
+    let mut completed = Obj::new(completed_value, &completed_loc)?;
+    let completed_at = completed.required_pointer("at")?;
+    let is_loc = completed.at("is");
+    let completed_is = texts_of(completed.raw("is"), &is_loc)?;
+    completed.finish()?;
+    for (here, pointer) in [
+        (&join(&completed_loc, "at"), &completed_at),
+        (&baseline_loc, &baseline),
+        (&value_loc, &entry_value),
+    ] {
+        if let Some(message) = pointer_problem(pointer, false) {
+            return invalid(here.clone(), message);
+        }
+        if pointer.is_empty() {
+            return invalid(here.clone(), "a pointer here must name a field");
+        }
+    }
+    if text.trim().is_empty() {
+        return invalid(text_loc, "the sentence is empty");
+    }
+    Ok(KeptWinner {
+        completed_at,
+        completed_is,
+        baseline,
+        value: entry_value,
+        text,
+    })
+}
+
+/// `blocked-by.draft.compare`: a list of `{ draft, published, each?, property? }`.
+fn parse_draft_compare(value: Option<&Value>, loc: &str) -> Parsed<Vec<DraftCompare>> {
+    let Some(Value::Array(items)) = value else {
+        return invalid(
+            loc.to_owned(),
+            "expected a list of what the draft is compared by",
+        );
+    };
+    if items.is_empty() {
+        return invalid(loc.to_owned(), "needs a value, and the list is empty");
+    }
+    let mut out = Vec::new();
+    for (index, item) in items.iter().enumerate() {
+        let here = format!("{loc}[{index}]");
+        let mut o = Obj::new(item, &here)?;
+        let draft = o.required_pointer("draft")?;
+        let published = o.required_pointer("published")?;
+        let each = o.pointer("each")?;
+        let property = o.string("property")?;
+        o.finish()?;
+        out.push(DraftCompare {
+            draft,
+            published,
+            each,
+            property,
+        });
+    }
+    Ok(out)
 }
 
 /// `gone-when`: `{ property: state, is: deleted }`. `is` goes through the check the project's own values do.
@@ -2383,9 +3176,78 @@ pub(crate) fn write_guard_problems(definition: &Definition) -> Vec<CreateIdProbl
             "only-when.property".to_owned()
         };
         guard_property_problems(definition, &guard.property, &location, &mut say);
+        if let Some(message) = placeholder_problem(&guard.text) {
+            say(&location.replace(".property", ".text"), message);
+        }
+    }
+    for (target, call) in &definition.update {
+        let several = call.only_when.len() > 1;
+        for (index, guard) in call.only_when.iter().enumerate() {
+            let location = if several {
+                format!("update.{target}.only-when[{index}].property")
+            } else {
+                format!("update.{target}.only-when.property")
+            };
+            guard_property_problems(definition, &guard.property, &location, &mut say);
+            if let Some(message) = placeholder_problem(&guard.text) {
+                say(&location.replace(".property", ".text"), message);
+            }
+        }
     }
     if let Some(gone) = &definition.gone_when {
         guard_property_problems(definition, &gone.property, "gone-when.property", &mut say);
+    }
+    if let Some(forget) = &definition.forget_when {
+        guard_property_problems(
+            definition,
+            &forget.property,
+            "forget-when.property",
+            &mut say,
+        );
+        if forget.is.is_empty() {
+            say("forget-when.is", "a condition needs a value".to_owned());
+        }
+        if forget.text.trim().is_empty() {
+            say(
+                "forget-when.text",
+                "the sentence that says why is empty".to_owned(),
+            );
+        }
+        if definition.remove == RemoveDef::None {
+            say(
+                "forget-when",
+                "the kind has no `remove` call, so there is no removal for the condition to turn into a forgetting".to_owned(),
+            );
+        }
+    }
+    for (name, property) in &definition.properties {
+        if property.moves_on.is_empty() {
+            continue;
+        }
+        let here = format!("properties.{name}.moves-on");
+        if property.read.is_empty() {
+            say(
+                &here,
+                "`moves-on` is the order Roblox moves a value through, so the property needs a `read`"
+                    .to_owned(),
+            );
+        }
+        let mut seen: Vec<&Value> = Vec::new();
+        for value in property.moves_on.iter().flatten() {
+            if seen.contains(&value) {
+                say(&here, format!("{value} is in the order twice"));
+            }
+            seen.push(value);
+            if !matches!(normalize_observed(name, property, value), Ok(ref v) if v == value) {
+                say(
+                    &here,
+                    format!("{value} is not a value the property can have"),
+                );
+            }
+        }
+        if property.moves_on.len() < 2 {
+            say(&here, "an order needs two steps at least".to_owned());
+        }
     }
     if !definition.only_when.is_empty()
         && definition.update.is_empty()
@@ -2397,7 +3259,15 @@ pub(crate) fn write_guard_problems(definition: &Definition) -> Vec<CreateIdProbl
                 .to_owned(),
         );
     }
-    if !definition.only_when.is_empty() || definition.gone_when.is_some() {
+    let target_guarded = definition
+        .update
+        .iter()
+        .any(|(_, call)| !call.only_when.is_empty());
+    if !definition.only_when.is_empty()
+        || definition.gone_when.is_some()
+        || definition.forget_when.is_some()
+        || target_guarded
+    {
         for (name, property) in &definition.properties {
             if property.recreate {
                 say(
@@ -2408,6 +3278,21 @@ pub(crate) fn write_guard_problems(definition: &Definition) -> Vec<CreateIdProbl
         }
     }
     out
+}
+
+/// What the contract check says of the properties that are values for another property's call
+/// ([`check_inputs`]), for a definition built another way: loading says the first of these.
+pub(crate) fn input_problems(definition: &Definition) -> Vec<CreateIdProblem> {
+    match check_inputs(&definition.properties, &definition.update) {
+        Ok(()) => Vec::new(),
+        Err(DefinitionError::Invalid { location, message }) => {
+            vec![CreateIdProblem { location, message }]
+        }
+        Err(DefinitionError::Yaml(message)) => vec![CreateIdProblem {
+            location: "properties".to_owned(),
+            message,
+        }],
+    }
 }
 
 /// What is wrong with a kind that says `observed` ("A kind that is only observed" in `docs/13`): it is a report
@@ -2859,6 +3744,91 @@ pub fn unlisted_values(
     Ok(out)
 }
 
+/// `read.<source>.confirm-empty`: `{ at: [pointer, ...], after: seconds }` ("A read that answers empty" in `docs/13`).
+fn parse_confirm_empty(value: &Value, loc: &str) -> Parsed<ConfirmEmpty> {
+    let mut o = Obj::new(value, loc)?;
+    let at_loc = o.at("at");
+    let at_value = o.raw("at");
+    let after_loc = o.at("after");
+    let after_value = o.raw("after");
+    o.finish()?;
+    let items: Vec<&Value> = match at_value {
+        None => return invalid(at_loc, "required key is missing"),
+        Some(Value::Array(items)) => items.iter().collect(),
+        Some(single) => vec![single],
+    };
+    if items.is_empty() {
+        return invalid(at_loc, "needs a pointer, and the list is empty");
+    }
+    let mut at = Vec::new();
+    for item in items {
+        match item {
+            Value::String(pointer) => {
+                if let Some(message) = pointer_problem(pointer, false) {
+                    return invalid(at_loc, message);
+                }
+                if pointer.is_empty() {
+                    return invalid(at_loc, "a pointer here must name a field of the response");
+                }
+                at.push(pointer.clone());
+            }
+            other => {
+                return invalid(
+                    at_loc,
+                    format!(
+                        "expected a JSON pointer such as /entries, found {}",
+                        describe(other)
+                    ),
+                );
+            }
+        }
+    }
+    let after = match after_value {
+        Some(Value::Number(number)) => match number.as_u64() {
+            Some(n) if (1..=MAX_CONFIRM_EMPTY_AFTER).contains(&n) => n,
+            _ => {
+                return invalid(
+                    after_loc,
+                    format!(
+                        "expected a whole number of seconds from 1 to {MAX_CONFIRM_EMPTY_AFTER}"
+                    ),
+                );
+            }
+        },
+        Some(other) => {
+            return invalid(
+                after_loc,
+                format!("expected a whole number, found {}", describe(other)),
+            );
+        }
+        None => return invalid(after_loc, "required key is missing"),
+    };
+    Ok(ConfirmEmpty { at, after })
+}
+
+/// `read.<source>.absent-only-if`: `{ op, params, items }` ("An item that is never gone" in `docs/13`).
+fn parse_absent_only_if(value: &Value, loc: &str) -> Parsed<AbsentOnlyIf> {
+    let mut o = Obj::new(value, loc)?;
+    let op = o.required_string("op")?;
+    let params_loc = o.at("params");
+    let params = parse_params(o.raw("params"), &params_loc)?;
+    let items_loc = o.at("items");
+    let items = o.required_pointer("items")?;
+    o.finish()?;
+    if items.is_empty() {
+        return invalid(
+            items_loc,
+            "a pointer here must name a field of the response",
+        );
+    }
+    forbid_id(
+        &items,
+        &items_loc,
+        "the response of this call holds no item with an ID",
+    )?;
+    Ok(AbsentOnlyIf { op, params, items })
+}
+
 fn parse_sources(value: &Value) -> Parsed<Vec<(String, SourceDef)>> {
     let Value::Object(map) = value else {
         return invalid(
@@ -2877,6 +3847,23 @@ fn parse_sources(value: &Value) -> Parsed<Vec<(String, SourceDef)>> {
         let params = parse_params(o.raw("params"), &o.at("params"))?;
         let anonymous = o.boolean("anonymous")?.unwrap_or(false);
         let optional = o.boolean("optional")?.unwrap_or(false);
+        let version_at = o.pointer("version-at")?;
+        if version_at.as_deref().is_some_and(str::is_empty) {
+            return invalid(
+                o.at("version-at"),
+                "a pointer here must name a field of the response",
+            );
+        }
+        let confirm_loc = o.at("confirm-empty");
+        let confirm_empty = o
+            .raw("confirm-empty")
+            .map(|value| parse_confirm_empty(value, &confirm_loc))
+            .transpose()?;
+        let absent_loc = o.at("absent-only-if");
+        let absent_only_if = o
+            .raw("absent-only-if")
+            .map(|value| parse_absent_only_if(value, &absent_loc))
+            .transpose()?;
         o.finish()?;
         out.push((
             name.clone(),
@@ -2885,6 +3872,9 @@ fn parse_sources(value: &Value) -> Parsed<Vec<(String, SourceDef)>> {
                 params,
                 anonymous,
                 optional,
+                version_at,
+                confirm_empty,
+                absent_only_if,
             },
         ));
     }
@@ -3017,6 +4007,10 @@ fn parse_property(
     let unset_is_value = o.raw("unset-is");
     let assigned_loc = o.at("assigned");
     let assigned_value = o.raw("assigned");
+    let members_need_loc = o.at("members-need");
+    let members_need_value = o.raw("members-need");
+    let names_in_loc = o.at("names-in");
+    let names_in_value = o.raw("names-in");
     let check_loc = o.at("check");
     let check_value = o.raw("check");
     let merge_loc = o.at("merge");
@@ -3027,6 +4021,18 @@ fn parse_property(
     let scheduled_value = o.raw("scheduled");
     let scheduled_at_loc = o.at("scheduled-at");
     let scheduled_at_value = o.raw("scheduled-at");
+    let input_for_loc = o.at("input-for");
+    let input_for = o.string("input-for")?;
+    let optional_loc = o.at("optional");
+    let optional = o.boolean("optional")?.unwrap_or(false);
+    let translate_loc = o.at("translate");
+    let translate_value = o.raw("translate");
+    let when_left_out_loc = o.at("when-left-out");
+    let when_left_out = o.string("when-left-out")?;
+    let held_changed_loc = o.at("held-when-changed");
+    let held_when_changed = o.string("held-when-changed")?;
+    let moves_on_loc = o.at("moves-on");
+    let moves_on_value = o.raw("moves-on");
 
     let mut flag_writes = Vec::new();
     let mut each: Option<String> = None;
@@ -3172,9 +4178,9 @@ fn parse_property(
             }
         }
     }
-    let write_when = match write_when_value {
+    let (write_when, write_hold) = match write_when_value {
         Some(v) => parse_write_when(v, &write_when_loc, targets)?,
-        None => Vec::new(),
+        None => (Vec::new(), Vec::new()),
     };
     // The create takes the project's value of this property in a parameter: it carries it too.
     let in_create_params = targets.create.is_some_and(|create| {
@@ -3367,6 +4373,52 @@ fn parse_property(
             parse_assigned(v, &assigned_loc)?
         }
     };
+    let names_in = match names_in_value {
+        None => None,
+        Some(v) => {
+            if !matches!(kind, PropertyKind::Json) {
+                return invalid(
+                    names_in_loc,
+                    "`names-in` is only allowed on a `json` property",
+                );
+            }
+            if merge || add_only {
+                return invalid(
+                    names_in_loc,
+                    "`names-in` is for a value compared whole: a property that is `merge` or `add-only` is compared another way",
+                );
+            }
+            let reference = read_ref_value(v, &names_in_loc, false)?;
+            if !read.iter().any(|r| r.source == reference.source) {
+                return invalid(
+                    names_in_loc,
+                    format!(
+                        "`names-in` is the object in the same read as the list, and `{}` is not a source this property reads",
+                        reference.source
+                    ),
+                );
+            }
+            Some(reference)
+        }
+    };
+    let members_need = match members_need_value {
+        None => None,
+        Some(v) => {
+            if !matches!(kind, PropertyKind::Json) {
+                return invalid(
+                    members_need_loc,
+                    "`members-need` is only allowed on a `json` property",
+                );
+            }
+            if write.is_empty() {
+                return invalid(
+                    members_need_loc,
+                    "`members-need` is about a value the project writes, and this property has no write",
+                );
+            }
+            Some(parse_members_need(v, &members_need_loc)?)
+        }
+    };
     let check = match check_value {
         None => None,
         Some(v) => {
@@ -3500,6 +4552,105 @@ fn parse_property(
         );
     }
 
+    if write_when.is_empty() && !write_hold.is_empty() {
+        return invalid(
+            write_when_loc,
+            "a value that no call writes needs at least one value that a call does",
+        );
+    }
+    let translate = match translate_value {
+        None => None,
+        Some(v) => Some(parse_translate(v, &translate_loc)?),
+    };
+    for (here, text, key) in [
+        (&when_left_out_loc, &when_left_out, "when-left-out"),
+        (&held_changed_loc, &held_when_changed, "held-when-changed"),
+    ] {
+        if text.as_ref().is_some_and(|t| t.trim().is_empty()) {
+            return invalid(
+                here.clone(),
+                format!("`{key}` is a sentence, and it is empty"),
+            );
+        }
+    }
+    if input_for.is_none() {
+        for (here, present, key) in [
+            (optional_loc.clone(), optional, "optional"),
+            (translate_loc.clone(), translate.is_some(), "translate"),
+            (
+                when_left_out_loc.clone(),
+                when_left_out.is_some(),
+                "when-left-out",
+            ),
+            (
+                held_changed_loc.clone(),
+                held_when_changed.is_some(),
+                "held-when-changed",
+            ),
+        ] {
+            if present {
+                return invalid(here, format!("`{key}` is only allowed with `input-for`"));
+            }
+        }
+    } else {
+        for (here, present, what) in [
+            (
+                write_when_loc.clone(),
+                !write_when.is_empty(),
+                "choose a call with `write-when`",
+            ),
+            (recreate_loc.clone(), recreate, "be recreated"),
+            (default_key_loc.clone(), default.is_some(), "have a default"),
+            (
+                sent_with_loc.clone(),
+                !sent_with.is_empty(),
+                "be sent with another property",
+            ),
+            (
+                unset_loc.clone(),
+                unset.is_some(),
+                "be taken away by a call",
+            ),
+        ] {
+            if present {
+                return invalid(
+                    here,
+                    format!("a property that is a value for another property's call cannot {what}"),
+                );
+            }
+        }
+        if write.is_empty() {
+            return invalid(
+                input_for_loc,
+                "`input-for` is about a write: the property is written into the call, so it needs a `write`",
+            );
+        }
+        if read_only || money.is_marked() || is_flags {
+            return invalid(
+                input_for_loc,
+                "a property that is a value for another property's call is a plain value the project sets: it is not read-only, not `money` and not `flags`",
+            );
+        }
+        if translate.is_some() && !matches!(kind, PropertyKind::String) {
+            return invalid(
+                translate_loc,
+                "`translate` turns a label into a value, so the property is a string",
+            );
+        }
+        if when_left_out.is_some() && !optional {
+            return invalid(
+                when_left_out_loc,
+                "`when-left-out` says what the call does without the value, so the value is `optional: true`",
+            );
+        }
+        if held_when_changed.is_some() && read.is_empty() {
+            return invalid(
+                held_changed_loc,
+                "`held-when-changed` compares the project's value with what Roblox has, so the property needs a `read`",
+            );
+        }
+    }
+
     let mut property = PropertyDef {
         kind,
         read,
@@ -3525,11 +4676,20 @@ fn parse_property(
         text_elements,
         unset_is,
         assigned,
+        names_in,
+        members_need,
         check,
         merge,
         scheduled,
         scheduled_at,
         as_list,
+        write_hold,
+        input_for,
+        optional,
+        translate,
+        when_left_out,
+        held_when_changed,
+        moves_on: Vec::new(),
     };
     if let Some(default) = default {
         let default_loc = join(loc, "default");
@@ -3558,7 +4718,180 @@ fn parse_property(
             return invalid(default_loc, "a file property cannot have a default");
         }
     }
+    if let Some(raw) = moves_on_value {
+        property.moves_on = parse_moves_on(&property, raw, &moves_on_loc)?;
+    }
     Ok(property)
+}
+
+/// `moves-on`: a list of the steps the values of a property move through on Roblox, each a value or a list of values
+/// that are the same step (`[draft, scheduled, running, [completed, cancelled]]`). Each goes through the check the
+/// project's own values do, none comes twice, and the property is one Roblox reports.
+fn parse_moves_on(property: &PropertyDef, raw: &Value, loc: &str) -> Parsed<Vec<Vec<Value>>> {
+    let Value::Array(steps) = raw else {
+        return invalid(
+            loc,
+            format!("expected a list of steps, found {}", describe(raw)),
+        );
+    };
+    if steps.len() < 2 {
+        return invalid(loc, "an order needs two steps at least");
+    }
+    if property.read.is_empty() {
+        return invalid(
+            loc,
+            "`moves-on` is the order Roblox moves a value through, so the property needs a `read`",
+        );
+    }
+    let mut out: Vec<Vec<Value>> = Vec::new();
+    for (index, step) in steps.iter().enumerate() {
+        let here = format!("{loc}[{index}]");
+        let listed: Vec<&Value> = match step {
+            Value::Array(items) if items.is_empty() => {
+                return invalid(here, "a step needs a value, and the list is empty");
+            }
+            Value::Array(items) => items.iter().collect(),
+            single => vec![single],
+        };
+        let mut values: Vec<Value> = Vec::new();
+        for item in listed {
+            match normalize_observed("moves-on", property, item) {
+                Ok(Value::Null) => {
+                    return invalid(here, "a step needs a value, and `null` is none");
+                }
+                Ok(canonical) => {
+                    if out
+                        .iter()
+                        .flatten()
+                        .chain(values.iter())
+                        .any(|v| *v == canonical)
+                    {
+                        return invalid(here, format!("{canonical} is in the order twice"));
+                    }
+                    values.push(canonical);
+                }
+                Err(message) => return invalid(here, message),
+            }
+        }
+        out.push(values);
+    }
+    Ok(out)
+}
+
+/// `translate`: `{ from: inGameConfigVariants, label: /variantMeta/label, take: /variantMeta/variantId }`
+/// ("A value for the call another property chooses" in `docs/13`). The pointers are inside one object of the
+/// list the property `from` reads.
+fn parse_translate(value: &Value, loc: &str) -> Parsed<Translate> {
+    let mut o = Obj::new(value, loc)?;
+    let from_loc = o.at("from");
+    let from: Vec<String> = match o.raw("from") {
+        Some(Value::String(one)) => vec![one.clone()],
+        Some(Value::Array(items)) if !items.is_empty() => {
+            let mut names = Vec::new();
+            for item in items {
+                match item {
+                    Value::String(name) => names.push(name.clone()),
+                    other => {
+                        return invalid(
+                            from_loc,
+                            format!("expected a property name, found {}", describe(other)),
+                        );
+                    }
+                }
+            }
+            names
+        }
+        Some(other) => {
+            return invalid(
+                from_loc,
+                format!(
+                    "expected a property name or a list of them, found {}",
+                    describe(other)
+                ),
+            );
+        }
+        None => return invalid(from_loc, "required key is missing"),
+    };
+    let label_loc = o.at("label");
+    let label = o.required_string("label")?;
+    let take_loc = o.at("take");
+    let take = o.required_string("take")?;
+    let called_loc = o.at("called");
+    let called = o.string("called")?;
+    let publishes_loc = o.at("publishes");
+    let publishes_value = o.raw("publishes");
+    o.finish()?;
+    for (here, pointer) in [(&label_loc, &label), (&take_loc, &take)] {
+        if let Some(message) = pointer_problem(pointer, false) {
+            return invalid(here.clone(), message);
+        }
+        if pointer.is_empty() {
+            return invalid(here.clone(), "a pointer here must name a field");
+        }
+    }
+    if called.as_ref().is_some_and(|c| c.trim().is_empty()) {
+        return invalid(
+            called_loc,
+            "what the value is called is a word, and it is empty",
+        );
+    }
+    let publishes = publishes_value
+        .map(|v| parse_publishes(v, &publishes_loc))
+        .transpose()?;
+    Ok(Translate {
+        from,
+        label,
+        take,
+        called,
+        publishes,
+    })
+}
+
+/// `publishes`: `{ key: /configEntry/key, value: /configEntry/entryValue, into: { kind: config, label: InExperienceConfig,
+/// property: entries }, text: "..." }` ("A call that publishes an entry" in `docs/13`).
+fn parse_publishes(value: &Value, loc: &str) -> Parsed<Publishes> {
+    let mut o = Obj::new(value, loc)?;
+    let key_loc = o.at("key");
+    let key = o.required_string("key")?;
+    let value_loc = o.at("value");
+    let entry_value = o.required_string("value")?;
+    let into_loc = o.at("into");
+    let into = o.raw("into");
+    let text_loc = o.at("text");
+    let text = o.required_string("text")?;
+    o.finish()?;
+    for (here, pointer) in [(&key_loc, &key), (&value_loc, &entry_value)] {
+        if let Some(message) = pointer_problem(pointer, false) {
+            return invalid(here.clone(), message);
+        }
+        if pointer.is_empty() {
+            return invalid(here.clone(), "a pointer here must name a field");
+        }
+    }
+    if text.trim().is_empty() {
+        return invalid(text_loc, "the sentence that says why is empty");
+    }
+    let Some(into) = into else {
+        return invalid(into_loc, "required key is missing");
+    };
+    let mut i = Obj::new(into, &into_loc)?;
+    let kind = i.required_string("kind")?;
+    let label = i.required_string("label")?;
+    let property = i.required_string("property")?;
+    i.finish()?;
+    for (what, found) in [("kind", &kind), ("label", &label), ("property", &property)] {
+        if found.trim().is_empty() {
+            return invalid(join(&into_loc, what), "a name is needed, and it is empty");
+        }
+    }
+    Ok(Publishes {
+        key,
+        value: entry_value,
+        kind,
+        label,
+        property,
+        text,
+    })
 }
 
 /// `as-list`: `{ key: /locale, value: /translationText, delete: /delete }` ("A map kept as a list" in
@@ -4005,6 +5338,63 @@ fn parse_unset_is(value: &Value, loc: &str) -> Parsed<Vec<Value>> {
     Ok(items.clone())
 }
 
+/// What each member of a `json` map must have to be sent ("A rule with nothing in it" in `docs/13`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct MembersNeed {
+    /// Where in each member the value must be, a pointer: a missing, `null` or empty value there is nothing.
+    pub at: String,
+    /// Why Roblox drops such a member, in the words of whoever saw it: the reason of the skip.
+    pub text: String,
+    /// The other properties that are not sent while this one is not (the names that refer to the members).
+    pub with: Vec<String>,
+}
+
+fn parse_members_need(value: &Value, loc: &str) -> Parsed<MembersNeed> {
+    let mut o = Obj::new(value, loc)?;
+    let at_loc = o.at("at");
+    let at = o.required_pointer("at")?;
+    let text = o.required_string("text")?;
+    let with_loc = o.at("with");
+    let with_value = o.raw("with");
+    o.finish()?;
+    if at.is_empty() {
+        return invalid(
+            at_loc,
+            "`at` must name a field of each member, not the member itself",
+        );
+    }
+    let mut with = Vec::new();
+    match with_value {
+        None => {}
+        Some(Value::Array(items)) => {
+            for item in items {
+                match item {
+                    Value::String(name) if !name.is_empty() => with.push(name.clone()),
+                    other => {
+                        return invalid(
+                            with_loc,
+                            format!(
+                                "expected a property name as text; found {}",
+                                describe(other)
+                            ),
+                        );
+                    }
+                }
+            }
+        }
+        Some(other) => {
+            return invalid(
+                with_loc,
+                format!(
+                    "expected a list of property names; found {}",
+                    describe(other)
+                ),
+            );
+        }
+    }
+    Ok(MembersNeed { at, text, with })
+}
+
 /// The members of each item of a `json` list that Roblox assigns ("Members Roblox assigns" in `docs/13`): a list of
 /// paths within an item, each of names joined by `/`.
 fn parse_assigned(value: &Value, loc: &str) -> Parsed<Vec<String>> {
@@ -4235,4 +5625,44 @@ fn parse_check(value: &Value, loc: &str, kind: &PropertyKind) -> Parsed<ValueRul
         max,
         text,
     })
+}
+
+/// What the contract check says of `create.starts-as` ([`parse_starts_as`]), for a definition built another way:
+/// loading says the first of these.
+pub(crate) fn starts_as_problems(definition: &Definition) -> Vec<CreateIdProblem> {
+    let mut out = Vec::new();
+    let Some(create) = &definition.create else {
+        return out;
+    };
+    for (name, value) in &create.starts_as {
+        let here = format!("create.starts-as.{name}");
+        let Some(property) = definition.property(name) else {
+            out.push(CreateIdProblem {
+                location: here,
+                message: format!("there is no property `{name}`"),
+            });
+            continue;
+        };
+        if property.read.is_empty()
+            || matches!(
+                property.kind,
+                PropertyKind::File { .. } | PropertyKind::Sealed { .. }
+            )
+        {
+            out.push(CreateIdProblem {
+                location: here,
+                message: format!(
+                    "`{name}` has no `read`, or is a file or a sealed value: a new item reads as a value only for a property Roblox reports"
+                ),
+            });
+            continue;
+        }
+        if let Err(message) = normalize_desired(name, property, value) {
+            out.push(CreateIdProblem {
+                location: here,
+                message,
+            });
+        }
+    }
+    out
 }

@@ -24,6 +24,16 @@ pub struct Sources {
     item_id: Option<String>,
     /// Sources whose response is shared by every item of the kind (see `Definition::source_is_shared`).
     shared: BTreeSet<String>,
+    /// Sources whose 404 was not believed (`absent-only-if`), and why.
+    doubted: BTreeMap<String, AbsenceDoubt>,
+}
+
+/// Why a source's 404 was not believed: the second call of `absent-only-if` shows the item (`Shown`), or could not be read
+/// (`Unreadable`, with the reason).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AbsenceDoubt {
+    Shown,
+    Unreadable(String),
 }
 
 impl Sources {
@@ -37,6 +47,16 @@ impl Sources {
 
     pub fn insert_failure(&mut self, name: &str, reason: &str) {
         self.entries.insert(name.to_owned(), Err(reason.to_owned()));
+    }
+
+    /// Record that the 404 the source answered is not believed, and why. The source is a failure as well.
+    pub fn doubt_absence(&mut self, name: &str, doubt: AbsenceDoubt) {
+        self.doubted.insert(name.to_owned(), doubt);
+    }
+
+    /// Why the 404 of a source was not believed, if it was not.
+    pub fn absence_doubt(&self, name: &str) -> Option<&AbsenceDoubt> {
+        self.doubted.get(name)
     }
 
     /// The value of a source that succeeded.
@@ -227,6 +247,7 @@ pub fn observe_scheduled(
         probe.omitted_when_unset = true;
         probe.omitted_at = None;
         probe.each = None;
+        probe.names_in = None;
         probe
     };
     let value = match observe_property(
@@ -335,6 +356,12 @@ fn observe_with(
             }
         }
     };
+    let lookup = match lookup {
+        Lookup::Known(Value::Array(items)) if property.names_in.is_some() => {
+            Lookup::Known(Value::Array(keep_named(property, items, sources)))
+        }
+        other => other,
+    };
     if !lookup.is_known() {
         warnings.extend(pending_warnings);
         *warned = pending_warned;
@@ -347,6 +374,76 @@ fn observe_with(
             None => (Observed::Absent, false),
         },
     }
+}
+
+/// A list of names read from Roblox, less each name that names nothing in the same response ("A name with nothing behind
+/// it" in `docs/13`): the members of the object at the property's `names-in` pointer are what the names must be among,
+/// and a pointer that reaches nothing or `null` is an object with no members. An element that is not text is kept as it
+/// is. When the object cannot be read (its source failed, or what is there is not an object) the list is kept as Roblox
+/// gave it: that is the object's own property to warn of, and one damaged field makes only its own property unknown.
+fn keep_named(property: &PropertyDef, items: Vec<Value>, sources: &Sources) -> Vec<Value> {
+    let Some(reference) = &property.names_in else {
+        return items;
+    };
+    let (Some(root), Ok(pointer)) = (
+        sources.get(&reference.source),
+        sources.resolve(&reference.pointer),
+    ) else {
+        return items;
+    };
+    match root.pointer(&pointer) {
+        None | Some(Value::Null) => items.into_iter().filter(|v| !v.is_string()).collect(),
+        Some(Value::Object(map)) => items
+            .into_iter()
+            .filter(|item| item.as_str().is_none_or(|name| map.contains_key(name)))
+            .collect(),
+        Some(_) => items,
+    }
+}
+
+/// The project's value for a list of names under `names-in`, less each name that names no rule on the project's own side
+/// (`names-in` is symmetric: "A name with nothing behind it" in `docs/13`), so that a project order naming a rule it
+/// lacks is compared as Roblox's own order is. The names must be among the members of the project's value of the
+/// property the pointer reads (`desired`), or, when the project leaves that property out, of what Roblox has of it
+/// (`sources`). An element that is not text is kept as it is. A value that is not a list, a property with no `names-in`,
+/// and a side that cannot be told (what Roblox has of the rules cannot be read, or the project's is not a map) give the
+/// value as it was.
+pub fn keep_named_desired(
+    definition: &Definition,
+    name: &str,
+    value: &Value,
+    (desired, sources): (&[(String, Value)], &Sources),
+) -> Value {
+    let (Some(property), Value::Array(items)) = (definition.property(name), value) else {
+        return value.clone();
+    };
+    let Some(reference) = &property.names_in else {
+        return value.clone();
+    };
+    let Some(owner) = definition
+        .properties
+        .iter()
+        .find(|(other, p)| other != name && p.read.contains(reference))
+    else {
+        return value.clone();
+    };
+    let members: Vec<String> = match desired.iter().find(|(n, _)| n == &owner.0) {
+        Some((_, Value::Object(map))) => map.keys().cloned().collect(),
+        Some((_, Value::Null)) => Vec::new(),
+        Some(_) => return value.clone(),
+        None => match observe_property(&owner.0, &owner.1, sources, "", &mut Warnings::new()) {
+            Observed::Known(Value::Object(map)) => map.keys().cloned().collect(),
+            Observed::Known(Value::Null) | Observed::Absent => Vec::new(),
+            _ => return value.clone(),
+        },
+    };
+    Value::Array(
+        items
+            .iter()
+            .filter(|item| item.as_str().is_none_or(|n| members.iter().any(|m| m == n)))
+            .cloned()
+            .collect(),
+    )
 }
 
 /// Whether the pointer form of `omitted-when-unset` says a missing field at `reference` is "not

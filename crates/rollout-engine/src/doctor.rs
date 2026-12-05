@@ -357,6 +357,20 @@ pub fn write_operations_used(definitions: &[Definition], spec: &Spec) -> Vec<Ope
                     false,
                     format!("{kind} ({label}, then)"),
                 );
+                if let Some(reset) = then
+                    .nothing_to_publish
+                    .as_ref()
+                    .and_then(|nothing| nothing.reset.as_ref())
+                {
+                    record_operation(
+                        &mut entries,
+                        &mut index_by_id,
+                        spec,
+                        &reset.op,
+                        false,
+                        format!("{kind} ({label}, reset after an empty publish)"),
+                    );
+                }
             }
         }
     }

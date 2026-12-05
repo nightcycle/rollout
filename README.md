@@ -53,7 +53,7 @@ Three phrases recur in the notes:
 
 These tables are generated from the definitions in `resources/`. The marks follow the legend above: ✅ works with an API key or with no credential, 🍪 needs a `.ROBLOSECURITY` cookie, and ❌ is not available. **Checked** says how far each property has been proven: `documented` means it matches Roblox's document and has not been run, `probed` means the read has been run against Roblox, and `verified` means a full round trip has been run. A level followed by `in doubt` marks a write that Roblox's document, or a read of the live API, gives a reason to think will be refused, and that no live write has settled; the list at the end of the tables says why.
 
-36 kinds, 298 properties: 190 documented, 24 probed, 84 verified, 28 in doubt.
+36 kinds, 300 properties: 193 documented, 24 probed, 83 verified, 30 in doubt.
 
 #### `experience`
 
@@ -603,7 +603,9 @@ Can be listed, created and updated. Removing one calls Roblox, then drops it fro
 | `matchmakingVariants` | json | ✅ | ✅ | ✅ | documented, in doubt |
 | `targetingRule` | json | ✅ | ✅ | ✅ | documented, in doubt |
 | `operationalStatus` | enum | ❌ | ✅ | ❌ | documented |
-| `state` | enum | ❌ | ✅ | ❌ | verified |
+| `state` | enum | ✅ | ✅ | ✅ | documented, in doubt |
+| `scheduledStartTime` | time | ✅ | ✅ | ✅ | documented, in doubt |
+| `completeWith` | string | ❌ | ❌ | ✅ | documented |
 
 **Write-only.** `secrets.value` is sealed: Roblox never returns the value, so it is never read, compared or imported. It is encrypted with the experience's public key and sent when the item is created, and afterwards only when `--rewrite` names it.
 
@@ -637,6 +639,8 @@ Can be listed, created and updated. Removing one calls Roblox, then drops it fro
 - `experiments.inGameConfigVariants`: Roblox refuses a baseline variant that has a value (leave `entryValue` out of the control: it defers to the published config value) and a config key that is not published in the experience's config yet (put the key in the project's `configs`). The spec lists a missing-baseline error (exactly one variant must be the baseline) and says weights need not total 100.
 - `experiments.matchmakingVariants`: The spec lists matchmaking errors for overlapping runtime, unbalanced or non-positive weights, duplicate places, places the variants do not all cover and a control variant that must match the current configuration, and none of them is checked here.
 - `experiments.targetingRule`: The spec lists an invalid-targeting-criteria error and a targeting-not-allowed error, and does not say when targeting is allowed.
+- `experiments.state`: The spec does not say from which states a start, a schedule or a completion is allowed, whether an experience that is private or not active can run an experiment, or how a start or a completion can be repeated safely: rollout moves a draft to running or scheduled and a running experiment to completed, and holds every other move.
+- `experiments.scheduledStartTime`: The spec says only that the schedule's body must include `scheduledStartTime` as an ISO-8601 UTC timestamp for 'a future UTC time': whether Roblox refuses a time that is in the past or too near is not said.
 
 <!-- coverage:end -->
 

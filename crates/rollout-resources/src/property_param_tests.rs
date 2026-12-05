@@ -981,6 +981,7 @@ fn a_definition_built_another_way_cannot_name_a_property_in_the_body_of_any_othe
             body: BodyKind::Json,
             fixed: vec![named()],
             failed: None,
+            nothing_to_publish: None,
         }));
     });
     assert!(
@@ -1019,6 +1020,7 @@ fn follow_up_naming_a_property() -> ThenDef {
         body: BodyKind::Json,
         fixed: Vec::new(),
         failed: None,
+        nothing_to_publish: None,
     }
 }
 
@@ -1036,6 +1038,7 @@ fn wait_naming_a_property() -> WaitDef {
         param: "scoringConfigurationId".to_owned(),
         done: crate::Done::Flag("/scoringConfiguration/id".to_owned()),
         failed: None,
+        unknown_when: None,
     }
 }
 

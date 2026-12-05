@@ -18,8 +18,10 @@ mod plan;
 mod spec;
 mod state;
 mod state_store;
+mod thread;
 mod variables;
 
+pub use thread::{BINARY_STACK_BYTES, run_on_thread};
 pub use variables::{DotEnv, process_variable};
 
 use std::io::{BufRead, Write};
@@ -278,7 +280,7 @@ async fn run_command<T: Transport, C: Clock>(
             return spec::run(args, out, err);
         }
         Some(Command::Apply(args)) if !version => {
-            return apply::run(
+            return Box::pin(apply::run(
                 args,
                 env,
                 Credentials::from_lookup(env),
@@ -289,14 +291,14 @@ async fn run_command<T: Transport, C: Clock>(
                 out,
                 err,
                 now,
-            )
+            ))
             .await;
         }
         Some(Command::Outputs(args)) if !version => {
-            return outputs::run(args, env, transport, clock, out, err).await;
+            return Box::pin(outputs::run(args, env, transport, clock, out, err)).await;
         }
         Some(Command::Doctor(args)) if !version => {
-            return doctor::run(
+            return Box::pin(doctor::run(
                 args,
                 env,
                 Credentials::from_lookup(env),
@@ -304,11 +306,11 @@ async fn run_command<T: Transport, C: Clock>(
                 clock,
                 out,
                 err,
-            )
+            ))
             .await;
         }
         Some(Command::Check(args)) if !version => {
-            return check::run(
+            return Box::pin(check::run(
                 args,
                 env,
                 Credentials::from_lookup(env),
@@ -316,11 +318,11 @@ async fn run_command<T: Transport, C: Clock>(
                 clock,
                 out,
                 err,
-            )
+            ))
             .await;
         }
         Some(Command::Plan(args)) if !version => {
-            return plan::run(
+            return Box::pin(plan::run(
                 args,
                 env,
                 Credentials::from_lookup(env),
@@ -328,11 +330,11 @@ async fn run_command<T: Transport, C: Clock>(
                 clock,
                 out,
                 err,
-            )
+            ))
             .await;
         }
         Some(Command::Import(args)) if !version => {
-            return import::run(
+            return Box::pin(import::run(
                 args,
                 env,
                 Credentials::from_lookup(env),
@@ -341,11 +343,11 @@ async fn run_command<T: Transport, C: Clock>(
                 now,
                 out,
                 err,
-            )
+            ))
             .await;
         }
         Some(Command::State(args)) if !version => {
-            return state::run_at(args, now(), env, transport, clock, out, err).await;
+            return Box::pin(state::run_at(args, now(), env, transport, clock, out, err)).await;
         }
         Some(Command::Patch(args)) if !version && args.is_new() => {
             return patch::run_new(args, now, out, err);
@@ -368,7 +370,7 @@ async fn run_command<T: Transport, C: Clock>(
     }
     match command {
         Some(Command::Api(args)) => {
-            api::run(
+            Box::pin(api::run(
                 *args,
                 loaded,
                 Credentials::from_lookup(env),
@@ -376,7 +378,7 @@ async fn run_command<T: Transport, C: Clock>(
                 clock,
                 out,
                 err,
-            )
+            ))
             .await
         }
         Some(Command::Patch(args)) => patch::run(args, &loaded, out, err),
@@ -413,7 +415,11 @@ mod state_tests;
 #[cfg(test)]
 mod apply_tests;
 #[cfg(test)]
+mod experiment_tests;
+#[cfg(test)]
 mod secret_tests;
+#[cfg(test)]
+mod thread_tests;
 
 #[cfg(test)]
 mod outputs_tests;

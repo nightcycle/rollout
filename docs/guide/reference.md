@@ -700,7 +700,7 @@ rollout never creates, changes or removes one.
 
 A named config repository whose published runtime settings are replaced through a draft.
 
-The label **is** the item's name or ID on Roblox, exactly as written in the project, such as `InExperienceConfig`. Valid names: `InExperienceConfig`, `RecommendationServicesConfig`, `DataStoresConfig`, `ExtendedServicesConfig`, `LeaderboardsConfig`, `ExperienceUserConfig`, `JourneysConfig`, `AntiCheatConfig`, `DataCaptureConfig`.
+The label **is** the item's name or ID on Roblox, exactly as written in the project, such as `InExperienceConfig`. Valid names: `InExperienceConfig`, `DataStoresConfig`, `RecommendationServicesConfig`, `ExtendedServicesConfig`, `LeaderboardsConfig`, `JourneysConfig`.
 
 `rollout import` cannot discover items of this kind.
 rollout can create one.
@@ -718,7 +718,7 @@ configs:
 
 | Property | Type | Values | Default | Notes |
 |---|---|---|---|---|
-| `entries` | json |  |  | written together with `conditionalRules.rules`, `conditionalRules.rulesOrder`; a whole value: lists and maps are compared and written as one piece |
+| `entries` | json |  | `{}` | written together with `conditionalRules.rules`, `conditionalRules.rulesOrder`; a member you leave out is the same as one Roblox gives as `null`; a whole value: lists and maps are compared and written as one piece |
 | `conditionalRules.rules` | json |  | `{}` | written together with `entries`, `conditionalRules.rulesOrder`; a whole value: lists and maps are compared and written as one piece |
 | `conditionalRules.rulesOrder` | json |  | `[]` | written together with `entries`, `conditionalRules.rules`; a whole value: lists and maps are compared and written as one piece |
 | `configVersion` | integer |  |  | read-only |
@@ -1223,6 +1223,9 @@ experiments:
     inGameConfigVariants: {}
     matchmakingVariants: {}
     targetingRule: {}
+    state: draft
+    scheduledStartTime: "2026-01-01T00:00:00Z"
+    completeWith: "..."
 ```
 
 | Property | Type | Values | Default | Notes |
@@ -1237,7 +1240,9 @@ experiments:
 | `matchmakingVariants` | json |  |  | written together with `name`, `description`, `exposurePercent`, `durationSeconds`, `productType`, `universeGoalMetric`, `inGameConfigVariants`, `targetingRule`; a member you leave out is the same as one Roblox gives as `""` or `null`; Roblox assigns `variantMeta/variantId` in each item: leave it out, and whatever value Roblox has is no change; Roblox leaves it out while unset; in doubt: The spec lists matchmaking errors for overlapping runtime, unbalanced or non-positive weights, duplicate places, places the variants do not all cover and a control variant that must match the current configuration, and none of them is checked here.; caution: Inferred, not from Roblox's document: the places a matchmaking variant lists decide how players are matched once the experiment runs.; a whole value: lists and maps are compared and written as one piece |
 | `targetingRule` | json |  |  | written together with `name`, `description`, `exposurePercent`, `durationSeconds`, `productType`, `universeGoalMetric`, `inGameConfigVariants`, `matchmakingVariants`; Roblox leaves it out while unset; in doubt: The spec lists an invalid-targeting-criteria error and a targeting-not-allowed error, and does not say when targeting is allowed.; caution: Inferred, not from Roblox's document: the targeting rule decides which players can be in the experiment once it runs.; a whole value: lists and maps are compared and written as one piece |
 | `operationalStatus` | enum | `ready`, `creating`, `updating`, `starting`, `stopping`, `scheduling`, `deleting`, `rampingUp`, `syncing`, `rollingOut` |  | read-only; Roblox leaves it out while unset |
-| `state` | enum | `draft`, `scheduled`, `running`, `completed`, `cancelled`, `deleted` |  | read-only |
+| `state` | enum | `draft`, `scheduled`, `running`, `completed`, `cancelled` (read-only), `deleted` | `draft` | in doubt: The spec does not say from which states a start, a schedule or a completion is allowed, whether an experience that is private or not active can run an experiment, or how a start or a completion can be repeated safely: rollout moves a draft to running or scheduled and a running experiment to completed, and holds every other move.; caution: Roblox's document says starting an experiment starts it immediately, scheduling one starts it automatically at a future UTC time, and completing one stops it: each acts on players. |
+| `scheduledStartTime` | time |  |  | Roblox leaves it out while unset; in doubt: The spec says only that the schedule's body must include `scheduledStartTime` as an ISO-8601 UTC timestamp for 'a future UTC time': whether Roblox refuses a time that is in the past or too near is not said. |
+| `completeWith` | string |  |  | caution: Roblox's document says the completion 'rolls out the selected variant': the variant's value becomes the experience's, so the project's configs differ from Roblox until the project takes it. |
 
 ## Not in this page
 

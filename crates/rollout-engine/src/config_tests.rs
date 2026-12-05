@@ -1177,34 +1177,75 @@ async fn import_reads_a_bound_config_by_its_label_whatever_state_holds() {
 // ------------------------------------------------------------------ a bound item Roblox no longer has
 
 #[tokio::test]
-async fn a_bound_config_that_answers_404_is_planned_as_a_create_with_no_warning() {
-    let env = Env::new("bound-404");
-    env.route(Method::Get, PUBLISHED, 404, json!({"errors": []}));
-    let planned = run_plan(
-        &env,
-        &builtin_config(),
-        project("Main", json!({"a": 2})),
-        &bound("Main", "Main"),
-    )
-    .await;
-    let main = resource(&planned, "configs.Main");
-    assert_eq!(main.action, Action::Create, "{main:?}");
-    assert_eq!(main.id.as_deref(), Some("Main"));
-    assert!(planned.warnings.is_empty(), "{:?}", planned.warnings);
-    assert!(env.writes().is_empty());
-
-    // Unbound, the same read gives the same plan.
-    let env = Env::new("unbound-404-same");
-    env.route(Method::Get, PUBLISHED, 404, json!({"errors": []}));
-    let unbound = run_plan(
-        &env,
-        &builtin_config(),
-        project("Main", json!({"a": 2})),
-        &State::new(),
-    )
-    .await;
-    assert_eq!(resource(&unbound, "configs.Main").action, Action::Create);
-    assert!(unbound.warnings.is_empty());
+async fn a_config_that_answers_404_is_a_create_only_when_its_revision_list_agrees() {
+    // Round 53 (replacing round 52's rule for a bound config): a config cannot be unpublished, so a 404 for one that has a
+    // published revision is not believed, whether or not the state binds it. Nothing is offered, and the plan says so as a
+    // held write, with no warning. A 404 whose revision list answers 404 or lists none is a create, bound or not.
+    let revision = json!({"revisions": [{"repository": "Main", "revisionId": "5", "version": 1}]});
+    for (name, state) in [("bound", bound("Main", "Main")), ("unbound", State::new())] {
+        let env = Env::new("404-contradicted");
+        env.route(Method::Get, "/revisions", 200, revision.clone());
+        env.route(Method::Get, PUBLISHED, 404, json!({"errors": []}));
+        let planned = run_plan(
+            &env,
+            &builtin_config(),
+            project("Main", json!({"a": 2})),
+            &state,
+        )
+        .await;
+        let main = resource(&planned, "configs.Main");
+        assert_eq!(main.action, Action::None, "{name}: {main:?}");
+        assert!(main.changes.is_empty(), "{name}: {main:?}");
+        let sentence = "Roblox answered 404 for configs.Main, but its revision list shows a published revision; run again";
+        assert!(
+            main.skipped.iter().any(|s| s.reason == sentence),
+            "{name}: {main:?}"
+        );
+        assert!(
+            main.notes
+                .iter()
+                .any(|n| n.name == crate::plan::HELD_WRITE_NOTE && n.text.starts_with(sentence)),
+            "{name}: {main:?}"
+        );
+        assert!(
+            planned.warnings.is_empty(),
+            "{name}: {:?}",
+            planned.warnings
+        );
+        assert!(env.writes().is_empty());
+    }
+    // A revision list that agrees (404, or a 200 with no revision): a create, bound or not, and no warning.
+    for (name, state, answer) in [
+        (
+            "bound, 404",
+            bound("Main", "Main"),
+            (404, json!({"errors": []})),
+        ),
+        ("unbound, 404", State::new(), (404, json!({"errors": []}))),
+        (
+            "bound, none",
+            bound("Main", "Main"),
+            (200, json!({"revisions": []})),
+        ),
+        ("unbound, none", State::new(), (200, json!({}))),
+    ] {
+        let env = Env::new("404-agreed");
+        env.route(Method::Get, "/revisions", answer.0, answer.1);
+        env.route(Method::Get, PUBLISHED, 404, json!({"errors": []}));
+        let planned = run_plan(
+            &env,
+            &builtin_config(),
+            project("Main", json!({"a": 2})),
+            &state,
+        )
+        .await;
+        assert_eq!(
+            resource(&planned, "configs.Main").action,
+            Action::Create,
+            "{name}"
+        );
+        assert!(planned.warnings.is_empty(), "{name}");
+    }
 }
 
 #[tokio::test]

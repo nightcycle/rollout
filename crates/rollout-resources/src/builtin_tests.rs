@@ -312,7 +312,6 @@ fn first_live_writes_verify_exactly_the_properties_that_round_tripped() {
                 "productType",
                 "universeGoalMetric",
                 "inGameConfigVariants",
-                "state",
             ],
         ),
     ];
@@ -335,7 +334,7 @@ fn first_live_writes_verify_exactly_the_properties_that_round_tripped() {
                 .map(move |(name, _)| format!("{}.{name}", definition.kind))
         })
         .collect();
-    assert_eq!(expected.len(), 84);
+    assert_eq!(expected.len(), 83);
     assert_eq!(actual, expected);
 }
 

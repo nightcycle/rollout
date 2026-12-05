@@ -3,11 +3,13 @@
 use rollout_lenient::{Lookup, Reader, Warnings};
 use serde_json::{Map, Value};
 
-use crate::definition::{AsList, Definition, ParamValue, PropertyDef, PropertyKind, ReadRef};
+use crate::definition::{
+    AsList, Definition, ParamValue, PropertyDef, PropertyKind, ReadRef, Translate,
+};
 use crate::helpers::{FreshValue, ParamContext, fresh_value, resolve_params};
 use crate::writes::{
-    BodyKind, Done, FixedValue, RemoveDef, TargetDef, ThenDef, WHOLE_BODY, WaitDef, WriteRef,
-    is_position, segments,
+    BodyKind, Done, FixedValue, NothingToPublish, RemoveDef, TargetDef, ThenDef, UnknownWhen,
+    WHOLE_BODY, WaitDef, WriteRef, is_position, segments,
 };
 
 /// One call an apply would make.
@@ -96,6 +98,106 @@ pub struct ThenCall {
     pub fixed: Vec<(String, ThenField)>,
     /// As `WriteCall::failed`, for the follow-up call.
     pub failed: Option<String>,
+    /// What a refusal of the call with a given status and code means ("A publish with nothing to publish" in `docs/13`).
+    pub nothing_to_publish: Option<NothingToPublishCall>,
+}
+
+/// `NothingToPublish` with the reset call's parameters resolved.
+#[derive(Debug, Clone, PartialEq)]
+pub struct NothingToPublishCall {
+    pub status: u16,
+    pub code: String,
+    pub text: String,
+    /// The call that resets the draft, when the definition names one.
+    pub reset: Option<ResetCall>,
+}
+
+/// The call that resets a draft, as far as it can be resolved before the call that made the draft has answered: its
+/// body quotes a value from that answer.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ResetCall {
+    pub op: String,
+    pub params: Map<String, Value>,
+    pub body: BodyKind,
+    /// The body fields, in file order.
+    pub fixed: Vec<(String, ThenField)>,
+}
+
+impl ThenCall {
+    /// Whether a failure of this call (the status, and the text of the error it was reported with) is the refusal
+    /// `nothing-to-publish` names: the status is the one named, and the body has a `"code"` member with the code.
+    pub fn refused_with_nothing_to_publish(&self, status: Option<u16>, message: &str) -> bool {
+        let Some(nothing) = &self.nothing_to_publish else {
+            return false;
+        };
+        status == Some(nothing.status) && has_code_member(message, &nothing.code)
+    }
+
+    /// The call that resets the draft after a publish that had nothing to publish. `response` is the response of the
+    /// call that made the draft (after its `wait`): the body quotes the draft's hash from it, as the draft is still the
+    /// one that call made. `None` when the definition names no reset; `Err` when the hash is not in the response, so
+    /// that nothing is sent for a draft that might be another.
+    pub fn reset_call(&self, response: &Value) -> Option<Result<WriteCall, String>> {
+        let reset = self.nothing_to_publish.as_ref()?.reset.as_ref()?;
+        Some(self.finish_reset(reset, response))
+    }
+
+    fn finish_reset(&self, reset: &ResetCall, response: &Value) -> Result<WriteCall, String> {
+        let here = format!("reset `{}`", reset.op);
+        let body = match reset.body {
+            BodyKind::Json => {
+                let mut root = Doc::new();
+                for (pointer, field) in &reset.fixed {
+                    let value = match field {
+                        ThenField::Ready(value) => value.clone(),
+                        ThenField::Late(late) => late_value(self, &late.value, response, &[])
+                            .map_err(|e| format!("{here}: {e}"))?,
+                    };
+                    root.set(pointer, value)
+                        .map_err(|e| format!("{here}: {e}"))?;
+                }
+                WriteBody::Json(root.finish().map_err(|e| format!("{here}: {e}"))?)
+            }
+            _ => WriteBody::None,
+        };
+        Ok(WriteCall {
+            target: format!("{}.then.reset", self.after_target),
+            op: reset.op.clone(),
+            params: reset.params.clone(),
+            body,
+            properties: Vec::new(),
+            costs_robux: false,
+            spends_money: false,
+            idempotency: None,
+            id_pointer: None,
+            new_id: None,
+            identity_pointer: None,
+            wait: None,
+            then: None,
+            failed: None,
+            judged_by_read: false,
+            masked: false,
+        })
+    }
+}
+
+/// Whether `text` has a JSON `"code": "<code>"` member: a refusal's body arrives in the error text as Roblox sent it,
+/// possibly cut short, so it is searched and not parsed.
+fn has_code_member(text: &str, code: &str) -> bool {
+    let mut rest = text;
+    while let Some(at) = rest.find("\"code\"") {
+        rest = &rest[at + "\"code\"".len()..];
+        let after = rest.trim_start();
+        if let Some(value) = after.strip_prefix(':') {
+            let value = value.trim_start();
+            if let Some(inner) = value.strip_prefix('"')
+                && inner.strip_prefix(code).is_some_and(|r| r.starts_with('"'))
+            {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 /// One body field of a follow-up call.
@@ -122,6 +224,8 @@ pub struct WaitCall {
     pub done: Done,
     /// Pointer to the reason, when the operation finished by failing.
     pub failed: Option<String>,
+    /// The failures of the operation whose outcome is not known (`unknown-when` in `docs/13`).
+    pub unknown_when: Option<UnknownWhen>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -175,7 +279,7 @@ enum Carried {
 fn body_value(
     property: &PropertyDef,
     canonical: &Value,
-    create: bool,
+    (create, whole): (bool, bool),
     target: &str,
 ) -> Option<Value> {
     if let (Some(form), Value::Object(map)) = (&property.as_list, canonical) {
@@ -190,6 +294,20 @@ fn body_value(
             (_, Value::Array(items)) if items.is_empty() => None,
             _ => Some(list),
         };
+    }
+    // A call that replaces the whole item sends the whole map, and a member the property reads as unset when it is
+    // `null` (`unset-is`) is one the item does not have: it is left out, and the call takes it away by lacking it, not by
+    // naming it ("Empty values Roblox adds" in `docs/13`). A call that changes only some members names it `null`.
+    if (create || whole)
+        && property.unset_is.iter().any(Value::is_null)
+        && let Value::Object(map) = canonical
+    {
+        let kept: Map<String, Value> = map
+            .iter()
+            .filter(|(_, member)| !member.is_null())
+            .map(|(key, member)| (key.clone(), member.clone()))
+            .collect();
+        return Some(wire_value(property, &Value::Object(kept)));
     }
     Some(wire_value(property, canonical))
 }
@@ -744,6 +862,122 @@ pub fn sent_with(definition: &Definition, name: &str, create: bool) -> Vec<Strin
         .collect()
 }
 
+/// The properties that are values for the call that `name`'s `value` chooses by name in its `write-when`
+/// (`input-for`, "A value for the call another property chooses" in `docs/13`), with whether each is optional:
+/// those of them written to the chosen call. Empty for a value that chooses a call with no such property, and for
+/// a property that chooses none by name.
+pub fn call_inputs(definition: &Definition, name: &str, value: &Value) -> Vec<(String, bool)> {
+    let Some(chooser) = definition.property(name) else {
+        return Vec::new();
+    };
+    let chosen: Vec<&str> = chooser
+        .write_when
+        .iter()
+        .filter(|(key, reference)| reference.pointer.is_empty() && matches_key(key, value))
+        .map(|(_, reference)| reference.target.as_str())
+        .collect();
+    if chosen.is_empty() {
+        return Vec::new();
+    }
+    definition
+        .properties
+        .iter()
+        .filter(|(_, input)| {
+            input.input_for.as_deref() == Some(name)
+                && input
+                    .write
+                    .iter()
+                    .any(|reference| chosen.contains(&reference.target.as_str()))
+        })
+        .map(|(input_name, input)| (input_name.clone(), input.optional))
+        .collect()
+}
+
+/// The sentence of the property's `write-when` that holds a change to `desired`, when it names that value as one no
+/// call writes (`{ hold: "..." }`).
+pub fn held_value<'a>(property: &'a PropertyDef, desired: &Value) -> Option<&'a str> {
+    property
+        .write_hold
+        .iter()
+        .find(|(key, _)| matches_key(key, desired))
+        .map(|(_, text)| text.as_str())
+}
+
+/// The value a call carries for a label the project writes, from what Roblox's read of the item pairs with it
+/// (`translate`): the entry in `lives` that holds the label, and the value at `take` in it. `lives` is each of the
+/// properties `translate.from` names, with the value its read gave, in that order, or `None` for one the read did not
+/// give. A label that more than one entry holds, in one list or in several, is not translated: the call would carry
+/// one of them by chance. `Err` is the sentence that says why the call is not made.
+pub fn translate_label(
+    name: &str,
+    translate: &Translate,
+    label: &str,
+    lives: &[(&str, Option<&Value>)],
+) -> Result<Value, String> {
+    let (from, entry) = translate_entry(name, translate, label, lives)?;
+    match entry.pointer(&translate.take) {
+        Some(taken @ (Value::Number(_) | Value::Bool(_))) => Ok(taken.clone()),
+        Some(taken @ Value::String(text)) if !text.is_empty() => Ok(taken.clone()),
+        _ => Err(format!(
+            "{name}: the entry of {from} labelled `{label}` has no value at {} yet, and the call needs it",
+            translate.take
+        )),
+    }
+}
+
+/// The entry that holds the label a `translate` looks up, and the name of the property whose list it is in: what
+/// [`translate_label`] takes the value from, and what a call that does more with the entry (`publishes`) reads.
+/// `lives` is as for [`translate_label`]. A label that more than one entry holds, and one that none does, is `Err`,
+/// with the sentence that says why the call is not made.
+pub fn translate_entry<'v>(
+    name: &str,
+    translate: &Translate,
+    label: &str,
+    lives: &[(&'v str, Option<&'v Value>)],
+) -> Result<(&'v str, &'v Value), String> {
+    let mut seen: Vec<String> = Vec::new();
+    // The entries that hold the label, each with the list it is in.
+    let mut holding: Vec<(&'v str, &'v Value)> = Vec::new();
+    for (from, live) in lives {
+        let Some(Value::Array(entries)) = live else {
+            continue;
+        };
+        for entry in entries {
+            let Some(found) = entry.pointer(&translate.label).and_then(Value::as_str) else {
+                continue;
+            };
+            if found == label {
+                holding.push((from, entry));
+            } else {
+                seen.push(found.to_owned());
+            }
+        }
+    }
+    if holding.len() > 1 {
+        let mut lists: Vec<&str> = Vec::new();
+        for (from, _) in &holding {
+            if !lists.contains(from) {
+                lists.push(from);
+            }
+        }
+        return Err(format!(
+            "{name}: `{label}` is the label of more than one entry (in {}), so rollout cannot tell which the call is for: give each entry a label of its own",
+            lists.join(" and ")
+        ));
+    }
+    if let Some(found) = holding.first() {
+        return Ok(*found);
+    }
+    let shown = if seen.is_empty() {
+        "Roblox's read shows none".to_owned()
+    } else {
+        seen.join(", ")
+    };
+    Err(format!(
+        "{name}: `{label}` is not one of the labels Roblox's read of the item shows ({shown})"
+    ))
+}
+
 fn flag_on(desired: &Value, member: &str) -> bool {
     matches!(desired, Value::Array(items) if items.iter().any(|i| i.as_str() == Some(member)))
 }
@@ -773,7 +1007,12 @@ fn entries_for<'a>(
             if reference.target == name && !taken_away {
                 // A call that has nothing of this property to carry (the call that takes entries away, when
                 // none is) is not made for it.
-                let Some(value) = body_value(property, desired, name == "create", name) else {
+                let whole = definition
+                    .update
+                    .iter()
+                    .any(|(target, call)| target == name && call.whole);
+                let Some(value) = body_value(property, desired, (name == "create", whole), name)
+                else {
                     continue;
                 };
                 out.push(Entry {
@@ -1149,6 +1388,47 @@ fn resolve_then(
         body: then.body,
         fixed,
         failed: then.failed.clone(),
+        nothing_to_publish: match &then.nothing_to_publish {
+            Some(nothing) => Some(resolve_nothing_to_publish(nothing, context, &here)?),
+            None => None,
+        },
+    })
+}
+
+fn resolve_nothing_to_publish(
+    nothing: &NothingToPublish,
+    context: &ParamContext<'_>,
+    here: &str,
+) -> Result<NothingToPublishCall, String> {
+    let reset = match &nothing.reset {
+        Some(reset) => {
+            let mut fixed = Vec::new();
+            if reset.body == BodyKind::Json {
+                for (pointer, field) in &reset.fixed {
+                    if is_late(&field.value) {
+                        fixed.push((pointer.clone(), ThenField::Late(field.clone())));
+                    } else {
+                        let value = resolve_fixed(pointer, field, context, false)
+                            .map_err(|e| format!("{here}: {e}"))?;
+                        fixed.push((pointer.clone(), ThenField::Ready(value)));
+                    }
+                }
+            }
+            Some(ResetCall {
+                op: reset.op.clone(),
+                params: resolve_params(&reset.params, context)
+                    .map_err(|e| format!("{here}: {e}"))?,
+                body: reset.body,
+                fixed,
+            })
+        }
+        None => None,
+    };
+    Ok(NothingToPublishCall {
+        status: nothing.status,
+        code: nothing.code.clone(),
+        text: nothing.text.clone(),
+        reset,
     })
 }
 
@@ -1331,6 +1611,7 @@ fn resolve_wait(
         param: wait.param.clone(),
         done: wait.done.clone(),
         failed: wait.failed.clone(),
+        unknown_when: wait.unknown_when.clone(),
     })
 }
 
@@ -1675,10 +1956,33 @@ pub fn update_targets(
     definition: &Definition,
     changed: &[(String, Value)],
 ) -> Result<(Vec<String>, Vec<String>), String> {
+    update_targets_in(definition, changed, false)
+}
+
+/// As [`update_targets`], for an item written in whole (`partial` false) or in part (`partial` true). A kind with
+/// `blocked-by` has two calls for the same properties: the whole one, which a blocked item is not written by, and the
+/// partial one, which is called in its place and carries only what it writes ("A write that is refused while another
+/// item runs" in `docs/13`). A property the partial call does not write is then one that no call carries.
+pub fn update_targets_in(
+    definition: &Definition,
+    changed: &[(String, Value)],
+    partial: bool,
+) -> Result<(Vec<String>, Vec<String>), String> {
     check_names(definition, changed)?;
     let mut targets: Vec<String> = Vec::new();
     let mut carried: Vec<&str> = Vec::new();
+    // The call a blocked item is not written by, or the one that is called only for a blocked item.
+    let unused: Option<&str> = definition.blocked_by.as_ref().map(|blocked| {
+        if partial {
+            blocked.whole.as_str()
+        } else {
+            blocked.partial.as_str()
+        }
+    });
     for (name, _) in &definition.update {
+        if unused == Some(name.as_str()) {
+            continue;
+        }
         let entries = entries_for(definition, changed, name);
         if entries.is_empty() {
             continue;
@@ -1739,7 +2043,9 @@ pub fn update_targets(
         let at = definition.update.iter().position(|(n, _)| n == name);
         let last = at
             .and_then(|at| definition.update.get(at))
-            .is_some_and(|(_, target)| target.after_all.is_some());
+            .is_some_and(|(_, target)| {
+                target.after_all.is_some() || target.after_changes.is_some()
+            });
         (last, at.unwrap_or(usize::MAX))
     });
     let left = definition

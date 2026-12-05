@@ -1,5 +1,59 @@
 # Changelog
 
+## 0.7.0 (2026-12-05)
+
+Update with `rokit update nightcycle/rollout`. State is unchanged from 0.6.0, and the two can share it: 0.6.0 reports an experiment that is scheduled, running or finished and never writes or discards it. 0.6.0 does not keep a completed experiment's winner, though, so do not go back to it once an experiment has been completed.
+
+### Added
+
+- **Starting, scheduling and completing an experiment** from the project. An experiment's `state` says where it should be (`draft`, `scheduled`, `running`, `completed`), and `completeWith` names the variant to roll out by its label:
+
+  ```yaml
+  experiments:
+    greeting:
+      name: rolloutTestA
+      state: completed               # draft (the default), scheduled, running or completed
+      completeWith: friendly         # the label of the variant to roll out
+      # …the rest as in 0.6.0
+  configs:
+    InExperienceConfig:
+      entries:
+        rolloutTest: Hi there!       # the winner's value: the project agrees with what the completion publishes
+  ```
+
+  Each move waits for its operation; only the moves Roblox allows are sent, from a state at rest, and anything else is held with a note. A start, a schedule and a completion act on players, and the plan says so. There is no flag on `apply` for them (decided 2026-12-04): a move is made when the project asks for it. A completion rolls the winner's value out to the config; **a completion the project's configs would undo is held**. See [Experiments](docs/guide/project-file.md#experiments).
+- **Configs while an experiment runs.** Roblox refuses a config overwrite while a running experiment uses a key of the repository, so rollout changes such a config in part (`PATCH …/draft`) and holds a change to a key a running experiment uses until it ends. A completion goes before the config in the same apply. rollout publishes only its own change: it checks the draft before and after its `PATCH`, and holds when someone else's draft is pending.
+- **A winner is kept.** After an experiment rollout manages is completed (in the project or in the Creator Hub), a config change that would put another value over the winner's is a held write, and so is taking the experiment out of the project while the project's configs would undo it; the example deploy job stops on both. To keep the winner, give the config its value; to change the key later, take the experiment out first. A winner is counted only where the published config holds a variant's value at its key, also while another experiment runs on the same key, and a project that leaves a config's `entries` out never undoes one. Completing a second experiment on the key is judged against the value that completion publishes, so it can go in the same change that takes the first one out.
+- **Taking a finished experiment out of the project waits until its configs are judged.** The forget is made only once rollout has read every config the experiment could have published to; if a read fails, or answers 404 where the experiment may hold a winner, the forget is held and the run exits 1.
+- **One guard before every config write.** Just before any write that carries a config's entries, rollout reads the config again and sends no key that a running experiment uses, that a kept winner holds, or that a completion in the same run published, with any other value than Roblox's; if Roblox cannot be read, or a completion of this run is not yet seen, the config waits for the next run. The guard surveys the experiments first and reads the config last: every value the call takes from Roblox rather than from the project must equal that last read, or the call waits for the next run ("changed on Roblox after rollout read it"). A change a person publishes while rollout waits on a retry is not overwritten.
+- Definition format: `starts-as`, `after-changes`, `wait.unknown-when`, `moves-on`, `forget-when`, `held-when-changed`, `translate`, `input-for`, `optional`, `blocked-by` (with `kept` and `draft`), `then.nothing-to-publish` with its `reset`, `names-in`, `members-need` and `version-at`. See `docs/13-resource-definitions.md`.
+
+### Changed
+
+- **A value a config overwrite carries is read twice, just before the call** (every repository). A config is written whole, so what the project leaves out (the rules beside the entries, or the entries beside the rules) is sent as Roblox has it; in 0.6.0 that came from the plan's read. The two reads must now agree. An empty answer where the plan read members holds the item, and an empty value is read once more ten seconds later before it is sent. A read whose `configVersion` is lower than one already seen, or missing after one was seen, is unreadable. Roblox once answered a config read with an empty config (2026-12-04); in 0.6.0 such an answer at the plan's read could take a config's rules away.
+- **A change held at apply fails the run**, for every kind. When apply's reads just before a call hold a change the plan offered (a config write, a start, a completion, a discard, a forget), the summary counts it as `held`, `apply.succeeded` is false and the run exits 1 with "run rollout apply again". The deploy job goes red instead of ending green with the change not made.
+- **A config that reads empty is read again ten seconds later**, at every read, and the later answer is used; so is an experiment list or an experiment that answers with nothing. A config's 404 is believed only when its list of published revisions agrees (a repository never published answers 404 there too), at the plan and again just before a create. A kept winner's key missing from a read is read again ten seconds later, and the change is held if it is still missing or if the config changed in the meantime; an overwrite never takes a kept winner's key away unless the project leaves it out.
+- A read retried after a 429 with no `Retry-After` waits 5, 10 and 20 seconds (it was 0.5, 1 and 2); a write keeps the short waits. Roblox's config read limit was met live at about 100 reads a minute.
+- A config's `entries` read as `null` are the empty map.
+- A patch file that ships with rollout narrows the config repositories to the six Roblox allows (`InExperienceConfig`, `DataStoresConfig`, `RecommendationServicesConfig`, `ExtendedServicesConfig`, `LeaderboardsConfig`, `JourneysConfig`); the other three in the spec answer 400 "not allowed".
+- An entry the project names as `null` is the same as one it leaves out: an overwrite takes it away, and a partial update sends `null`.
+- A rule with no tokens is not sent (Roblox drops it and keeps its name in `rulesOrder`), and a name in `rulesOrder` with no rule behind it is left out of the comparison on both sides. A patch file that ships with rollout corrects the spec's description of such a rule.
+- A move whose operation Roblox reports as a system error is of unknown outcome (seen live to take effect): the next plan reads what happened.
+- The command runs on a thread with a 16 MB stack.
+
+### Known limits
+
+- Whether `rules: {}` clears real conditional rules has not been run on Roblox; a real rule's tokens have not been tried live.
+- Roblox's experiment read names no winner: a winner is inferred as a non-baseline variant's value that the published config holds at its key, so a value set by hand that equals one is kept the same way.
+- A completion of unknown outcome, and an experiment list longer than one page, are tested offline only.
+- A config write that carries an empty value (a config with no rules, managed for its entries) takes ten seconds longer.
+- What rollout cannot catch is said in numbers in `docs/13-resource-definitions.md` ("Not covered"): for example, eight empty answers in a row over at least 40 seconds to take a carried value away.
+- Other kinds written whole (custom signals, dashboards, player and server attributes, scoring configurations) still carry what the project leaves out from the plan's read.
+- Matchmaking experiments and the targeting rule have not been run on Roblox.
+- A change a person publishes in the instant between rollout's last read of a config and its write is overwritten: Roblox's write takes no precondition on the published version.
+- An entry a person adds after the plan, to a project that manages a config's `entries`, is removed by the overwrite without the plan having shown it.
+- One wrong 404 while a draft experiment is discarded forgets it with a warning and leaves the draft on Roblox.
+
 ## 0.6.0 (2026-12-04)
 
 Update with `rokit update nightcycle/rollout`. State is unchanged from 0.5.0, and the two can share it: 0.5.0 leaves the new experiment bindings alone.

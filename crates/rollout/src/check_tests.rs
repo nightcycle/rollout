@@ -1424,7 +1424,8 @@ fn project_named_config_uses_its_label_verbatim_without_state() {
     let result = project.run(&["--env", "production", "--kind", "config"], transport);
     assert_eq!(result.code, 0, "{}", result.err);
     assert!(result.out.contains("configs (1 read): 4 ok\n"));
-    assert_eq!(result.requests.len(), 1);
+    // Round 43: the config's `draft` source is read too: `check` calls every source of a kind (the partial update's).
+    assert_eq!(result.requests.len(), 2);
     assert!(
         result.requests[0]
             .url
@@ -1449,7 +1450,8 @@ fn project_named_config_uses_environment_overrides_and_limit() {
     );
     assert_eq!(result.code, 0);
     assert!(result.out.contains("configs (1 of 3 read): 4 ok\n"));
-    assert_eq!(result.requests.len(), 1);
+    // Round 43: the config's `draft` source is read too (the partial update's).
+    assert_eq!(result.requests.len(), 2);
     assert!(
         result.requests[0]
             .url
@@ -1466,7 +1468,8 @@ fn project_named_config_uses_environment_overrides_and_limit() {
     }
     let result = project.run(&["--env", "production", "--kind", "config"], transport);
     assert_eq!(result.code, 0);
-    assert_eq!(result.requests.len(), 3);
+    // Round 43: each repository's `draft` source is read too.
+    assert_eq!(result.requests.len(), 6);
 }
 
 #[test]
@@ -1595,7 +1598,8 @@ fn datastore_state_is_read_once_with_get_and_all_kind_sources_are_in_json() {
             .count(),
         1
     );
-    assert_eq!(result.requests.len(), 5);
+    // Round 43: the config's `draft` source is read too: `check` calls every source of a kind (the partial update's).
+    assert_eq!(result.requests.len(), 6);
 }
 
 #[test]
@@ -1872,7 +1876,8 @@ fn branch_selection_reads_that_environments_bindings_and_named_overrides() {
     );
     assert_eq!(result.code, 0);
     assert_eq!(result.json()["environment"], "staging");
-    assert_eq!(result.requests.len(), 2);
+    // Round 43: the config's `draft` source is read too: `check` calls every source of a kind (the partial update's).
+    assert_eq!(result.requests.len(), 3);
     for kind in result.json()["kinds"].as_array().unwrap() {
         assert_eq!(kind["status"], "ok");
         assert_eq!(kind["read"], 1);
@@ -1945,7 +1950,8 @@ fn unselected_state_kinds_do_not_read_datastore() {
             .iter()
             .all(|request| !request.url.contains("data-stores"))
     );
-    assert_eq!(result.requests.len(), 3);
+    // Round 43: the config's `draft` source is read too: `check` calls every source of a kind (the partial update's).
+    assert_eq!(result.requests.len(), 4);
 }
 
 #[test]

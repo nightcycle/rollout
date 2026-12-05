@@ -1,0 +1,33 @@
+rollout-patch:
+  reason: >-
+    With an API key, Roblox answered a read of the `AntiCheatConfig` repository with HTTP 400, "Repository
+    'AntiCheatConfig' is not allowed. Allowed: InExperienceConfig, DataStoresConfig, RecommendationServicesConfig,
+    ExtendedServicesConfig, LeaderboardsConfig, JourneysConfig", and `DataCaptureConfig` and `ExperienceUserConfig`
+    got the same answer. The document's `Repository` enum lists all nine names. It is narrowed here to the six names
+    Roblox allows with an API key. rollout checks no label against these names: a project that names another
+    repository meets Roblox's own HTTP 400 at the plan's read of it, which the plan reports as that item's skip.
+  verified: 2026-12-04
+
+spec:
+  components:
+    schemas:
+      Repository:
+        enum:
+          - InExperienceConfig
+          - RecommendationServicesConfig
+          - DataStoresConfig
+          - ExtendedServicesConfig
+          - LeaderboardsConfig
+          - JourneysConfig
+        x-enum-varnames:
+          - InExperienceConfig
+          - RecommendationServicesConfig
+          - DataStoresConfig
+          - ExtendedServicesConfig
+          - LeaderboardsConfig
+          - JourneysConfig
+        description: >-
+          Public API repository identifier. Roblox allows only these six with an API key (seen live on 2026-12-04:
+          "Repository 'AntiCheatConfig' is not allowed. Allowed: InExperienceConfig, DataStoresConfig,
+          RecommendationServicesConfig, ExtendedServicesConfig, LeaderboardsConfig, JourneysConfig"); the document also
+          lists ExperienceUserConfig, AntiCheatConfig and DataCaptureConfig, which are refused.

@@ -6,7 +6,9 @@
 //! properties that must go with it, and those to theirs, until nothing more is added. The plan
 //! uses the same function to say what a change will send, so the plan and the apply agree.
 
-use rollout_resources::{Definition, PropertyKind, sent_with, written_together};
+use rollout_resources::{
+    Definition, PropertyKind, call_inputs, sent_with, translate_label, written_together,
+};
 use serde_json::Value;
 
 use crate::plan::{Action, ResourcePlan};
@@ -25,6 +27,25 @@ pub(crate) struct Known<'a> {
     /// What Roblox had, when the plan read it, for each property that changes: the `from` of a change. A
     /// deletion in a map kept as a list is sent with the text it holds here.
     pub held: &'a [(String, Value)],
+    /// A property held in part, with the value a whole call sends for it: the project's value with each held key as
+    /// Roblox has it ("A write that is refused while another item runs" in `docs/13`). A companion in this list is sent
+    /// with that value, never with the project's, and its live value is not needed.
+    pub safe: &'a [(String, Value)],
+}
+
+impl<'a> Known<'a> {
+    /// What the project says for `name`, or for a property held in part the value that is safe to send for it.
+    fn set(&self, name: &str) -> Option<&'a (String, Value)> {
+        self.safe
+            .iter()
+            .chain(self.desired.iter())
+            .find(|(n, _)| n == name)
+    }
+
+    /// Whether the live value of `name` could not be read, and no safe value stands in for it.
+    fn unreadable(&self, name: &str) -> bool {
+        self.unread.iter().any(|n| n == name) && !self.safe.iter().any(|(n, _)| n == name)
+    }
 }
 
 /// Why a property cannot be sent. The plan works it out from what it read and shows such a change
@@ -123,9 +144,9 @@ pub(crate) fn together(
             if group.iter().any(|(n, _)| *n == companion) {
                 continue;
             }
-            let unread = known.unread.contains(&companion);
+            let unread = known.unreadable(&companion);
             if whole.contains(&companion) {
-                let set = known.desired.iter().find(|(n, _)| *n == companion);
+                let set = known.set(&companion);
                 if is_file(definition, &companion) {
                     match set {
                         Some((n, v)) if !unread => group.push((n.clone(), v.clone())),
@@ -167,7 +188,7 @@ pub(crate) fn together(
                 }
                 continue;
             }
-            match known.desired.iter().find(|(n, _)| *n == companion) {
+            match known.set(&companion) {
                 Some((n, v)) if !unread => group.push((n.clone(), v.clone())),
                 _ if unread => {
                     return Err(Refused {
@@ -184,6 +205,66 @@ pub(crate) fn together(
                     });
                 }
             }
+        }
+        // The values for the call this value chooses ("A value for the call another property chooses" in
+        // `docs/13`): the project's, each in the call that goes with the one asked for. One that is not optional
+        // and that the project leaves out refuses the change, and a label is turned into what Roblox's read
+        // pairs it with.
+        let current_value = group
+            .iter()
+            .find(|(n, _)| *n == current)
+            .map(|(_, v)| v.clone())
+            .unwrap_or(Value::Null);
+        for (input, optional) in call_inputs(definition, &current, &current_value) {
+            if group.iter().any(|(n, _)| *n == input) {
+                continue;
+            }
+            let Some((_, set)) = known.desired.iter().find(|(n, _)| *n == input) else {
+                if optional {
+                    continue;
+                }
+                return Err(Refused {
+                    reason: format!(
+                        "`{input}` is needed by the call that setting `{current}` to {} makes: set it in the project too",
+                        crate::apply::show_value(&current_value, false)
+                    ),
+                });
+            };
+            let value = match definition
+                .property(&input)
+                .and_then(|p| p.translate.as_ref())
+            {
+                Some(translate) => {
+                    let Some(label) = set.as_str() else {
+                        return Err(Refused {
+                            reason: format!("`{input}` must be text: the label of an entry"),
+                        });
+                    };
+                    let lives: Vec<(&str, Option<&Value>)> = translate
+                        .from
+                        .iter()
+                        .map(|from| {
+                            let live = known.live.iter().find(|(n, _)| n == from).map(|(_, v)| v);
+                            (from.as_str(), live)
+                        })
+                        .collect();
+                    if let Some(from) = translate
+                        .from
+                        .iter()
+                        .find(|from| known.unread.contains(from))
+                    {
+                        return Err(Refused {
+                            reason: format!(
+                                "`{input}` is looked up in `{from}`, and its live value could not be read"
+                            ),
+                        });
+                    }
+                    translate_label(&input, translate, label, &lives)
+                        .map_err(|reason| Refused { reason })?
+                }
+                None => set.clone(),
+            };
+            group.push((input, value));
         }
         for listed in sent_with(definition, &current, false) {
             if group.iter().any(|(n, _)| *n == listed) {
@@ -210,14 +291,14 @@ pub(crate) fn together(
             // A property the plan could not read is refused before anything else is considered:
             // a file the project sets is no exception, since what the plan could not check is
             // not something to send along.
-            if known.unread.contains(&listed) {
+            if known.unreadable(&listed) {
                 return Err(Refused {
                     reason: format!(
                         "{listed} must be sent with it, and its live value could not be read"
                     ),
                 });
             }
-            let set = known.desired.iter().find(|(n, _)| *n == listed);
+            let set = known.set(&listed);
             if is_file(definition, &listed) {
                 match set {
                     Some((n, v)) => group.push((n.clone(), v.clone())),
@@ -249,9 +330,33 @@ pub(crate) fn together(
     Ok(group)
 }
 
-/// The names of the properties of a plan's skips: the ones whose live value is not known.
-pub(crate) fn unread_names(plan_skipped: &[crate::plan::Skipped]) -> Vec<String> {
-    plan_skipped.iter().map(|s| s.name.clone()).collect()
+/// The names of the properties of a plan's skips: the ones whose live value is not known. The one exception is a
+/// property `plan::without_hollow` left out of the project's values for a `members-need` (the property that has the need,
+/// or one it names under `with`, and not among `desired`): its live value was read, and what a call carries for it is that
+/// value. Any other skip, whatever its name, is unread.
+pub(crate) fn unread_names(
+    definition: &Definition,
+    plan_skipped: &[crate::plan::Skipped],
+    desired: &[(String, Value)],
+) -> Vec<String> {
+    plan_skipped
+        .iter()
+        .filter(|s| {
+            desired.iter().any(|(name, _)| *name == s.name)
+                || !held_for_members(definition, &s.name)
+        })
+        .map(|s| s.name.clone())
+        .collect()
+}
+
+/// Whether `name` is a property with a `members-need`, or one that a `members-need` holds back with it.
+fn held_for_members(definition: &Definition, name: &str) -> bool {
+    definition.properties.iter().any(|(own, property)| {
+        property
+            .members_need
+            .as_ref()
+            .is_some_and(|need| own == name || need.with.iter().any(|with| with == name))
+    })
 }
 
 /// Where the value a change takes along comes from.
@@ -291,16 +396,27 @@ pub struct SentWith {
 /// send that are not changes themselves: companions that come along, with their values and where
 /// they come from. Empty entries are left out. A change that cannot be sent is not listed.
 pub fn sent_values(definition: &Definition, plan: &ResourcePlan) -> Vec<(usize, Vec<SentWith>)> {
+    sent_values_with(definition, plan, &[])
+}
+
+/// As [`sent_values`], for a plan that holds a property in part: `safe` gives, for each, the value a whole call sends
+/// for it (the project's with each held key as Roblox has it), which a change takes along as a companion.
+pub(crate) fn sent_values_with(
+    definition: &Definition,
+    plan: &ResourcePlan,
+    safe: &[(String, Value)],
+) -> Vec<(usize, Vec<SentWith>)> {
     if plan.action != Action::Update {
         return Vec::new();
     }
-    let unread = unread_names(&plan.skipped);
+    let unread = unread_names(definition, &plan.skipped, &plan.desired);
     let known = Known {
         desired: &plan.desired,
         live: &plan.live,
         unread: &unread,
         address: &plan.address,
         held: &[],
+        safe,
     };
     let mut out = Vec::new();
     for (index, change) in plan.changes.iter().enumerate() {
@@ -317,6 +433,8 @@ pub fn sent_values(definition: &Definition, plan: &ResourcePlan) -> Vec<(usize, 
                     .is_some_and(|p| matches!(p.kind, PropertyKind::Sealed { .. }));
                 let from = if sealed {
                     Origin::Environment
+                } else if safe.iter().any(|(n, _)| *n == name) {
+                    Origin::Roblox
                 } else if plan.desired.iter().any(|(n, _)| *n == name) {
                     Origin::Project
                 } else if plan.live.iter().any(|(n, _)| *n == name) {
@@ -343,13 +461,14 @@ pub fn sent_along(definition: &Definition, plan: &ResourcePlan) -> Vec<(usize, V
     if plan.action != Action::Update {
         return Vec::new();
     }
-    let unread = unread_names(&plan.skipped);
+    let unread = unread_names(definition, &plan.skipped, &plan.desired);
     let known = Known {
         desired: &plan.desired,
         live: &plan.live,
         unread: &unread,
         address: &plan.address,
         held: &[],
+        safe: &[],
     };
     let mut out = Vec::new();
     for (index, change) in plan.changes.iter().enumerate() {

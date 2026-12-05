@@ -1292,6 +1292,521 @@ Also seen: **the list's `skip` pages** (with two experiments, `maxPageSize=1&ski
 
 **After round 39** (`afad123`), from 11:09 to 11:11, in the same project: two drafts created, then no changes; with `description` taken out of one draft in the project and only its exposure changed (10 to 15), the whole PATCH carried the description from the read before it, and **Roblox kept it** (read back the same); then no changes; both discarded, no changes, the list empty.
 
+#### The experiment lifecycle, on 2026-12-04
+
+Run by the director through the real binary built from `3ae70b6`, on the sandbox only, one step at a time with each plan read before its apply; every apply's output saved. One experiment (`exposurePercent: 20`, fourteen days, a control and a variant labelled `other` whose `rolloutTest` is `"2"`, while the published config holds `"1"`).
+
+| Time | Step | What rollout did | What Roblox did |
+|---|---|---|---|
+| 12:55:04 | Created as a draft, no `state` | `1 created`; then no changes | A draft at rest (`OPERATIONAL_STATUS_READY`) |
+| 12:55:41 | `state: running` | The plan showed `state: draft → running` with the caution and the doubt. **Apply said the item failed** (exit 1): the start's operation finished with `EXPERIMENT_API_ERROR_TYPE_SYSTEM_ERROR`, "An internal system error occurred. Please try again later." | Read at once: a draft, `OPERATIONAL_STATUS_SYNCING`. Within a minute: **`EXPERIMENT_STATE_RUNNING`**, ready. The start took effect. The next plan: no changes, and no second start. |
+| | Running, the project unchanged | No change, no note | Both variants carry a variant ID Roblox assigned (seven characters): `assigned` holds live |
+| | Held, plans only: `exposurePercent: 25` while running; `state: completed` with `completeWith: grumpy` | Each a skip with the reason (the draft rule; "`grumpy` is not one of the labels Roblox's read of the item shows (control, other)") and a `(held write)` note; nothing sent | — |
+| 12:58:10 | `state: completed`, `completeWith: other` | The plan showed the variant's ID "sent with it"; `1 updated` | `EXPERIMENT_STATE_COMPLETED`, ready, by the first read 28 s later. **The completion published a config revision of its own** (version 5, message `RBLX_PUBLISHED_FROM_EXPERIMENT_VARIANT:{…}`) setting `rolloutTest` to the variant's `"2"` |
+| | After the completion | The plan offered the project's `"1"` back to the config, as the guide says; the experiment no change | — |
+| | Held, plans only: the completed experiment set to `running`; taken out of the project | Each held with the reason, nothing sent. **Taken out of the project, the discard is held for ever**, and its note stops every deploy until `rollout state unbind` | — |
+| 13:00:14 | The config back to `"1"` | `1 updated` (version 6); then no changes | — |
+
+What it settles, and what it leaves to the next round: a start, a guarded hold, `completeWith`'s translation into the assigned ID, and a completion work on Roblox as built, and a completion rolls the variant out by publishing the config. **An operation can say it failed while its move took effect**: the error type is Roblox's own `SYSTEM_ERROR`, which says to try again, so the outcome of such a failure is unknown, not "nothing happened". Apply reported the start as failed though it happened; and round 37's rule that a create whose operation failed made nothing (the mark is cleared and the next plan offers the create again) would make a create twice after such an error. The completed experiment stays bound in the sandbox project, to test the next round's answer to a completed experiment taken out of the project.
+
+**The thirty-fifth reading** (received by 13:15 on 2026-12-04), of the lifecycle (`3ae70b6`), by a twenty-eighth Claude Opus agent new to the code, offline. It found other kinds untouched by the new paths, a label typo, a variant with no ID or an unreadable read each holding the completion, the ID taken from apply's own read, and a create that fails or reads back late holding the start; and, each reproduced but 4's effect on Roblox, which the live run above has since shown:
+
+| # | Finding |
+|---|---|
+| 1 | A create treats a value meant only for a call as a value of its own: a new experiment with `scheduledStartTime` and no `state` (or `state: completed`) is **scheduled**, which the definition, `docs/13` and the guide say asks for nothing. |
+| 2 | Apply reads the guards of an item's calls once, before its first call, not just before each: a create with `state: running` and a start time is started, then **scheduled while running**; an edit then a start reads the start's guard before the edit. |
+| 3 | A start goes when the edit of the draft it follows is held or refused at apply, and the run says it succeeded: players get the old values, and the edit is held for good. |
+| 4 | The plan of a completion shows only a variant ID, and none of what it does to the config: the next deploy puts the project's config value back and so rolls the winner back for every player. |
+| 5 | Two variants that share a label: the completion takes the first, with no note. |
+| 6 | Import now writes `state: draft`, so a draft started in the Creator Hub stops every deploy; a `state` the experiment has moved past by itself (scheduled, then running) does the same. The guide says otherwise. |
+| 7 | A new start time for a scheduled experiment is ignored with no note. |
+| 8 | A completion with no winner reads like one with a winner, and the caution says it rolls a variant out. |
+| 9 | A create does not judge `state`: `scheduled` with no time, `draft` or `deleted` plans as a clean create and is skipped at apply. |
+
+Its judgement: **not releasable**, unattended use least of all, for findings 1 to 3; "no flag on apply" defensible for a start once they are fixed, not yet for a completion. Round 40 takes findings 1, 2, 3, 5 and 9 with the outcome of an operation that says a system error; round 41 the rest, with a completed experiment taken out of the project.
+
+Round 40, committed at 13:47 on 2026-12-04 after the gate (4,338 tests), fixed findings 1, 2, 3, 5 and 9 and the system error, each with a test seen to fail first but those its report names: **a value for a call is never written by itself**, on a create as on an update (a new item's starting values are data, `starts-as`, so the plan judges `state` on a create as on an existing item); **each guarded call's guard is read just before that call**; **a move waits for the item's other changes** (`after-changes`): a held, refused, unreadable or failed edit holds the start, schedule or completion beside it and fails the item, so a completion beside an edit of a running experiment is held too; **a label two variants share holds the completion**; **an operation that says a system error has an unknown outcome** (`unknown-when` on every experiment `wait`): a create keeps its mark, and a move is reported as possibly made, still not a success.
+
+Round 41, committed at 14:25 on 2026-12-04 after the gate (4,365 tests), fixed findings 4, 6, 7 and 8 and the finished experiment, each with a test seen to fail first but those its report names: **a completion says what it does** (the winner's label and ID, the cautions of values sent with a change, "stopped with no winner" when none is named); **a completion the project's configs would undo is held** (`translate.publishes`: the winner's entry goes to `InExperienceConfig`, which the spec does not name and the live run and Roblox's own message do), and goes when the project's entry already holds the winner's value; **a state Roblox has moved past is information**, not a held write (`moves-on`), and import leaves a draft's `state` out; **a new start time for a scheduled experiment is held** (`held-when-changed`, compared as times); **a completed or cancelled experiment taken out of the project is forgotten** with nothing sent (`forget-when`); a call's guard speaks of its call (`{found}`).
+
+**After rounds 40 and 41** (`2ddc46c`), from 14:25 to 14:42, in the same project, plans read before each apply. A debug build first, then, after its crash, a release build (the kind a release ships):
+
+| Time | Step | What rollout did | What Roblox did |
+|---|---|---|---|
+| 14:25 | The completed experiment, the project asking `state: running` (plan only) | `note: state: Roblox has moved on to completed; the project's running asks for nothing`; no change, no skip, no held write; exit 0 | — |
+| 14:26:06 | The completed experiment taken out of the project | Forgotten, nothing sent; then no changes. The plan still printed the discard's caution, and apply said "removed" (round 42 words both as a forget) | The experiment stays, completed |
+| 14:26:35 | A second experiment created with `state: running` (debug build) | The create, then the start, each waited for; state saved; **then `thread 'main' has overflowed its stack`**, before the item's result was printed. The dead run's lock held the environment until it expired ten minutes later, and one minute more before it could be taken over | Created and running; the next plan: no changes |
+| 14:30 | `state: completed`, `completeWith: other`, the project's config still `"1"` (plan only) | Held: "completing with `other` (variant …) publishes rolloutTest = "2" to InExperienceConfig, and the project's configs… has "1" for it…: put "2" at configs.InExperienceConfig.entries.rolloutTest in the same change"; a `(held write)` note; nothing sent | — |
+| 14:37:50 | The same, with the project's config at `"2"` (release build) | The plan: the completion with `completeWith: other (variant …)` and its caution, the note "already holds it", and the config update. **Apply sent the config first: refused, `HTTP 400: Configuration is used by active experiment …`**; then the completion: `1 updated, 1 failed` | Completed; the completion published `"2"` itself (revision 7). The next plan: no changes |
+| 14:39:05 | A third experiment created with `state: running` (release build) | Create and start, no crash, exit 0; then no changes | Running |
+| 14:39:53 | A config key the running experiment does not use (`rolloutProbe`) | The overwrite: **refused, the same 400** | — |
+| 14:40:27 | Probe outside rollout: `PATCH …/draft` with only `rolloutProbe`, then publish | — | **Both accepted** (revision 8) |
+| 14:40:51 | Probe outside rollout: `PATCH …/draft` with the experiment's own key | — | **Refused**, the same 400 |
+| 14:41:10 | `state: completed` with no `completeWith` | The plan: "completeWith not set: stopped with no winner: no variant is rolled out". The operation said `SYSTEM_ERROR`; apply said "its outcome is not known: it may have taken effect; the next plan reads what happened" (round 40), and failed | Completed within the minute; **no config revision** |
+| 14:42:08 | Back to the base project | The config back to `"1"` (accepted: no experiment running), both experiments forgotten; then no changes | — |
+
+What it settles: a state moved past, a finished experiment forgotten, the completion held by the project's config and let through once the config holds the winner, the plan's words for a winner and for none, and round 40's unknown outcome, all as built. Two of the five lifecycle operations said `SYSTEM_ERROR` and took effect. Variant IDs repeat across experiments with the same variants. **While an in-game config experiment runs, Roblox refuses every write that would touch a key it uses**: `draft:overwrite`, which always carries every key, is refused even for a change to another key, while a `PATCH` of other keys and a publish are accepted. So a project with a running experiment cannot deploy its config through rollout until the experiment ends, and within one apply a config update must not go before the completion it would follow. Both are for round 43, after round 42's fix of the crash.
+
+Round 42, committed at 14:59 on 2026-12-04 after the gate (4,376 tests): **the binary runs its command on a thread of 16 MB** (`main` builds the same runtime and runs it there; a runtime or thread that cannot start, or a panic, is an error and exit 1), and **the apply path's largest futures are boxed**: the create-then-start apply needed between 512 and 640 KB of stack in a debug build and now needs 288 KB, and the engine and CLI suites pass whole at 512 KB. Tests run the engine's and the CLI's create-then-start apply on a 512 KB thread; each overflowed and aborted before the change. A finished experiment taken out of the project is a `(forget)` note with no discard caution, apply says `forgotten`, and the summary counts it as `1 removed (1 only forgotten)`.
+
+Round 43, committed at 15:41 on 2026-12-04 after the gate (4,391 tests): **a config is changed in part while an experiment runs** (`blocked-by` on `config`, data): the experiments Roblox lists as running, managed or not, and the keys their variants use, are read in the plan and again in apply just before the config's call; with one running, the update is `PATCH …/draft` with only the entries that change (a removed one as `null`) and the draft's `draftHash`, then the publish; a change to a key a running experiment uses, or to the rules, is held with a note naming the experiment; **a draft with unpublished changes holds the update**, so rollout never publishes someone's edits; **a completion goes before the config update**, which is then written whole. The tests were written after the code; with the new logic disabled, eight of the ten engine tests failed (the other two hold either way). A config plan now also reads the experiment list (and `rollout check` the draft); if it cannot, a warning says so and the config is written whole as before. Scheduled and matchmaking experiments are not counted (doubts).
+
+**After round 43** (`9edd081`), from 15:42 to 15:45, a debug build, plans read before each apply:
+
+| Time | Step | What rollout did | What Roblox did |
+|---|---|---|---|
+| 15:42:04 | A fourth experiment created with `state: running` | Create and start in one apply, **no crash** (round 42), exit 0; then no changes | Running |
+| 15:42:54 | A key the experiment does not use added to the config | **Held**, nothing sent: "the draft of InExperienceConfig could not be read (HTTP 404: No draft exists for repository InExperienceConfig …)" | With nothing pending, **the draft does not exist: its read answers 404**, the normal state after a publish |
+| 15:43:36 | `state: completed`, `completeWith: other`, the project's config at the winner's `"2"` | The plan: the experiment, then the config as a whole update, no holds. Apply: the completion; then the overwrite, accepted; then **the publish, refused: `HTTP 400 … EmptyDraft: The draft contains no changes from the current published configuration and cannot be published`**; `1 updated, 1 failed` | Completed; the completion had published `"2"` itself (revision 10). A draft was left behind, and **its read gave the whole config** (`entries` with every key), not only what is pending. The next plan: no changes |
+| 15:44:46 | Back to the base project | The config back to `"1"`; the experiment forgotten: `(forget)` with no discard caution, `forgotten`, `1 removed (1 only forgotten)` (round 42); then no changes | The draft reads 404 again |
+
+What it settles: round 42's fix of the crash and its words for a forget, and the order of a completion before the config. What it leaves to round 44: round 43 counts a draft read that answers 404 as unreadable, so every partial update is held; it judges a draft "with unpublished changes" by whether its entries are empty, while Roblox's draft is the whole config; and a config change that something else already published (the completion) fails at the publish with `EmptyDraft` and leaves a draft behind.
+
+Round 44, committed at 16:20 on 2026-12-04 after the gate (4,406 tests): **a draft read that answers 404 means nothing is pending** (`absent-on`), and the partial update goes with no `draftHash`; **a draft with unpublished changes is one that differs from the published config** (`against`, `compare`: entries, by each entry's value, and the rules); **after the `PATCH`, the draft is read again** and published only if it is the published config with rollout's changes and nothing else, else the item fails with nothing published; **nothing to publish is no failure**: apply sends no config call when the published config already is what the project asks (after a completion that published the winner), and a publish refused `EmptyDraft` is a success followed by `DELETE …/draft` (`then.nothing-to-publish`). Seven of its nine engine tests failed on the code before it; the other two hold either way.
+
+**After round 44** (`f5980b2`), from 16:21 to 16:23, a debug build, with a fifth experiment started at 16:21:17 (create and start in one apply, exit 0) and left running:
+
+| Time | Step | What rollout or the probe did | What Roblox did |
+|---|---|---|---|
+| 16:21 | A key the experiment does not use (`rolloutProbe: "y"`) added (plan) | "entries: {"rolloutProbe":"y"} (sent in part: only these entries)", with the note naming the running experiment | — |
+| 16:22:03 | Applied | The draft read answered 404, so the `PATCH` went with no hash; then **the check after it failed**: "the draft … now holds changes that are not rollout's as well as rollout's (at /entries)"; nothing published; `1 failed` | **A draft started by a `PATCH` holds only the patched entries**: `{"entries": {"rolloutProbe": {"value": "y", "description": ""}}, "conditionalRules": null}`, while round 44 expected the whole config |
+| 16:23:10 | Probe outside rollout, documented calls only: the pending draft (only rollout's patch) published | — | Accepted; **the patch is merged into the published config** (`rolloutTest: "1"`, `rolloutProbe: "y"`); the draft then reads 404, with the problem document `{"type", "title", "status": 404, "detail": "No draft exists for repository InExperienceConfig in universe <id>. A draft is created by updating or overwriting the draft, or by restoring a revision, and is removed when it is published or deleted.", "traceId"}` |
+| | Probe: `PATCH` with `{"entries": {"rolloutProbe": null}}`, the draft read, then `DELETE …/draft` | — | The `PATCH` accepted; **a removal reads `{"value": null, "description": ""}`** in the draft; **`DELETE …/draft` accepted** (200, `{}`), and the draft then reads 404; nothing published |
+
+What it settles: a draft is what is pending, in the shape of the call that made it: an overwrite's draft is the whole config (seen at 15:43), a `PATCH`'s only the entries patched, a removal as a `null` value; publishing a `PATCH`'s draft merges it; `DELETE …/draft` resets a draft. Round 44's check after the `PATCH` must expect the entries rollout patched and nothing else when there was no draft before; that is round 45.
+
+Round 45, committed at 16:49 on 2026-12-04 after the gate (4,411 tests, one run of seven minutes): **before the `PATCH`, nothing is pending only when the draft reads 404 or is the whole published config** (a `PATCH`'s draft with fewer entries holds, since it cannot be told from an overwrite that dropped some); **after the `PATCH`, the draft must be exactly rollout's change** of the draft before it: with none before, only the entries rollout sent, a removal as `null`, and no rules. The tests now use Roblox's shapes from the live record; five failed on the code before it.
+
+**After round 45** (`4d5de2d`), from 16:49 to 16:52, a debug build, with the fifth experiment still running:
+
+| Time | Step | What rollout did | What Roblox did |
+|---|---|---|---|
+| 16:49:41 | `rolloutProbe` changed from `"y"` to `"z"` | The plan: "sent in part: only these entries", with the note naming the running experiment. Apply: the draft read (404), the `PATCH` with no hash, the check after it, the publish; `1 updated`, exit 0; then no changes | Published |
+| 16:50:07 | `rolloutProbe` taken away | The plan: `{"rolloutProbe":null}`, "takes away rolloutProbe". Apply as above; `1 updated`, exit 0; then no changes | Published: only `rolloutTest` remains; no draft left (404) |
+| | `rolloutTest`, the experiment's key, changed with `rolloutProbe` (plan only) | `rolloutTest` held with the note naming the experiment, a `(held write)` note; `rolloutProbe` still sent in part; exit 2 | — |
+| 16:50:46 | `state: completed`, `completeWith: other`, the project's config at the winner's `"2"` | The plan: the experiment, then the config. Apply: the completion, then **no config call** (the published config already held `"2"`); `1 updated`, exit 0; then no changes. Apply printed no line for the config, so its count (1) differs from the plan's (2) without a word | Completed; the completion published `"2"` |
+| 16:51:42 | Back to the base project | The config back to `"1"`; the experiment forgotten; then no changes | — |
+
+What it settles: a config changed and taken away in part while an experiment runs, its own key held, and a completion with its config in one apply with no failure, all as built. Left: apply's silence about an item it found already as the project asks.
+
+**The thirty-sixth reading** (Claude Opus, of `3ae70b6` to `6c8a72e`, on a snapshot; 4,411 tests pass there) found it **not fit for unattended use** in a project that manages in-game config experiments. The director ran its repros at 17:12 and saw the first two:
+
+| # | Finding | Harm | Round 46 |
+|---|---|---|---|
+| 1 | After a completion in the Creator Hub, the next deploy publishes the project's old value over the winner, with no note to stop on: round 41's `moves-on` made the experiment's note informational, and the config's update is ordinary. Also when the project says `completed` with `completeWith`, and when the experiment is taken out of the project | Rolls a winner back for every player | A change that would undo a completed experiment's rolled-out value is a held write; so is the forget of that experiment |
+| 2 | A key the approved plan held is published when the experiment ends before the call (the whole overwrite goes), and the report still calls it held; likewise a plan held for a pending draft that is gone at apply | Sends what the plan said it would not | Nothing is sent for the item; it fails with "changed since the plan" |
+| 3 | The reset after `EmptyDraft` sends no hash, so it can delete a draft made in that moment | Discards someone's draft (one round trip's window) | The reset quotes the hash |
+| 4 | rollout's own draft left by a failed publish holds every later deploy until a person clears it | Stops safely, but cannot clear itself | A draft holding exactly rollout's change is published |
+| — | An entry named `null` is offered again every run; a pending description edit is published with rollout's change | Minor | `null` equals absent; the description documented |
+
+It found sound: the thirty-fifth reading's nine fixes; the order of a completion, a start and the config; the draft checks before and after the `PATCH`; the format extensions confined to their kinds; the thread and the boxing; no regression for projects without experiments.
+
+Round 46, committed at 17:55 on 2026-12-04 after the gate (4,444 tests, one run of seven minutes), fixes the five rows above. A winner is inferred, since Roblox's read names none: a completed experiment that rollout's state holds, a non-baseline variant's value that the published config holds at its key (`blocked-by.kept`, checked by the contract against the experiment's schema). A change that would put another value there is a held write, and so is the forget of that experiment; apply compares its holds with the plan's and sends nothing for the item when they differ; the reset quotes the hash (`reset.fixed`); a draft that is exactly rollout's change is published; an entry named `null` equals an absent one. Eleven of its tests failed on the code before it; the new keys' tests could not be built without it.
+
+**After round 46** (`c6aa730`), from 17:56 to 18:00, a debug build, with a sixth experiment created and started at 17:56:14 (exit 0):
+
+| Time | Step | What rollout or the probe did | What Roblox did |
+|---|---|---|---|
+| 17:56 | Probe: a `PATCH` of the draft with `rolloutProbe: "q"`, nothing published (as a publish that failed would leave it); the project given the same entry | The plan: sent in part, and "a draft holding exactly this change is pending …; it is published with the update" | — |
+| 17:57:15 | Applied | `1 updated`, exit 0; then no changes | Published; no draft left (404) |
+| 17:57:27 | Probe: a `PATCH`, then `DELETE …/draft` with a wrong `draftHash`, then with the draft's own | — | **The wrong hash refused**: 400, `"The provided draft hash does not match the current draft."`, the draft still there; **its own hash accepted**: 200, the draft then 404 |
+| 17:57:37 | Probe, outside rollout: the documented `:complete` with the non-baseline variant | — | Completed within 14 seconds; the config published `rolloutTest: "2"` |
+| 17:58 | The project unchanged (`state: running`, `rolloutTest: "1"`): plan, then apply | **Held**: a top-level note and a `(held write)` note, "entries.rolloutTest is "2" on Roblox because the completion of experiment <id> (rolloutTestLife6) rolled out its winner, and the project has "1" for it: applying it would roll the winner back for every player. To keep the winner, set rolloutTest to "2" in the project; …"; the plan's JSON has top-level `notes`, so the example deploy job's step stops; apply sent nothing | — |
+| 17:59:04 | `rolloutProbe` changed to `"s"` | "sent whole, with the winner's value kept for the key held below"; `1 updated`, exit 0 | Published `rolloutTest: "2"`, `rolloutProbe: "s"`; no draft left |
+| 17:59:26 | The experiment taken out of the project, the config still `"1"` | **The forget held** as well as the config, each with a top-level note; apply sent nothing, and the state still holds the experiment | — |
+| 17:59:48 | The project takes the winner (`"2"`), and names `rolloutGone: null`, a key Roblox lacks | The forget only; no config change (the `null` entry equals the absent one); `1 removed (1 only forgotten)` | — |
+| 17:59:58 | Back to the base project (`"1"`, a deliberate change once the experiment is forgotten) | An ordinary update; `1 updated`; then no changes | Published |
+
+What it settles: after a completion outside rollout, neither the project's old value nor the experiment's forget rolls the winner back, and the deploy job stops on it; a draft that is exactly rollout's change is published; Roblox checks a reset's `draftHash`. Not run live: apply's holds differing from the plan's (the window is inside one apply), and the reset after `EmptyDraft`.
+
+**The thirty-seventh reading** (Claude Opus, of `c6aa730` and `782db4a`, on a snapshot; 4,444 tests pass there) found round 46 **not yet fit for unattended use** in a project that manages experiments. The director ran its eight repros at 18:23 and saw the bodies of the first two:
+
+| # | Finding | Harm | Round 47 |
+|---|---|---|---|
+| 1 | A kept key that only apply's judgement finds (the plan's list read failed once, or the completion's publish landed after it) is dropped from the values, and a rules change beside it goes as the whole overwrite with `entries` taken from the project's map: `"rolloutTest":"1"` sent and published, the report saying held | The rollback round 46 exists to prevent | A held key is never sent with the project's value: a companion held in part goes as its held-whole value, one held whole stops the call |
+| 2 | A held completed experiment whose list or variants cannot be read holds nothing: a warning, which the deploy job does not stop on, and its forget goes | The same rollback, guarded only by a warning | Fail closed: a held write while state holds experiments of the kind |
+| 3 | A draft in the overwrite's shape (rules `{}` / `[]`) whose entries are exactly rollout's is taken for rollout's own and published | Would publish a whole replacement (unlikely: it must predate the experiment) | Only the `PATCH`'s shape (rules `null` or absent) |
+| 4 | A rules change beside a kept key offered and never made, or made and also reported skipped; the "winner's value kept" note when nothing is held; an entry named `null` sent as a literal `null` in an overwrite | Misleading; `null` in an overwrite not seen live | Plan and apply agree; `null` left out of an overwrite |
+
+It found sound: the kept hold and the held forget in each scenario, several experiments on one key, the plan's holds against apply's, the reset's hash, rollout's own `PATCH` draft, `null` on the partial path, and no regression for a project with no experiment in its state.
+
+Round 47, committed at 18:53 on 2026-12-04 after the gate (4,461 tests, one run of six minutes), fixes the four rows above: a companion held in part is sent as its held-whole value (`Known::safe`), and one held whole, or with no safe value, stops the call; while rollout's state holds experiments of the kind, a winner that cannot be judged holds the change to `entries`, what goes with it, and the forget, with "run again when Roblox answers"; a draft is rollout's own only with rules `null` or absent; the whole call's note is told only when a key is held, and the plan keeps what the call carries; an entry named `null` is left out of an overwrite or a create, and stays the removal in a `PATCH`. Fifteen engine tests, eleven of which failed on the code before it.
+
+**After round 47** (`7fc4b64`), from 18:53 to 18:56, a debug build, with a seventh experiment created and started at 18:53:44 and completed outside rollout at 18:54:15 (the documented `:complete`, its non-baseline variant: the config published `rolloutTest: "2"`):
+
+| Time | Step | What rollout did | What Roblox did |
+|---|---|---|---|
+| 18:54 | The project unchanged (`running`, `"1"`) | Held, with a top-level note, as after round 46 | — |
+| 18:54:49 | `rolloutProbe: "t"` added beside the held key | "sent whole, with the winner's value kept for the key held below"; `1 updated`, exit 0. The apply's report lists the held `entries` skip **twice** | Published `rolloutTest: "2"`, `rolloutProbe: "t"`; no draft left |
+| 18:55:02 | The project takes the winner, `rolloutProbe: "u"` | An update with **no** "winner's value kept" note (nothing is held); `1 updated` | Published |
+| 18:55:26 | `rolloutProbe: null` (Roblox has it), no experiment running | The overwrite; `1 updated`; then no changes | **Published without `rolloutProbe`**: an entry left out of an overwrite is taken away |
+| 18:55:54 | The experiment taken out, the winner kept | `forgotten`; then the base project (`"1"`) applied as an ordinary update; then no changes | Published |
+
+What it settles: the kept winner, the whole update beside it, the conditional note, and `null` in an overwrite, all as built. Not run live: a rules change beside a held key (the sandbox config has no rules, and a rule's shape has not been checked live), a winner that cannot be judged, and a draft in the overwrite's shape. Left: the doubled skip in apply's report.
+
+**The thirty-eighth reading** (Claude Opus, of `7fc4b64` and `dc72c49`, on a snapshot; 4,461 tests pass there, and the thirty-seventh reading's eight repros now fail, so its findings are fixed) found round 47 **not yet fit for unattended use** in a project that manages experiments. The director ran its four repros at 19:17 and saw the first: `POST …:complete`, then `PUT draft:overwrite {"entries":{"rolloutTest":"1",…}}`, then the publish, exit 0.
+
+| # | Finding | Harm | Round 48 |
+|---|---|---|---|
+| 1 | A config managed for its rules only, with a completion in the same apply: the overwrite carries `entries` from the plan's read, so it publishes the old value just after the completion published the winner; the plan says the project "does not manage" the config | A silent, lasting rollback | One guard just before every config write: a fresh read, and no key a running experiment uses, a kept winner holds, or a completion in this apply published, sent with any other value than Roblox's; a carried property taken from that read |
+| 2 | An experiment list that is not proven whole is used as whole, so a held winner beyond it is never judged | The same rollback, past 100 experiments | Fail closed |
+| 3 | An unjudged experiment hides the running hold on a rules change | Misleads; the deploy job goes on where it would have stopped | The partial judgement still made |
+| 4 | A failing list holds a draft's discard as an unjudged forget; a shape that stays unreadable is offered only "run again" | Minor | Only a forget held; the way out named |
+
+Three readings in a row have each found a new path to the same harm, so round 48 adds one guard that every config write passes, rather than another path's fix.
+
+Round 48, committed at 19:53 on 2026-12-04 after the gate (4,478 tests, one run of seven minutes): **the guard** (`guard_write`, `blocked::guard_entries`) runs just before the send of every write of a kind with `blocked-by` whose body carries the blocked property (the update's overwrite and `PATCH`, and the create), after every other judgement: one fresh read of the map, a fresh survey, and every key a running experiment uses, a kept winner holds, or a completion of this apply published must go with Roblox's value (every key, when a winner cannot be judged); a completion of this apply not yet seen holds the item for the run; a body that breaks it is not sent and fails the item. A test-only seam (`#[cfg(test)]`) hands it wrong bodies. A carried `entries` comes from a fresh read; a list not proven whole fails closed; an unjudged experiment no longer hides a running hold; only a forget is held for an unjudged winner, its note naming `rollout state unbind`; a held skip is listed once. Eight of its nine scenario tests failed on the code before it.
+
+**After round 48** (`330503d`), from 19:54 to 19:58, a debug build, with an eighth experiment created and started at 19:54:17:
+
+| Time | Step | What rollout or the probe did | What Roblox did |
+|---|---|---|---|
+| 19:55 | The thirty-eighth reading's scenario: the project manages the config's rules only (no `entries`), adds a rule `rolloutRule: {tokens: []}` (the spec: "an explicit empty rule"), and completes the experiment with `other`, in one change (plan) | The completion first; the config's update with the note "entries is not set by the project, so the call carries it as Roblox has it just before the call …; completing experiments.life8 publishes rolloutTest = "2" into it, and the call is held for this run until …"; exit 2 | — |
+| 19:55:22 | Applied | `:complete`; then **the overwrite carried `rolloutTest: "2"` from the read just before it**; `2 updated`, exit 0; "unconfirmed: conditionalRules.rules - written, but the live value did not change" | **The winner kept**: `entries {"rolloutTest": "2"}`. **The empty rule dropped** from `rules` (`{}`), while **`rulesOrder` kept `["rolloutRule"]`** |
+| 19:56 | The winner kept and the experiment forgotten; then the base project (`"1"`, `rules: {}`, `rulesOrder: []`) | The forget; the config updated twice; "unconfirmed: conditionalRules.rulesOrder - written, but the live value did not change"; the next plan still offered `rulesOrder: ["rolloutRule"] → []` | `entries` back to `"1"`; **`rulesOrder` still `["rolloutRule"]`**: an overwrite with `rules: {}` and `rulesOrder: []` leaves the order as it is |
+| 19:57:35 | Probe: `PUT …/draft:overwrite` with the entries and **no** `conditionalRules` (the spec: "When omitted on overwrite, all published conditional rules are cleared"), then the publish | — | The draft reads `conditionalRules: null`; **the publish refused as `EmptyDraft`**; the dangling order stays. The draft reset with its own hash (200) |
+
+What it settles: **a carried `entries` beside a completion in the same apply keeps the winner**, as built. What it finds: Roblox drops an empty rule and keeps its name in `rulesOrder`, and neither an empty `rules`/`rulesOrder` nor an omitted `conditionalRules` clears that name (it does not count as a change). Whether rollout's "no rules" (`{}` / `[]`) clears a real rule is not known: a real rule's tokens have not been tried live. A spec patch for the empty rule is owed. The sandbox's base project now names the dangling `rolloutRule` in its `rulesOrder`, so that its plan is clean.
+
+**The thirty-ninth reading** (Claude Opus, of `330503d` and `8694331`, on a snapshot; every package passes, and the thirty-seventh and thirty-eighth readings' twelve repros now fail, so their findings are fixed) traced every config write that carries `entries` and found **the guard holds on all of them**; it found five faults around it, the first a release blocker. The director ran its five repros at 20:21.
+
+| # | Finding | Harm | Round 49 |
+|---|---|---|---|
+| 1 | A completion whose outcome is unknown (its operation says `SYSTEM_ERROR`, seen live to take effect anyway) records no publication, so the guard does not hold the config until the winner shows: the overwrite sends `"1"` and publishes, while Roblox's own publish of `"2"` may land just before | The rollback round 48 holds against, by another door | A completion of unknown outcome is a possible publication |
+| 2 | Rules the project leaves out are carried from the plan's read, though round 48's documents say from a read just before the call | A rule added in the Creator Hub after the plan is removed | Every left-out companion from the fresh read |
+| 3 | A dangling rule name (or rules emptied, if Roblox does not clear them) is a change that never converges: the plan offers it every run, and while an experiment runs it is a held write, which stops the example deploy job for the experiment's whole life | Stops every deploy for weeks | The dangling name left out of the comparison; a rule with no tokens skipped; a spec patch |
+| 4 | A baseline winner ("defers to the one published") is protected with no value, so the guard fails a change the plan approved | A false failure | No value, no protection |
+| 5 | A list failure at the guard fails an item that the same failure in the judgement only holds | A false failure | Held, not failed |
+
+Round 49, committed at 21:13 on 2026-12-04 after the gate (4,505 tests, one run of six minutes), fixes the five rows above: a move that carries a `translate.publishes` input and ends with an outcome that is not known (an `unknown-when` error, a 5xx, a poll that gave up) is recorded as a possible publication, so the guard holds the config until the winner shows; every whole companion the project leaves out is carried from the read just before the call; `names-in` on `conditionalRules.rulesOrder` leaves out of the comparison a name with no rule behind it in the same read; `members-need` on `conditionalRules.rules` skips a rule with nothing at `/tokens` (a skip, not a held write), and only those skips are left out of a call's unread companions; a publication with no value protects nothing; a key protected only because the guard's own survey failed holds the item. A spec patch, `overlays/conditional-rule-empty-is-dropped.yml`, corrects the description of `ConditionalRulesPayload.rules`. Twelve of its fourteen engine tests failed on the code before it; the two narrowing tests failed against its first, wider filter.
+
+**After round 49** (`46ea9c2`), from 21:13 to 21:18, a debug build, with Roblox's config still holding the dangling `rulesOrder: ["rolloutRule"]`:
+
+| Time | Step | What rollout or the probe did | What Roblox did |
+|---|---|---|---|
+| 21:13 | The base project (`rules: {}`, `rulesOrder: []`) | **No changes** (the dangling name is left out of the comparison) | — |
+| 21:13:43 | `rolloutTest`, a new `rolloutProbe: "e"`, and a rule `rolloutRule: {tokens: []}` | The plan: the entries change, the rules carried "(from Roblox)", and both rules properties skipped: "`rolloutRule` has nothing at /tokens. Roblox drops a rule with no tokens and keeps its name in the order; give it tokens or take it out"; apply: `1 updated`, the two skips | Published version 29: only `rolloutProbe` added; the rules as they were |
+| 21:13:44 | The director's read, a moment after that apply ended | — | **Once, a 200 answer with `entries: {}` and `conditionalRules: null`**; the reads after it, and twenty reads over nine seconds after a probe's publish at 21:14:38, all whole. Not reproduced, not explained |
+| 21:15:22 | A ninth experiment created and started; then `state: completed`, `completeWith: control`, and `rolloutTest: "3"` in one change | The plan: the completion ("the variant has no value of its own, so it defers to the one published"), then the config, with no hold; apply: `2 updated`, exit 0 | Completed; **no revision from the experiment**; version 31 by rollout: `rolloutTest` `"1"` → `"3"` |
+| 21:17:19 | Back to the base project | The config and the forget; then no changes | — |
+
+What it settles: the dangling name converges, a rule with no tokens is skipped while the rest goes, and a baseline winner does not fail a change to its key. What it finds: one read answered an empty config. A guard's fresh read that answered so would show no winner, so the next reading is asked what rollout does with such a read. Not run live: a completion of unknown outcome (it cannot be forced), and a rule left out of the project carried from the read before the call.
+
+**The fortieth reading** (Claude Opus, of `46ea9c2` and `e20411b`, on a snapshot; 4,505 tests pass there, and the seventeen repros of the thirty-seventh to thirty-ninth readings now fail, so their findings are fixed) found round 49's fixes around experiments sound, and **configs not fit for unattended use**, because of the empty answer seen at 21:13:44. The director ran its ten repros at 21:37.
+
+| # | Finding | Harm | Round 50 |
+|---|---|---|---|
+| F1 | One empty answer at the read a whole call carries from is sent as the carried value: `rules: {}` or `entries: {}` in the overwrite, published, exit 0; a carried `null` leaves `entries` out. The guard checks only experiment keys | Every rule or every entry of a config taken away for every player | A carried value confirmed by a second read; an empty one held where the plan read members; a read whose version goes backwards unreadable |
+| F2 | For the eight repositories `blocked-by` does not name, the carried value is the plan's read (so since 0.6.0): a rule added after the plan is removed, and one empty answer at the plan's read takes the rules away | The same, in every other repository | Every repository carries from a fresh read |
+| F3 | `names-in` filters Roblox's order but not the project's: a project order naming a rule it lacks (as an import writes) never converges, and while an experiment runs it stops every deploy | A regression of round 49 | Symmetric |
+
+Read by read, the reading found that one to three empty answers in a row never sent `"1"` over a kept winner (each such run failed or held), and that a running experiment's key is never sent.
+
+A read-only loop at 21:37, before round 50, read the sandbox's published config 300 times about 0.3 seconds apart: **204 whole answers, no empty one**, one HTTP 500, and **95 answers of HTTP 429** (`{"errors":[{"code":0,"message":""}]}`), in two runs of about 25 seconds after roughly 100 reads at that pace: the read's rate limit.
+
+Round 50, committed at 22:25 on 2026-12-04 after the gate (4,533 tests, one run of seven minutes), fixes the three rows above: every config repository carries what the project leaves out from two reads just before the call, which must agree; an empty carried value where the plan read members holds the item (the next plan, reading empty too, lets it go), and so does an empty answer at the guard's read or the judgement's; a carried `null` or absent value with no default is unreadable; `version-at: /metadata/configVersion` on the published read makes a read with no version, or a version lower than one already seen in the run, unreadable; `names-in` filters the project's order by the project's rules too. The other kinds written whole (custom signals, dashboards, player and server attributes, scoring configurations) still carry from the plan's read. Its scenario tests failed on the code before it, the guard's and the judgement's empty reads with the plan's member count set to zero.
+
+**After round 50** (`74a9694`, on the sandbox, 2026-12-04 22:25 to 22:26; config writes only):
+
+| Step | What was seen |
+|---|---|
+| The base project, planned | No changes and no warning: every config read carried `metadata.configVersion`, so `version-at` refused none of them |
+| A project managing the entries only, with a new entry `rolloutProbe` | The plan showed the change with the rules sent with it, `{}` and `[]` "(from Roblox)"; apply made its two extra reads and the overwrite, `1 updated`, with no hold and no "differ" or "read empty". The published config, version 33, held both entries, and `rulesOrder` still named the dangling `rolloutRule` (an overwrite with `[]` does not clear it, as before) |
+| A project whose `rulesOrder` names `rolloutRule` with `rules: {}` (the thirty-ninth reading's base, the fortieth reading's F3) | No changes: the symmetric `names-in` |
+| Back to the base project | `1 updated` (the entry taken away), then no changes |
+
+Not run live: an empty answer (none came in 204 whole reads at 21:37), two reads that differ, and a version that goes backwards; the offline tests cover them.
+
+**The forty-first reading** (Claude Opus, of `74a9694` and `5c3334e`, on a snapshot; 4,533 tests pass there, and the fortieth reading's seven asserting repros now fail, so its findings are fixed) swept an empty answer with a current version over every read of an apply in windows of one to three for seven `InExperienceConfig` setups and found nothing taken away and no winner rolled back. It counted the reads an apply makes: for `InExperienceConfig`, 6 published and 3 list reads with no experiment, up to 7 published, 3 list and 7 experiment reads with a completion in the same apply; 4 published reads for another repository.
+
+| # | Finding | Harm | Round 51 |
+|---|---|---|---|
+| F1 | In a repository other than `InExperienceConfig`, three empty answers in a row from apply's own plan read are published: the plan read has no members to compare with, and the two carried reads are back to back | Every rule or entry taken away (window of three) | An empty carried value is confirmed by a read ten seconds later |
+| F2 | The holds round 50 added are found only at apply and are skips, so `apply` exits 0 and the example deploy job ends green with the config not written; a 429 is retried for 3.5 seconds against runs of about 25 | A merged change waits silently | A change held at apply time fails the run; a 429 with no `Retry-After` waits 5, 10 and 20 seconds |
+| F3 | A config whose `entries` read `null`, managed for its rules only, is offered by every plan and skipped by every apply; `entries: {}` in the project is a change on every plan | Never written | `null` entries are the empty map |
+| F4 | `version-at` refuses a read without `metadata.configVersion`, seen only on `InExperienceConfig` | A repository that never shows one is never read | A read with no version is accepted until the run has seen one |
+| F5 | One empty answer at the judgement's read while an experiment runs fails the item with a false "changed on Roblox since the plan", because the new hold's text is not counted as a hold | Misleading, exit 1, nothing sent | Holds classified by kind |
+
+**The repositories, read live** (2026-12-04 22:53, one read of each, API key): `AntiCheatConfig`, `DataCaptureConfig` and `ExperienceUserConfig` answer **400 `"Repository 'AntiCheatConfig' is not allowed. Allowed: InExperienceConfig, DataStoresConfig, RecommendationServicesConfig, ExtendedServicesConfig, LeaderboardsConfig, JourneysConfig"`**, though the spec's `Repository` enum lists all nine; `DataStoresConfig`, `ExtendedServicesConfig`, `JourneysConfig`, `LeaderboardsConfig` and `RecommendationServicesConfig` answer 404 "has no published … config"; `InExperienceConfig` answers 200 with `metadata.configVersion` 34. Round 51 records the six in a patch file.
+
+Round 51, committed at 23:32 on 2026-12-04 after the gate (4,551 tests), fixes the five rows above:
+- **An empty carried value is confirmed later.** A carried value with no members, whatever the plan read, waits `blocked-by.confirm-empty-after` (10 seconds for configs) and is read once more. That read is what is carried: a value with members never takes anything away. An unreadable later read, or one whose version went backwards, holds the item.
+- **A change held at apply fails the run** (configs only). It counts as `held`: a hold the plan did not show makes `succeeded` false and exit 1.
+- **`entries` read as `null` is `{}`.** This is `default: {}`, not seen live.
+- **A read with no version is accepted** until the run has seen a version for that item.
+- **Holds come from where they were made**, not from their text (`is_hold_of` is gone). An item whose map the judgement could not judge sends nothing and is not compared with the plan.
+- **A 429 with no `Retry-After`** waits 5, 10 and 20 seconds.
+- **`overlays/repository-names-roblox-allows.yml`** is the thirteenth patch file. rollout checks no config label against the enum, so a project naming a refused repository meets Roblox's 400 at the plan's read.
+
+**After round 51** (`7046ffc`, on the sandbox, 2026-12-04 23:33 to 23:34; config writes only):
+
+| Step | What was seen |
+|---|---|
+| `rollout patch check` | 13 built-in patch files active, `repository-names-roblox-allows` among them |
+| The base project, planned | No changes, no warning |
+| A project managing the entries only, with a new entry `rolloutProbe` | The plan showed the rules carried as `{}` and `[]` "(from Roblox)". `apply --yes` took 18 seconds (23:33:28 to 23:33:46), against 8 for the apply below: the ten-second confirmation of the empty rules. Then `1 updated`, no hold, exit 0 |
+| Back to the base project (all three values managed, nothing carried) | `1 updated` in 8 seconds, exit 0; then no changes |
+
+Not run live: an empty answer, a hold at apply and its exit 1, a 429 with no `Retry-After`; the offline tests cover them.
+
+**The forty-second reading** (Claude Opus, of `7046ffc` and `1f515c7`, on a snapshot; 4,551 tests pass there; the fortieth and forty-first readings' asserting repros now fail) swept an empty answer, with a version and without, over every read of an apply in windows of one to four for eleven setups. No window of one did harm; round 51's later read, `held`, the defaults, the 429 waits and the lock behaved as documented. The director ran its seven asserting repros on 2026-12-05 at 00:15; all seven pass on this commit, so the wrong behaviour is real.
+
+| # | Finding | Harm | Round 52 |
+|---|---|---|---|
+| F1 | One wrong 404 at the plan's read of a config state binds makes a Create; apply sends the create's overwrite with only what the project manages and publishes it. `InExperienceConfig`'s guard passes it on a 200; other repositories make no read | Every rule or entry taken away, exit 0, from **one** wrong answer | A bound config's 404 is unreadable; a create is sent only when its own read also answers 404 |
+| F2 | Empty answers at the plan's, the judgement's and the guard's reads (not consecutive) leave no members to compare with and no winner to keep: the project's value goes over a kept winner | A winner rolled back, exit 0 | A whole config that reads empty is confirmed by a later read at every read; a winner's key missing from a read is unjudged |
+| F3 | Round 51 accepts an answer with no version until one is seen, so the empty answer of F2 with no version is trusted | Widens F2 | Covered by the confirmation of an empty config |
+| F4 | One empty answer at the "already as asked" read makes a planned change `Unchanged`, with a false note | A change not written, exit 0 | Covered by the confirmation for one empty answer only: two confirmed empty answers still do it (the forty-third reading's F2) |
+| F5 | The thirteenth patch file says a refused repository is refused at plan time; no command checks it | Misleading | The reason corrected |
+| — | A write retried after a 429 waits up to 35 seconds after the reads that shaped it | A Creator Hub edit in that gap overwritten | The long waits for reads only |
+
+Round 52, committed at 01:00 on 2026-12-05 after the gate (4,582 tests, ten minutes), fixes the rows above:
+- **An empty read is confirmed.** A read of the config's published source with no entries and no rules waits `confirm-empty.after` (10 seconds) and reads again, at every read: the plan's, the judgement's, the guard's, the "already" read, the carried reads, the create's own read and import. The later read is used; a later read that fails or goes backwards is unreadable.
+- **A missing winner key is held.** A kept winner's key missing from a read holds the item.
+- **A bound config is never created.** `never-gone: true` on configs: a bound config that answers 404 is a held write in the plan, not a create, and a create of any repository is sent only when its own read just before the call answers 404 too.
+- **The patch file's reason is corrected,** and a refused repository warns once.
+- **Writes keep the short backoff** after a 429.
+
+`docs/13` now says in numbers what is not covered:
+- eight empty answers in a row over at least 40 seconds take a carried value away;
+- a kept winner is rolled back only by two answers of a kind never seen (the key present with another value);
+- an unbound config that exists is overwritten only after two wrong 404s (three in `InExperienceConfig`).
+
+**After round 52** (`911c400`, on the sandbox, 2026-12-05 01:01 to 01:02; config writes to `InExperienceConfig` only):
+
+| Step | What was seen |
+|---|---|
+| The base project, planned | No changes in 7 seconds: a config with members is not delayed |
+| A project adding an entry and naming `DataStoresConfig` (unpublished, not bound) | The `InExperienceConfig` change with the rules carried "(from Roblox)", and `+ configs.DataStoresConfig (create)`, in 6 seconds: a 404 of an unbound config is a create and is not confirmed. Not applied: a published config cannot be taken away |
+| The entries-only change applied | 18 seconds, `1 updated`, exit 0: the ten-second confirmation of the empty carried rules, as after round 51 |
+| Back to the base project | 8 seconds, `1 updated`, exit 0; then no changes |
+
+Not run live: an empty config read, a bound config answering 404, a winner's key missing from a read; the offline tests cover them.
+
+**The forty-third reading** (Claude Opus, of `911c400` and `b99d70c`, on a snapshot; 4,582 tests pass there; all sixteen asserting repros of the fortieth to forty-second readings now fail) was given a release bar: a blocker is harm that needs no wrong answer, or at most two wrong answers of a kind seen live (an empty 200, a 404, a 429, a 5xx). It swept one and two wrong answers of each kind at any reads of an apply, 6,786 runs over fourteen setups. The director ran its six asserting repros on 2026-12-05 at 02:06; all six pass on this commit.
+
+| # | Finding | Wrong answers needed | Round 53 |
+|---|---|---|---|
+| F1 | A config's create binds state after its overwrite and before its publish; if the publish fails (one 5xx, a 429 run, a cancelled job), every later plan reads a true 404 for a bound config and holds it for ever as `never-gone`. The example job stops for good, and `apply --yes` exits 0 with the config never published. A regression of round 52 | 0 or 1 | A 404 believed only when the revision list agrees |
+| F2 | Two confirmed empty answers at the "already as asked" read make a change the plan offered (emptying `entries` or the rules) `Unchanged`, exit 0 | 2 empty 200s | No members where the plan read some is not "already" |
+| F3 | An existing config that state does not bind (never written by apply, state rebuilt, unbound) is overwritten with only what the project manages after a 404 at the plan's read and at the create's own read | 2 404s (documented) | The revision list |
+| L1 | Six confirmed empty answers leave a kept winner's key out of a whole body, and the guard checks only keys the body sets | 6 empty 200s | The guard holds a body without the key |
+| L2 | An empty experiment list or an experiment with no variants at three surveys gives "no winner" | 3 empty 200s | `confirm-empty` on the experiment reads |
+| L3 | The missing-key hold's way out (take the experiment out first) still leaves a held note, so the example job never ends it | 0 (needs a person to delete the key) | The message names the way that works |
+
+**The revision list, read live** (2026-12-05 02:05, read-only, `MaxPageSize=1`): `InExperienceConfig` (published) answers 200 with one revision; `DataStoresConfig` and `LeaderboardsConfig` (never published) answer **404 `ResourceNotFound`**. So a config's 404 can be checked against its revision list.
+
+Round 53, committed at 02:48 on 2026-12-05 after the gate (4,603 tests), fixes the rows above:
+- **`never-gone` is replaced by `read.published.absent-only-if`.** A config's 404 is believed only when its revision list (`MaxPageSize: 1`) answers 404 or no revisions. A list showing a revision, or one that cannot be read, holds the item, at the plan and at the create's own read. A create whose publish failed is made again.
+- **The "already" read.** It holds a change whose property reads empty where the plan read members.
+- **The guard and a kept winner's key.** The guard holds a whole call that would take a kept winner's key away, unless the project leaves the key out.
+- **Empty experiment answers.** `list.confirm-empty` on the experiment list (only when state holds an experiment) and `confirm-empty` on the experiment's variants make them wait ten seconds and read again.
+- **The missing-key hold** names leaving the key out of the project as the way out.
+
+The "Not covered" lines now give these numbers:
+- four wrong answers to overwrite an existing config the state does not bind (six in `InExperienceConfig`);
+- four to free a kept winner with empty experiment answers;
+- two answers of a kind never seen (the key with another value) to roll a winner back;
+- eight to take a carried value away.
+
+**After round 53** (`9d74df4`, on the sandbox, 2026-12-05 02:48 to 02:49; config writes to `InExperienceConfig` only):
+
+| Step | What was seen |
+|---|---|
+| The base project, planned | No changes in 5 seconds |
+| A project adding an entry and naming `DataStoresConfig` (unpublished, not bound) | The `InExperienceConfig` change and `+ configs.DataStoresConfig (create)`, in 4 seconds: the config's 404 was checked against its revision list, which answered 404 too. Not applied |
+| The entries-only change applied | 15 seconds, `1 updated`, exit 0 (the ten-second confirmation of the empty carried rules) |
+| Back to the base project | 5 seconds, `1 updated`, exit 0; then no changes |
+
+Not run live: a 404 that the revision list contradicts, a create whose publish failed, an empty experiment answer; the offline tests cover them.
+
+**The forty-fourth reading** (Claude Opus, of `9d74df4` and `fa44dae`, on a snapshot, against the same release bar) found that all twenty asserting repros of the fortieth to forty-third readings now fail, and swept one and two wrong answers of every kind at every read (the config, the revision list, the experiment list and read), 9,887 runs over fifteen setups. No config was taken away, no running key was changed, and no hold failed to end. The director ran its five asserting repros on 2026-12-05 at 03:52, and all five pass on this commit.
+
+| # | Finding | Wrong answers needed | Round 54 |
+|---|---|---|---|
+| F1 | The forget of a finished experiment is held only for configs whose plan is an `Update`. When the config's read fails, is doubted or is believed absent, the forget goes, exit 0, and the next clean run publishes the project's value over the winner | 1 (a 404 or a failed read), 3 through the example job | A forget waits for its configs to be judged |
+| F2 | Round 53's lost-key rule holds every whole call of a rules-only project once a person has deleted a winner's key. The plan shows nothing, and the message's ways out do not end it | 0 (a regression) | A missing key is confirmed by a later read; missing twice, the call goes |
+| F3 | A 404 or a failed read at the experiment's read just before a completion skips it, with no note and exit 0 | 1 | An experiment write skipped at apply counts as held |
+| L1 | The confirmation's re-read believes a 404 without the revision list | 4 | Checked too |
+| L2 | A person publishes a never-published repository between apply's plan and the create's read, plus two wrong answers | race + 2 | Documented |
+
+**The revision list and drafts, live.**
+- **The time window** (2026-12-05 03:48, read only): `InExperienceConfig`'s list gave all 40 revisions, back to the first publish on 2026-12-01, with no window and with `startTime=2000-01-01T00:00:00Z` (200 both).
+- **A refused overwrite** (03:50, a sandbox write, nothing published): an overwrite of the never-published `DataStoresConfig` with an unknown key was refused 400:
+
+  ```json
+  {"validationErrors":[{"key":"rolloutProbe","code":"UnrecognizedEntryKey","message":"Entry key 'rolloutProbe' is not recognized in the 'DataStores' namespace. Allowed keys: user_data_templates."}]}
+  ```
+
+  **The refused overwrite still left a draft**, `{"entries": {}, "conditionalRules": null}` with a hash.
+- **With only that draft:** the published read answered 404 and **the revision list 200 `{"revisions": []}`**. A repository with a draft and no publish therefore lists no revisions, and round 53's rule believes its 404: a create whose publish failed is made again.
+- **The draft was deleted** with its own hash (200), and the draft then read 404. Nothing remains.
+
+**Round 54**, committed at 04:33 on 2026-12-05 after the gate (4,614 tests), fixes the rows above:
+- **A forget waits for its configs.** The forget of a finished experiment that has a winner is held, at the plan and again just before it at apply, unless every config in the project that its key is in was read afresh and judged in this run (the project's value is the winner's, or the project and Roblox both leave the key out). A read that failed, was doubted or believed absent holds it.
+- **A missing winner key is confirmed.** In a whole call whose project sets no value for the key, the guard's lost-key rule reads once more after ten seconds. Missing at both reads, the call goes. A later read that shows the key, or cannot be read, holds it. A project that sets its own value for the key is held at once, as before.
+- **A skipped experiment write fails the run.** A write the plan offered for a kind with a read just before the call (`guard_read`) is counted as held when that read answers "gone" or cannot be read.
+- **The confirmation's 404 is checked.** A 404 at the confirmation re-read is judged by `absent-only-if`.
+- **The revision list covers all time.** It is asked with `startTime: 2000-01-01T00:00:00Z`.
+
+**After round 54** (`484c9bf`, on the sandbox, 2026-12-05 04:33 to 04:34; config writes to `InExperienceConfig` only): the base project planned no changes in 6 seconds; a project naming the never-published `DataStoresConfig` with its allowed key `user_data_templates` planned `+ configs.DataStoresConfig (create)` (its revision list, asked from 2000, answered 404; not applied); the entries-only change applied in 17 seconds and the base in 6, exit 0, then no changes.
+
+**An experiment's whole life with round 54** (`484c9bf`, on the sandbox, 2026-12-05 04:35 to 04:38; life10, the tenth experiment made by these runs, stays on Roblox completed and unbound):
+
+| Step | What was seen |
+|---|---|
+| life10 created with `state: running` | `1 created` in 32 seconds, exit 0; then no changes |
+| `state: completed`, `completeWith: other`, the config's `rolloutTest` set to the winner's `"2"` | The plan said the completion publishes `rolloutTest = "2"` and the project already holds it. `1 updated` (the experiment) in 28 seconds, exit 0; the config needed no write (the completion's publish already matched the project); then no changes |
+| life10 taken out of the project, `rolloutTest` still `"2"` | Round 54's forget gate read the config afresh and judged the winner kept: the forget was offered with its usual note and no hold (plan 9 seconds, against 5 to 6 without it, exit 2). `1 removed (1 only forgotten)` in 10 seconds, exit 0; then no changes |
+| Back to the base project (`"1"`) | `1 updated` in 7 seconds, exit 0; then no changes |
+
+Not run live: a forget held by a config read that failed or was doubted, a missing winner key confirmed, an experiment write held at apply; the offline tests cover them.
+
+**The forty-fifth reading** (Claude Opus, of `484c9bf` and `6be8cdb`, on a snapshot, against the same release bar) found that all twenty-five asserting repros of the fortieth to forty-fourth readings now fail, and the forty-fourth reading's sweep, re-run over fifteen setups, found no harm and no hold that does not end. It found four blockers, three of them round 54's own. The director ran its ten asserting repros on 2026-12-05 at 05:19; all ten pass on this commit.
+
+| # | Finding | Wrong answers needed | Round 55 |
+|---|---|---|---|
+| F1 | Round 54's forget gate counts every non-baseline variant as a winner and judges only the project's value, never what the config holds. A completion with no winner, a losing treatment, or an earlier experiment on the same key holds the forget for good with a false message, and following the message publishes a value no completion rolled out, or rolls back a later winner | 0 (a regression) | A winner counts only where the config holds it |
+| F3 | A rules-only project (its `entries` carried) has its forget held for good; following the message offers to take every other entry away | 0 (a regression) | A project that carries `entries` cannot undo a winner |
+| F2 | An entry a person publishes during the ten-second missing-key wait is taken away by the overwrite built before it | 0 (a race the documents did not name) | A config that changed during the wait holds the call |
+| F4 | Three skip paths still exit 0: a removal's read that holds (a discard, a forget), the read just before a completion or a start, and a forget held before a config write | 1 failed read | Every skipped experiment write the plan offered fails the run |
+
+The reading also named limits: the "Not covered" line on answers without the key overstates the exposure (four answers of a kind never seen are needed); a discard's 404 forgets the draft; two 404s leave a completion unmade, with a plan note; and a forget re-surveys at apply.
+
+Round 55's brief requires, for every hold it adds or changes, a test that follows the hold's own advice with every answer right and shows the hold ends with the project's values on Roblox.
+
+**Round 55** was committed at 05:51 on 2026-12-05 after the gate (4,633 tests). It fixes the rows above:
+- **The forget counts only a winner the config holds.** The forget gate counts a possible winner only where the live config holds its value, and holds the forget only if the project would put another value there or take the key away.
+- **A rules-only project never undoes a winner.** A project that sets no `entries` carries them whole, so it never counts as undoing one.
+- **A change during the wait holds the call.** After the ten-second missing-key confirmation, a later read that differs from the read the body was shaped from holds the call. Differences that count: entries, rules, order or `configVersion`.
+- **A skipped experiment write the plan offered now fails the run.** This covers:
+  - a removal whose read holds;
+  - the read just before a completion or a start;
+  - a forget held before a config write.
+
+Each hold that remains has a test. The test follows the hold's own advice with every answer right, and shows the hold ends with the project's values on Roblox.
+
+Round 55 accepts one limit, written into `docs/13`'s "Not covered" lines. A single wrong answer of a kind never seen can let a held forget go: a whole config read that lacks the winner's key, or holds another value at it.
+
+**A baseline completion forgotten from a rules-only project, with round 55** (`fc081ba`, on the sandbox, 2026-12-05 05:52 to 05:54; life11 stays on Roblox, completed and unbound). This is the forty-fifth reading's F1 and F3 together, which round 54 would have held for good:
+
+| Step | What was seen |
+|---|---|
+| life11 created with `state: running` | `1 created` in 31 seconds, exit 0; then no changes |
+| `state: completed`, `completeWith: control` | The plan said the control defers to the published value. `1 updated` in 24 seconds, exit 0; the config kept `"1"`; then no changes |
+| life11 taken out, with the project managing `InExperienceConfig`'s rules only (no `entries`) | The forget was offered with its usual note and no hold (plan 6 seconds, exit 2). `1 removed (1 only forgotten)` in 7 seconds, exit 0; then no changes |
+| The base project | No changes |
+
+**The forty-sixth reading** (Claude Opus, of `fc081ba`, on a snapshot, against the same release bar) found that 33 of the 40 asserting repros of the fortieth to forty-fifth readings now fail; the seven that still pass assert right behaviour, a premise, or advice round 55 no longer gives. Its sweep over 23 setups (about 18,450 runs of one and two wrong answers at the config reads, the revision list, the experiment list and the experiment read) found no harm, no silent run and no hold that does not end. It found two blockers. The director ran its six asserting repros on 2026-12-05 at 06:38; all six pass on this commit.
+
+| # | Finding | Wrong answers needed | Round 56 |
+|---|---|---|---|
+| F1 | A finished experiment's winner on a key that a running experiment also uses is not judged: `shape` puts the key in the running hold and drops the kept winner. With the project at an older value and another entry changed, the forget goes, and once the running experiment ends with no winner the next plan publishes the older value over the winner with no note | 0 | A kept winner is judged even when a running experiment holds its key |
+| F2 | The guard's own waits (its config read's retries and empty-answer confirmation, the survey's retries and its ten-second wait for an experiment the list does not show) fall between the reads the overwrite's carried values came from and the overwrite; a change a person publishes in that time is overwritten, exit 0 | 1 (a 429 or an empty 200); 0 where the state holds an experiment the list does not show | The last read before a whole call, after every wait, must equal the read its carried values came from |
+
+Limits it named:
+- the sub-second window between the last read and the overwrite, which Roblox's calls give no way to close;
+- round 55's accepted limit needs the plan's and apply's reads both wrong, not one;
+- a value set by hand that equals a finished no-winner experiment's treatment holds with a false message, and its advice ends it.
+
+**Round 56** was committed at 07:22 on 2026-12-05 after the gate (4,643 tests). It fixes the rows above:
+- **A kept winner is judged under a running key.** `shape` now judges the kept winners of a key that a running experiment holds, beside the running hold. When the project would undo one, that experiment's forget is held, and the other entries are still written in part.
+- **The last read is compared with the read the call was shaped from.** The guard now surveys the experiments first and reads the config last. That last read, after every wait and retry, is compared with the read the call's carried values came from. Any difference holds the call: "changed on Roblox after rollout read it; run again". This replaces round 55's narrower check.
+- **Reads per call.** A whole config call now makes four reads of the config before the overwrite. Each empty-answer confirmation or retry adds one.
+
+Each new hold has a test showing that the next run, with every answer right, ends it and keeps the change a person published. Those tests model a change published during a wait by its place among the reads, not by time.
+
+The documents now name the window rollout cannot close. A change published in the instant between the last read and the overwrite is overwritten, because Roblox's overwrite takes no precondition on the published version.
+
+**Round 56 on the sandbox** (`ffae8d5`, 2026-12-05 07:23 to 07:29). life12 and life13 stay on Roblox, completed and unbound.
+
+| Step | What was seen |
+|---|---|
+| An entries-only project adds `rolloutProbe` (the rules carried), then the base project takes it away | Each was one overwrite with no hold, exit 0, then no changes. The last-read comparison raised no false hold |
+| life12 created with `state: running` (treatment `"2"`) | `1 created` in 34 seconds, exit 0, then no changes |
+| life12 completed with its treatment, with the project at `"2"` | `1 updated` in 27 seconds, exit 0. The completion published `"2"`, then no changes |
+| life13 created with `state: running` on the same key (treatment `"3"`) | `1 created` in 34 seconds, exit 0, then no changes |
+| life12 taken out of the project, with the project at `"1"` and `rolloutProbe: "f1"` added | **The forty-sixth reading's F1.** The plan held `rolloutTest` twice: for life13, which is running, and for life12's winner. It also held life12's forget, with advice to set `"2"`, and offered `rolloutProbe` as a write of that entry alone (plan exit 2). Apply wrote `rolloutProbe` alone in 16 seconds and exited 0. life12 stayed in state and the config kept `"2"`. The next plan showed no changes and 3 properties skipped |
+| The advice followed: the project set to `"2"` | life12 was forgotten in 14 seconds. Nothing was written, exit 0, then no changes |
+| life13 completed with its control | `1 updated` in 24 seconds, exit 0. Nothing was published, then no changes |
+| The base project, with life13 out | life13's treatment `"3"` was not the config's value, so its forget went. The config was set back to `"1"` without `rolloutProbe`, which is the documented way to change a key after a forget. Exit 0, then no changes |
+
+**The forty-seventh reading** (Claude Opus, of `ffae8d5`, on a snapshot, against the same release bar) ran the earlier repros. 39 of the 43 asserting repros of the fortieth to forty-sixth readings now fail. The four that pass assert a premise, or the project's own ask after advice that is no longer given.
+
+It extended the forty-sixth sweep with two things it had not modelled: a person publishing before each request, and a running experiment beside a kept winner on one key. It ran 23,921 runs of one and two wrong answers over 27 setups, and 17,706 runs with a person publishing. Every carried rule and entry survived. It found one blocker and one stop of the example job. The director ran its three F1 repros and their control on 2026-12-05 at 07:49. The repros show the harm and the control holds.
+
+| # | Finding | Wrong answers needed | Round 57 |
+|---|---|---|---|
+| F1 | A key held for a kept winner goes into a whole overwrite with the judgement's value. The guard compares its last read only with the read the carried values came from: nothing at all when the project manages both `entries` and rules, and a later read for entries only. So a person's change to that key after the judgement is overwritten with the stale value, exit 0, though the guard's own last read shows it. The example job's plan note usually stops first; an attended apply of a plan with a held write does not | 0 (a person publishing); one 429 or empty answer widens the window | The body's values from Roblox are compared with the last read |
+| F2 | Completing a second experiment, through the project, on a key that holds an earlier kept winner: the plan's kept judgement does not count the completion's publish in the same plan. Its notes advise "set it to 2" and "put 3 in the same change" in turn, and the example job never gets past them | 0 (the advice loops) | A completion in the same plan counts for an earlier winner |
+
+It named one limit, traced only. A completion's publish that lands between the carried reads and the guard's read holds the call, exit 1, and the next run ends it.
+
+**Round 57** was committed at 08:26 on 2026-12-05 after the gate (4,654 tests). It fixes the rows above:
+- **Every value the body took from Roblox is compared with the last read.** Just before a whole config call, every entry in the body that did not come from the project must equal the guard's last read, or the call is held with "changed on Roblox after rollout read it; run again" (exit 1). Such entries include:
+  - a key held for a kept winner;
+  - a key held for a running experiment;
+  - a key a read lacked;
+  - every key of a map the project does not manage.
+
+  The carried rules are still compared through the read they were shaped from.
+- **A completion in the same plan counts for an earlier winner.** The plan judges kept winners, and their forgets, against the map as it will be once the plan's completions have published. A test plays the example job and reaches the goal within two runs: the second experiment completed, the key at its value, and the first forgotten.
+
+The new tests use a small stateful model of Roblox (`round57_sim.rs`, test-only). The late-publish limit is documented as traced in the code and not seen live.
+
+**Round 57 on the sandbox** (`3e2206c`, 2026-12-05 08:28 to 08:32). life14 and life15 stay on Roblox, completed and unbound.
+
+| Step | What was seen |
+|---|---|
+| life14 created with `state: running` (treatment `"2"`), then completed with its treatment and the project at `"2"` | `1 created` in 32 seconds, then `1 updated` in 27 seconds. Both exit 0, then no changes |
+| life15 created with `state: running` on the same key (treatment `"3"`) | The create went through, but Roblox's start operation finished with `EXPERIMENT_API_ERROR_TYPE_SYSTEM_ERROR` ("An internal system error occurred. Please try again later."). rollout reported the outcome as not known and exited 1. The next plan, at once, held the start while the experiment's operational status was `syncing`. A plan 18 seconds later showed no changes: **the start had taken effect despite the error** |
+| One change: life15 completed with its treatment, the project at `"3"`, life14 taken out | **The forty-seventh reading's F2.** The plan showed no held write: the completion publishes `"3"`, and life14's forget was offered with its usual note (plan exit 2). Apply completed life15 and forgot life14 in 32 seconds, exit 0, then no changes. Before round 57 this plan held the key with advice to set `"2"` |
+| life15 taken out with the project at `"3"`, then the base project | life15 was forgotten in 7 seconds, then the config was set back to `"1"` in 4 seconds. Both exit 0, then no changes |
+
+**A new live fact.** An experiment's start operation can finish with Roblox's system error and still take effect. Rollout's handling was right: it treated the outcome as not known, exited 1, held the start while the operational status was `syncing`, and the next plan read the result.
+
+**The forty-eighth reading** (Claude Opus, of `3e2206c`, on a snapshot, against the same release bar) ran the earlier repros. 42 of the asserting repros of the fortieth to forty-seventh readings now fail; the rest assert premises, controls, or advice no longer given.
+
+Its sweep, extended for round 57, ran 74,385 runs over five new setups with a second experiment on a kept winner's key, and found no harm. That covers 9,946 runs of one and two wrong answers and 22,812 runs with a person writing before each request. It found two paths where a run ends wrong, both reached only with two wrong answers. The director ran its three asserting repros on 2026-12-05 at 09:00; all three pass on this commit. The director counts both as blockers: F2's third step is a person's ordinary act, not a wrong answer, and the bar names an empty 200 without naming the endpoint.
+
+| # | Finding | Wrong answers needed | Round 58 |
+|---|---|---|---|
+| F2 | A finished experiment can be forgotten without its judgement. A 404 at its own read just before the forget forgets it with a warning. A failed config read in the partial judgement holds the config but marks it judged with no kept forgets. Once round 57 lets the plan offer the earlier experiment's forget beside the second one's completion, a failed completion followed by either path forgets the earlier winner (exit 1). If a person then completes the second experiment with no winner, the next deploy rolls the winner back with exit 0 | 2 (404 and 404, or 404 and an empty 200), then a person's completion in the Creator Hub | No forget of a finished experiment skips its judgement |
+| F1 | Two empty experiment reads before a completion make `completeWith`'s label not found. `update_calls` holds the call, but its holds are recorded only for kinds with `blocked-by`, so the completion is not made and the run exits 0 | 2 empty 200s at the experiment read | Every hold at apply the plan did not show fails the run |
+
+It named two limits: a completion's publish that lands late also holds the earlier forget (exit 1, ended by the next run); and an entry a person adds after the plan, to a project that manages `entries`, is removed by the overwrite without the plan having shown it.
+
+**Round 58** was committed at 09:27 on 2026-12-05 after the gate (4,664 tests). It fixes the rows above:
+- **A 404 before a forget is judged like any other answer.** A 404 at the read before a forget now goes through the same kept-winner judgement as any other answer.
+- **A failed partial read holds the forgets.** A failed config read in the partial judgement now holds every forget that depends on that config, as the whole-call branch already did.
+- **The holds from `update_calls` are counted for every kind,** so a completion held at apply fails the run.
+
+Each new hold has a test in which a person's later completion leaves the winner in place, and the next run with right answers ends the hold.
+
+The worker left one thing open and named it in `docs/13`: the holds that `update_calls` makes while creating an item, or removing it by a set, are still not counted.
+
+**Round 58 on the sandbox** (`1d60dce`, 2026-12-05 09:28 to 09:31). Round 58's fixes are on paths that need wrong answers, and those cannot be called up live. This run checks the regression risk with right answers: now that `update_calls` holds count for every kind, a false hold would fail the run with exit 1.
+
+| Step | What was seen |
+|---|---|
+| life16 created with `state: running` | `1 created` in 31 seconds, exit 0, then no changes |
+| life16 completed with its control | `1 updated` in 24 seconds, exit 0. Nothing was published; then no changes |
+| life16 taken out (the base project) | Forgotten in 8 seconds, exit 0, then no changes. life16 stays on Roblox, completed and unbound |
+| The sandbox pass's description changed, then set back | `1 updated` in 4 seconds and in 5 seconds, each exit 0, then no changes |
+
+**The forty-ninth reading** (Claude Opus, of `1d60dce`, on a snapshot, against the same release bar) **found no blocker and judged round 58 fit to be released as 0.7.0, unattended use included.**
+- **The earlier repros.** 45 asserting repros of the fortieth to forty-eighth readings now fail. Those that pass assert premises, controls, or advice no longer given.
+- **The sweep.** Extended with a check that every change the plan offered is made, or the run exits 1, it ran 116,452 runs over 35 setups. The wrong answers were an empty 200, a 404, a 429, a 5xx, a 5xx after the write took effect, and an operation's system error after the completion took effect, one and two at every slot. It found **no harm and no offered change left unmade with exit 0**. Its only silent runs fall in the documented window, a person publishing at or after rollout's last read.
+- **No false hold.** Every crate's suite passes: holds counted for every kind give no false exit 1 with right answers.
+- **The director's question.** The holds `update_calls` makes at a create or a removal by a set are not counted by the new call, but none is left uncounted. The only one a wrong answer can reach, the guard before a start after a create, is counted where it is made, and the kinds removed by a set have no hold to reach.
+
+It named limits, none of them blocking:
+- **L1.** One wrong 404 while a draft experiment is discarded forgets the draft and exits 0, leaving it on Roblox. This is documented since round 55. The director keeps that round's ruling: it is a limit, because a draft serves nothing to players and the run warns.
+- **L2.** Since round 58, the forget of an experiment that is really gone also waits on the survey. A failed list read holds it for one run, exit 1, with a message about winners that misleads for a draft.
+- **L3.** A `docs/13` sentence said those create-time holds are still a skip. The director corrected it from the reading's trace, and added L2 to "Not covered".
+
+**0.7.0** was prepared at 09:59 on 2026-12-05 from the forty-ninth reading's commit plus its documents: the version is 0.7.0 and `CHANGELOG.md` has its section.
+
 ## Tests
 
 ### Unit tests

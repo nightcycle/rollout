@@ -3,7 +3,9 @@
 use std::{collections::BTreeSet, path::Path};
 
 use rollout_overlay::{Origin, Overlay, apply_to_spec};
-use rollout_resources::{Definition, PropertyKind, builtin, builtin_with_patches, validate};
+use rollout_resources::{
+    Definition, PropertyKind, builtin, builtin_with_patches, validate, validate_blocked_by,
+};
 use rollout_spec::Spec;
 use serde_json::{Value, json};
 
@@ -112,6 +114,17 @@ pub(crate) fn check(mut spec: Spec, overlays: &[Overlay]) -> Result<Contract, St
                 }),
         );
     }
+    // What a kind's `blocked-by` says of the other kind, which the check of one definition cannot see.
+    problems.extend(
+        validate_blocked_by(&definitions, &spec)
+            .into_iter()
+            .map(|(kind, problem)| Problem {
+                definition: kind,
+                kind: problem.kind,
+                location: problem.location,
+                message: problem.message,
+            }),
+    );
     Ok(Contract {
         definitions,
         problems,

@@ -428,6 +428,15 @@ fn caution_of<'a>(definitions: &'a [Definition], kind: &str, property: &str) -> 
         .and_then(|p| p.caution.as_deref())
 }
 
+/// Whether the plan's removal of a resource is a forget: nothing is sent and nothing is discarded, so the
+/// `remove` call's caution does not apply to it.
+fn is_forget(planned: &rollout_engine::plan::ResourcePlan) -> bool {
+    planned
+        .notes
+        .iter()
+        .any(|note| note.name == rollout_engine::plan::FORGET_NOTE)
+}
+
 /// The caution on the `remove` call of a kind, if it has one.
 fn removal_caution<'a>(definitions: &'a [Definition], kind: &str) -> Option<&'a str> {
     match definitions
@@ -448,6 +457,7 @@ pub(crate) fn add_cautions(value: &mut Value, plan: &Plan, definitions: &[Defini
             continue;
         };
         if planned.action == Action::Remove
+            && !is_forget(planned)
             && let Some(caution) = removal_caution(definitions, &planned.kind)
         {
             entry["caution"] = json!(caution);
@@ -469,33 +479,111 @@ fn sent_with_of(resource: &ResourcePlan) -> &[(usize, Vec<SentWith>)] {
     &resource.sent_with
 }
 
-/// Adds the property's `doubt` to each `sentWith` entry of the `--json` form that has one. The
+/// Adds the property's `doubt` and `caution` to each `sentWith` entry of the `--json` form that has one, the
+/// `label` of an entry whose value is the ID a label was turned into, and, to a change whose call goes without a
+/// value the project left out and the definition says what that means, `without`: `{ "name", "says" }` for each. The
 /// entries themselves are the engine's (`Plan::to_json`): one JSON form of what a write sends.
 pub(crate) fn add_sent_with_doubts(value: &mut Value, plan: &Plan, definitions: &[Definition]) {
     for (resource, planned) in plan.resources.iter().enumerate() {
         for change in 0..planned.changes.len() {
-            let Some(entries) = value
+            let without: Vec<Value> = left_out(definitions, planned, change)
+                .into_iter()
+                .map(|(name, says)| json!({"name": name, "says": says}))
+                .collect();
+            let Some(change_entry) = value
                 .get_mut("resources")
                 .and_then(|r| r.get_mut(resource))
                 .and_then(|r| r.get_mut("changes"))
                 .and_then(|c| c.get_mut(change))
-                .and_then(|c| c.get_mut("sentWith"))
+            else {
+                continue;
+            };
+            if !without.is_empty() {
+                change_entry["without"] = Value::Array(without);
+            }
+            let Some(entries) = change_entry
+                .get_mut("sentWith")
                 .and_then(Value::as_array_mut)
             else {
                 continue;
             };
             for entry in entries {
-                let doubt = entry
+                let name = entry
                     .get("name")
                     .and_then(Value::as_str)
-                    .and_then(|name| doubt_of(definitions, &planned.kind, name))
-                    .map(str::to_owned);
+                    .map(str::to_owned)
+                    .unwrap_or_default();
+                let doubt = doubt_of(definitions, &planned.kind, &name).map(str::to_owned);
+                let caution = caution_of(definitions, &planned.kind, &name).map(str::to_owned);
+                let label = labelled(definitions, planned, &name, entry.get("value"))
+                    .map(|(label, _)| label);
                 if let Some(doubt) = doubt {
                     entry["doubt"] = json!(doubt);
+                }
+                if let Some(caution) = caution {
+                    entry["caution"] = json!(caution);
+                }
+                if let Some(label) = label {
+                    entry["label"] = json!(label);
                 }
             }
         }
     }
+}
+
+/// The label the project gave a value that the plan sends as the ID it was turned into (`translate`), and the
+/// value shown with it (`other (variant 9002)`), for the property `name` whose sent value is `sent`.
+fn labelled(
+    definitions: &[Definition],
+    resource: &ResourcePlan,
+    name: &str,
+    sent: Option<&Value>,
+) -> Option<(String, String)> {
+    let translate = definitions
+        .iter()
+        .find(|d| d.kind == resource.kind)?
+        .property(name)?
+        .translate
+        .as_ref()?;
+    let label = resource
+        .desired
+        .iter()
+        .find(|(n, _)| n == name)
+        .and_then(|(_, v)| v.as_str())?;
+    let id = match sent? {
+        Value::String(text) => text.clone(),
+        other => other.to_string(),
+    };
+    let shown = match &translate.called {
+        Some(called) => format!("{label} ({called} {id})"),
+        None => format!("{label} ({id})"),
+    };
+    Some((label.to_owned(), shown))
+}
+
+/// What the definition says of a change's call going without a value the project left out (`when-left-out`): each
+/// value for the call that the value of the change chooses, that is optional, that the project did not set, with
+/// the definition's sentence.
+fn left_out(
+    definitions: &[Definition],
+    resource: &ResourcePlan,
+    change: usize,
+) -> Vec<(String, String)> {
+    let Some(planned) = resource.changes.get(change) else {
+        return Vec::new();
+    };
+    let Some(definition) = definitions.iter().find(|d| d.kind == resource.kind) else {
+        return Vec::new();
+    };
+    rollout_resources::call_inputs(definition, &planned.name, &planned.to)
+        .into_iter()
+        .filter(|(_, optional)| *optional)
+        .filter(|(input, _)| !resource.desired.iter().any(|(n, _)| n == input))
+        .filter_map(|(input, _)| {
+            let says = definition.property(&input)?.when_left_out.clone()?;
+            Some((input, says))
+        })
+        .collect()
 }
 
 /// Whether carrying out a resource's plan would commit money, by its kind's definition.
@@ -672,6 +760,7 @@ fn print_resource(
         }
     }
     if resource.action == Action::Remove
+        && !is_forget(resource)
         && let Some(caution) = removal_caution(definitions, &resource.kind)
     {
         let _ = writeln!(out, "    caution: {caution}");
@@ -735,11 +824,19 @@ fn print_resource(
                     Origin::Roblox => "  (from Roblox)",
                     Origin::Default => "  (default)",
                 };
+                let shown = labelled(definitions, resource, &item.name, Some(&item.value))
+                    .map_or(shown, |(_, shown)| shown);
                 let _ = writeln!(out, "            {}: {shown}{suffix}", item.name);
                 if let Some(doubt) = doubt_of(definitions, &resource.kind, &item.name) {
                     let _ = writeln!(out, "                in doubt: {doubt}");
                 }
+                if let Some(caution) = caution_of(definitions, &resource.kind, &item.name) {
+                    let _ = writeln!(out, "                caution: {caution}");
+                }
             }
+        }
+        for (name, says) in left_out(definitions, resource, index) {
+            let _ = writeln!(out, "        {name} not set: {says}");
         }
         if let Some(doubt) = doubt_of(definitions, &resource.kind, &change.name) {
             let _ = writeln!(out, "        in doubt: {doubt}");
@@ -941,6 +1038,7 @@ mod json_tests {
             orders: vec![],
             warnings: Default::default(),
             contexts: Vec::new(),
+            versions: Vec::new(),
             lock: None,
             unsettled: Vec::new(),
             observed: Vec::new(),
@@ -993,6 +1091,7 @@ mod json_tests {
             orders: vec![],
             warnings: Default::default(),
             contexts: Vec::new(),
+            versions: Vec::new(),
             lock: None,
             unsettled: Vec::new(),
             observed: Vec::new(),
@@ -1087,6 +1186,7 @@ mod order_text_tests {
             orders: vec![order(&["second", "hero"], &["hero", "second"])],
             warnings: Default::default(),
             contexts: Vec::new(),
+            versions: Vec::new(),
             lock: None,
             unsettled: Vec::new(),
             observed: Vec::new(),
@@ -1112,6 +1212,7 @@ mod order_text_tests {
             orders: vec![order(&["a", "b"], &["b", "a"])],
             warnings: Default::default(),
             contexts: Vec::new(),
+            versions: Vec::new(),
             lock: None,
             unsettled: Vec::new(),
             observed: Vec::new(),
@@ -1133,6 +1234,7 @@ mod order_text_tests {
             orders: vec![skipped],
             warnings: Default::default(),
             contexts: Vec::new(),
+            versions: Vec::new(),
             lock: None,
             unsettled: Vec::new(),
             observed: Vec::new(),
@@ -1154,6 +1256,7 @@ mod order_text_tests {
             orders: vec![first],
             warnings: Default::default(),
             contexts: Vec::new(),
+            versions: Vec::new(),
             lock: None,
             unsettled: Vec::new(),
             observed: Vec::new(),
@@ -1172,6 +1275,7 @@ mod order_text_tests {
             orders: vec![order(&["second", "hero"], &["hero", "second"])],
             warnings: Default::default(),
             contexts: Vec::new(),
+            versions: Vec::new(),
             lock: None,
             unsettled: Vec::new(),
             observed: Vec::new(),
@@ -1266,6 +1370,7 @@ mod doubt_tests {
             orders: vec![],
             warnings: Default::default(),
             contexts: Vec::new(),
+            versions: Vec::new(),
             lock: None,
             unsettled: Vec::new(),
             observed: Vec::new(),
@@ -1446,6 +1551,7 @@ mod caution_tests {
             orders: vec![],
             warnings: Default::default(),
             contexts: Vec::new(),
+            versions: Vec::new(),
             lock: None,
             unsettled: Vec::new(),
             observed: Vec::new(),
@@ -1490,6 +1596,45 @@ mod caution_tests {
             format!(
                 "{HEAD}~ experience\n    avatar.type: r6 \u{2192} r15\n        caution: {AVATAR}\n    voiceChat: false \u{2192} true\n        caution: {VOICE}\n    name: Old \u{2192} New\n\nPlan: 1 to update.\n"
             )
+        );
+    }
+
+    #[test]
+    fn a_move_of_an_experiment_s_lifecycle_says_the_caution_and_the_doubt_under_it() {
+        let mut all = definitions();
+        all.extend(
+            builtin_with_patches(&[])
+                .unwrap()
+                .into_iter()
+                .filter(|d| d.kind == "experiment"),
+        );
+        let mut run = resource(
+            "experiments.greeting",
+            "experiment",
+            Action::Update,
+            vec![change("state", Some(json!("draft")), json!("running"))],
+        );
+        run.id = Some("exp-1".to_owned());
+        let plan = plan_of(vec![run]);
+        let mut output = Vec::new();
+        print_text(&plan, "production", &all, &Undocumented::new(), &mut output);
+        let shown = String::from_utf8(output).unwrap();
+        assert!(
+            shown.contains("    state: draft \u{2192} running\n"),
+            "{shown}"
+        );
+        assert!(shown.contains("        caution: Roblox's document says starting an experiment starts it immediately"), "{shown}");
+        assert!(shown.contains("each acts on players."), "{shown}");
+        assert!(
+            shown.contains("        in doubt: The spec does not say from which states"),
+            "{shown}"
+        );
+        let mut value = plan_json(&plan, "production", &Undocumented::new());
+        add_cautions(&mut value, &plan, &all);
+        assert!(
+            value["resources"][0]["changes"][0]["caution"]
+                .as_str()
+                .is_some_and(|c| c.contains("acts on players"))
         );
     }
 
@@ -1648,6 +1793,7 @@ mod sent_with_tests {
             orders: vec![],
             warnings: Default::default(),
             contexts: Vec::new(),
+            versions: Vec::new(),
             lock: None,
             unsettled: Vec::new(),
             observed: Vec::new(),
@@ -1813,6 +1959,7 @@ mod spending_tests {
             orders: vec![],
             warnings: Default::default(),
             contexts: Vec::new(),
+            versions: Vec::new(),
             lock: None,
             unsettled: Vec::new(),
             observed: Vec::new(),
@@ -2061,6 +2208,7 @@ mod notes_tests {
             orders: vec![],
             warnings: Default::default(),
             contexts: Vec::new(),
+            versions: Vec::new(),
             lock: None,
             unsettled: Vec::new(),
             observed: Vec::new(),
@@ -2220,6 +2368,7 @@ mod homepage_thumbnail_tests {
             orders: vec![],
             warnings: Default::default(),
             contexts: Vec::new(),
+            versions: Vec::new(),
             lock: None,
             unsettled: Vec::new(),
             observed: Vec::new(),
@@ -2283,6 +2432,136 @@ mod homepage_thumbnail_tests {
                 "caution: Roblox's document does not say that a deleted thumbnail can be recovered, or what deleting one that the active personalization configuration shows does to that configuration."
             ),
             "{shown}"
+        );
+    }
+}
+
+/// What the plan says of an experiment's completion (round 41): the winner by its label and ID, the cautions and
+/// doubts of what is sent with the change, and a completion with no winner.
+#[cfg(test)]
+mod completion_tests {
+    use rollout_engine::{Origin, PropertyChange, SentWith};
+    use rollout_resources::builtin_with_patches;
+
+    use super::*;
+
+    fn definitions() -> Vec<Definition> {
+        builtin_with_patches(&[])
+            .unwrap()
+            .into_iter()
+            .filter(|d| d.kind == "experiment")
+            .collect()
+    }
+
+    fn completion(winner: Option<&str>) -> Plan {
+        let mut desired = vec![("state".to_owned(), json!("completed"))];
+        let mut sent = Vec::new();
+        if let Some(label) = winner {
+            desired.push(("completeWith".to_owned(), json!(label)));
+            sent.push(SentWith {
+                name: "completeWith".to_owned(),
+                value: json!("9002"),
+                from: Origin::Project,
+            });
+        }
+        let resource = ResourcePlan {
+            address: "experiments.greeting".to_owned(),
+            kind: "experiment".to_owned(),
+            id: Some("exp-1".to_owned()),
+            action: Action::Update,
+            changes: vec![PropertyChange {
+                name: "state".to_owned(),
+                from: Some(json!("running")),
+                to: json!("completed"),
+                note: None,
+            }],
+            skipped: vec![],
+            notes: vec![],
+            desired,
+            live: vec![],
+            defaulted: vec![],
+            sent_with: if sent.is_empty() {
+                Vec::new()
+            } else {
+                vec![(0, sent)]
+            },
+            uploads: vec![],
+            unjudged: vec![],
+        };
+        Plan {
+            universe: "100".to_owned(),
+            resources: vec![resource],
+            orders: vec![],
+            warnings: Default::default(),
+            contexts: Vec::new(),
+            versions: Vec::new(),
+            lock: None,
+            unsettled: Vec::new(),
+            observed: Vec::new(),
+        }
+    }
+
+    fn shown(plan: &Plan) -> String {
+        let mut output = Vec::new();
+        print_text(
+            plan,
+            "production",
+            &definitions(),
+            &Undocumented::new(),
+            &mut output,
+        );
+        String::from_utf8(output).unwrap()
+    }
+
+    fn json_of(plan: &Plan) -> Value {
+        let mut value = plan_json(plan, "production", &Undocumented::new());
+        add_cautions(&mut value, plan, &definitions());
+        add_sent_with_doubts(&mut value, plan, &definitions());
+        value
+    }
+
+    #[test]
+    fn a_completion_shows_the_winner_by_label_and_id_with_the_cautions_of_what_is_sent_with_it() {
+        let text = shown(&completion(Some("other")));
+        assert!(
+            text.contains("            completeWith: other (variant 9002)\n"),
+            "{text}"
+        );
+        assert!(
+            text.contains("                caution: Roblox's document says the completion 'rolls out the selected variant'"),
+            "{text}"
+        );
+        // The caution of `state` no longer says a variant is rolled out: that is said where one is.
+        let state_caution = text
+            .lines()
+            .find(|l| l.starts_with("        caution: Roblox's document says starting"))
+            .unwrap_or_default();
+        assert!(!state_caution.contains("rolls out"), "{text}");
+        // The JSON form says the same.
+        let value = json_of(&completion(Some("other")));
+        let sent = &value["resources"][0]["changes"][0]["sentWith"][0];
+        assert_eq!(sent["label"], json!("other"), "{sent}");
+        assert!(
+            sent["caution"].as_str().unwrap().contains("rolls out"),
+            "{sent}"
+        );
+    }
+
+    #[test]
+    fn a_completion_with_no_winner_says_so_and_does_not_say_a_variant_is_rolled_out() {
+        let plan = completion(None);
+        let text = shown(&plan);
+        assert!(
+            text.contains("stopped with no winner: no variant is rolled out"),
+            "{text}"
+        );
+        assert!(!text.contains("rolls out"), "{text}");
+        assert!(!text.contains("rolled out the"), "{text}");
+        let value = json_of(&plan);
+        assert_eq!(
+            value["resources"][0]["changes"][0]["without"][0]["name"],
+            json!("completeWith"),
+            "{value}"
         );
     }
 }

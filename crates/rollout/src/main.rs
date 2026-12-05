@@ -6,8 +6,33 @@ use std::time::Duration;
 
 use rollout_http::{Redirects, ReqwestTransport, SystemClock};
 
-#[tokio::main]
-async fn main() -> ExitCode {
+/// Builds the runtime (multi-threaded, as `#[tokio::main]` was) and runs the command on a thread of its own with
+/// room: the main thread's 1 MB overflowed in a debug build on Windows (see `rollout::BINARY_STACK_BYTES`). A
+/// runtime that cannot be built, a thread that cannot be started and a panic are each an error and exit code 1.
+fn main() -> ExitCode {
+    let run = || -> ExitCode {
+        match tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()
+        {
+            // `block_on` polls the command on this thread, the large one.
+            Ok(runtime) => runtime.block_on(command()),
+            Err(error) => {
+                eprintln!("error: cannot start the async runtime: {error}");
+                ExitCode::from(1)
+            }
+        }
+    };
+    match rollout::run_on_thread("rollout", rollout::BINARY_STACK_BYTES, run) {
+        Ok(code) => code,
+        Err(message) => {
+            eprintln!("error: {message}");
+            ExitCode::from(1)
+        }
+    }
+}
+
+async fn command() -> ExitCode {
     // A missing `.env` is fine. It is read into a map of its own and the process's environment is
     // left as it is: `dotenvy::dotenv()` set a name only if `std::env::var` did not find it, which
     // on Windows ignores the case of the name, so a stale `rollout_api_key` in the shell kept

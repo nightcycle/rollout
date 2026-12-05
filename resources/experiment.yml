@@ -1,11 +1,13 @@
 # A draft experiment: an A/B test of in-game configs (or of matchmaking) that is made, changed and discarded from the project.
 # The format is documented in docs/13-resource-definitions.md.
 #
-# Only a draft that is not being started or scheduled is ever written. An experiment that is scheduled, running,
-# completed or cancelled is reported and never changed or discarded by rollout (`only-when` below), and so is
-# a draft whose operationalStatus says an operation (a start, a schedule) is in flight, and one whose state or
-# status cannot be read. Starting, scheduling and completing an experiment are not built: they act on
-# players at once (`:start`) or later, and they are not a value the project can hold.
+# Every property other than the lifecycle is written only to a draft that is not being started or scheduled. An
+# experiment that is scheduled, running, completed or cancelled is reported and never changed or discarded by
+# rollout (`only-when` below), and so is a draft whose operationalStatus says an operation (a start, a schedule)
+# is in flight, and one whose state or status cannot be read. The one write to an experiment that is not a draft
+# is a move of its lifecycle: the project's `state` chooses a call (`start`, `schedule`, `complete`), each with a
+# guard of its own that lets it go only from the state at rest it is for. Starting, scheduling and completing act
+# on players, and say so in the plan (`caution` on `state`).
 #
 # Credentials: every operation takes an API key (universe:read, universe:write) or a cookie.
 #
@@ -37,11 +39,25 @@ list:
   # A discarded experiment keeps its record with this state ("The experiment record is retained
   # with state Deleted"): it is not an experiment of the project.
   except: { /state: EXPERIMENT_STATE_DELETED }
+  # A list that answers no experiment is read once more 10 seconds later where a finished experiment's winner has to be seen
+  # (the survey of a write to the config a project holds a winner of, when rollout's state holds an experiment): one empty
+  # answer of this kind was seen from the config read (live, 2026-12-04 at 21:13:44), and an experiment list that read empty
+  # would free the key a winner was published at ("A read that answers empty" in `docs/13`). The later list is the one used.
+  confirm-empty: { at: [/experiments], after: 10 }
 
 read:
   main:
     op: GET apis/creator-configs-public-api/v1/experimentation/universes/{universeId}/experiments/{experimentId}
     params: { universeId: $experience.id, experimentId: $id }
+    # A read that has no variants (neither the in-game configs' nor the matchmaking ones) is read once more 10 seconds later,
+    # and the later read is the one used: a finished experiment's winner is the value of one of its variants, and a read
+    # without them would show none ("A read that answers empty" in `docs/13`). An experiment that really has none (a draft
+    # not yet given variants) reads empty at both reads.
+    confirm-empty:
+      at:
+        - /experiment/experimentConfiguration/inGameConfigExperimentConfiguration/variants
+        - /experiment/experimentConfiguration/matchmakingExperimentConfiguration/variants
+      after: 10
 
 # Nothing but a draft is written: update and discard are held, with the reason, for any other state,
 # for a draft with an operation in flight, and for one whose state or status cannot be read. Both conditions
@@ -62,6 +78,16 @@ gone-when:
   property: state
   is: deleted
 
+# A completed or a cancelled experiment is over, and Roblox keeps it: it cannot be discarded and nothing in the project
+# can change it. Taken out of the project it is only forgotten, with nothing sent (a removal that is no hold), and
+# the plan says Roblox keeps it and rollout stops managing it. A scheduled or a running experiment taken out is
+# still held, by the kind's `only-when`, for it is not over. Seen live on 2026-12-04: a completed experiment taken out
+# of the project was held for ever and stopped every deploy.
+forget-when:
+  property: state
+  is: [completed, cancelled]
+  text: "A completed or cancelled experiment is over: Roblox keeps its record, and nothing in the project can change it any more."
+
 create:
   op: POST apis/creator-configs-public-api/v1/experimentation/universes/{universeId}/experiments
   params: { universeId: $experience.id }
@@ -69,6 +95,10 @@ create:
   # The ID is in the finished operation (the response of the poll). Roblox's document says the
   # create answers with an operation describing the async call.
   id: /operation/experiment/id
+  # What a new experiment reads as: a draft (the document's words: an experiment is a draft until it is started or scheduled,
+  # and a draft at rest read `OPERATIONAL_STATUS_READY` on 2026-12-04). A project that says `state: draft` for a new
+  # experiment asks for nothing, and the call a `state` makes after the create is judged by its guard against this.
+  starts-as: { state: draft }
   wait:
     op: GET apis/creator-configs-public-api/v1/experimentation/universes/{universeId}/operations/{operationId}
     params: { universeId: $experience.id }
@@ -77,6 +107,11 @@ create:
     done: /operation/done
     # The whole error object: its type, code and message say why, and any of them being there says the operation failed.
     failed: /operation/error
+    # An operation that finishes with the error type SYSTEM_ERROR ("An internal system error occurred. Please try again
+    # later.") may have done what was asked: on 2026-12-04 (12:55) a start answered so took effect all the same. The
+    # outcome of such a failure is not known (`unknown-when`): a create keeps its started mark, and an update or a move
+    # is reported as of unknown outcome, so the next plan reads what happened.
+    unknown-when: { at: /operation/error/errorType, is: [EXPERIMENT_API_ERROR_TYPE_SYSTEM_ERROR] }
 
 # Roblox's document says the payload is a full replacement of the mutable experiment fields, so a
 # field left out may be cleared: the call is `whole`, and carries every property of the kind, with
@@ -95,6 +130,90 @@ update:
       param: operationId
       done: /operation/done
       failed: /operation/error
+      # As the create's: a system error leaves the outcome open (`unknown-when`).
+      unknown-when: { at: /operation/error/errorType, is: [EXPERIMENT_API_ERROR_TYPE_SYSTEM_ERROR] }
+
+  # The three moves of the lifecycle, each chosen by the value the project gives `state`, each made after every other
+  # change of the experiment in the run and only if each was made (`after-changes`), and each waited for like any
+  # other mutation: Roblox answers with an operation. Each has a guard of its own, which stands in for the kind's
+  # `only-when` for this call alone: the move is made only from the state at rest it is for, and only while no
+  # operation is in flight on the experiment. A move the state does not allow is held, with the reason, and
+  # nothing is sent.
+  #
+  # Roblox's document says `:start` "starts an experiment immediately" and `:schedule` "schedules an experiment to
+  # start at a future UTC time", and neither says from which state: rollout's rule is that both go from a draft
+  # (a scheduled experiment is not started a second time, and a running one is not started again).
+  start:
+    op: POST apis/creator-configs-public-api/v1/experimentation/universes/{universeId}/experiments/{experimentId}:start
+    params: { universeId: $experience.id, experimentId: $id }
+    body: none
+    after-changes: "starting first would run the experiment on the values it had before the project's edits"
+    wait:
+      op: GET apis/creator-configs-public-api/v1/experimentation/universes/{universeId}/operations/{operationId}
+      params: { universeId: $experience.id }
+      operation: /operation/operationId
+      param: operationId
+      done: /operation/done
+      failed: /operation/error
+      # As the create's: a system error leaves the outcome open (`unknown-when`).
+      unknown-when: { at: /operation/error/errorType, is: [EXPERIMENT_API_ERROR_TYPE_SYSTEM_ERROR] }
+    only-when:
+      - property: state
+        is: draft
+        text: "rollout starts an experiment only from a draft, and this one is {found}: Roblox's document says the start is immediate, and says nothing of starting one that is scheduled, running, completed or cancelled."
+      - property: operationalStatus
+        is: ready
+        unset-passes: true
+        text: "rollout starts an experiment only while no operation is in flight on it, and its operational status is {found}: Roblox's document gives an experiment an operational status, 'the status of an in-flight async operation (if any)', and a start is made only while the status is ready, so that it does not meet an operation that is still in flight."
+  # The start time goes in the body: `scheduledStartTime` is a value for this call (`input-for`), so it is carried
+  # when `state` is `scheduled`, and is no change of its own.
+  schedule:
+    op: POST apis/creator-configs-public-api/v1/experimentation/universes/{universeId}/experiments/{experimentId}:schedule
+    params: { universeId: $experience.id, experimentId: $id }
+    body: json
+    after-changes: "scheduling first would start the experiment on the values it had before the project's edits"
+    wait:
+      op: GET apis/creator-configs-public-api/v1/experimentation/universes/{universeId}/operations/{operationId}
+      params: { universeId: $experience.id }
+      operation: /operation/operationId
+      param: operationId
+      done: /operation/done
+      failed: /operation/error
+      # As the create's: a system error leaves the outcome open (`unknown-when`).
+      unknown-when: { at: /operation/error/errorType, is: [EXPERIMENT_API_ERROR_TYPE_SYSTEM_ERROR] }
+    only-when:
+      - property: state
+        is: draft
+        text: "rollout schedules an experiment only from a draft, and this one is {found}: Roblox's document says the schedule starts it at a future UTC time, and says nothing of scheduling one that is already scheduled, running, completed or cancelled."
+      - property: operationalStatus
+        is: ready
+        unset-passes: true
+        text: "rollout schedules an experiment only while no operation is in flight on it, and its operational status is {found}: Roblox's document gives an experiment an operational status, 'the status of an in-flight async operation (if any)', and a schedule is made only while the status is ready, so that it does not meet an operation that is still in flight."
+  # The variant to roll out goes in the body when the project names one (`completeWith`, a label turned into the
+  # variant's ID). Roblox's document says that with no variant "the experiment is stopped without rolling out a
+  # winner".
+  complete:
+    op: POST apis/creator-configs-public-api/v1/experimentation/universes/{universeId}/experiments/{experimentId}:complete
+    params: { universeId: $experience.id, experimentId: $id }
+    body: json
+    after-changes: "completing first would stop the experiment before the project's other changes were made"
+    wait:
+      op: GET apis/creator-configs-public-api/v1/experimentation/universes/{universeId}/operations/{operationId}
+      params: { universeId: $experience.id }
+      operation: /operation/operationId
+      param: operationId
+      done: /operation/done
+      failed: /operation/error
+      # As the create's: a system error leaves the outcome open (`unknown-when`).
+      unknown-when: { at: /operation/error/errorType, is: [EXPERIMENT_API_ERROR_TYPE_SYSTEM_ERROR] }
+    only-when:
+      - property: state
+        is: running
+        text: "rollout completes an experiment only while it is running, and this one is {found}: Roblox's document says the completion stops the experiment and rolls out a variant, and says nothing of completing a scheduled experiment, which has not started, or a draft, a completed or a cancelled one."
+      - property: operationalStatus
+        is: ready
+        unset-passes: true
+        text: "rollout completes an experiment only while no operation is in flight on it, and its operational status is {found}: Roblox's document gives an experiment an operational status, 'the status of an in-flight async operation (if any)', and a completion is made only while the status is ready, so that it does not meet an operation that is still in flight."
 
 # A discard is an operation too: it is waited for, and the experiment is forgotten only once it is done.
 # What Roblox keeps is the record, with the state EXPERIMENT_STATE_DELETED.
@@ -109,6 +228,8 @@ remove:
     param: operationId
     done: /operation/done
     failed: /operation/error
+    # As the create's: a system error leaves the outcome open (`unknown-when`).
+    unknown-when: { at: /operation/error/errorType, is: [EXPERIMENT_API_ERROR_TYPE_SYSTEM_ERROR] }
   caution: "Roblox's document says a discarded experiment's record is retained with the state Deleted, so the experiment is not erased from Roblox."
 
 properties:
@@ -241,16 +362,90 @@ properties:
       - { name: rampingUp, wire: OPERATIONAL_STATUS_RAMPING_UP }
       - { name: syncing, wire: OPERATIONAL_STATUS_SYNCING }
       - { name: rollingOut, wire: OPERATIONAL_STATUS_ROLLING_OUT }
-  # Where the experiment is in its life. Only a draft is written; the rest are reported.
+  # Where the experiment is in its life, read from Roblox, and the lifecycle the project declares: the value the
+  # project gives chooses the call (`write-when`). `running` starts the experiment now, `scheduled` starts it at
+  # `scheduledStartTime`, `completed` stops it (and rolls out the variant `completeWith` names). A move is made only
+  # from the state at rest it is for (the guard of each call, under `update`): a draft is started or scheduled, a
+  # running experiment is completed, and any other move is held, with the reason, and nothing is sent. `draft` is
+  # what an experiment is until it is moved (`default`, so import leaves it out), and nothing returns one to it. An
+  # experiment the project names with no `state` is left as it is, which for a new one is a draft. `cancelled` is read
+  # and is not set, and `deleted` is held.
+  #
+  # `moves-on` is the order the values move in on Roblox: a draft is scheduled or started, a scheduled one is started,
+  # a running one is completed (or cancelled, which is the same step as completed). A project that names a state
+  # Roblox has already moved past (a `scheduled` experiment that has started, a `running` one that has completed)
+  # asks for nothing, and the plan says so as information: it is no write that is held, and no note a job stops on.
+  # A state that is not later (the project's `completed` against Roblox's `cancelled`, or `running` against a
+  # `scheduled` one) is still a held write.
+  #
+  # Not seen live: the read of `state` was (on 2026-12-04, a draft read `draft`, a started one `running`, a completed
+  # one `completed`, a discarded experiment `deleted`), and so were the start and the completion, and not the
+  # schedule, so the property is `documented`.
   state:
-    verified: verified
+    verified: documented
     type: enum
     read: main:/experiment/state
-    read-only: true
+    default: draft
+    moves-on: [draft, scheduled, running, [completed, cancelled]]
+    write-when:
+      running: start
+      scheduled: schedule
+      completed: complete
+      draft:
+        hold: "Roblox has no call that returns an experiment to a draft, so a project that says `draft` for one that was started, scheduled or completed is held: leave `state` out, or give the state the experiment is in."
+      deleted:
+        hold: "A discarded experiment is one the project no longer names: take the experiment out of the project, and rollout discards it (only while it is a draft)."
     values:
       - { name: draft, wire: EXPERIMENT_STATE_DRAFT }
       - { name: scheduled, wire: EXPERIMENT_STATE_SCHEDULED }
       - { name: running, wire: EXPERIMENT_STATE_RUNNING }
       - { name: completed, wire: EXPERIMENT_STATE_COMPLETED }
-      - { name: cancelled, wire: EXPERIMENT_STATE_CANCELLED }
+      - { name: cancelled, wire: EXPERIMENT_STATE_CANCELLED, read-only: true }
       - { name: deleted, wire: EXPERIMENT_STATE_DELETED }
+    caution: "Roblox's document says starting an experiment starts it immediately, scheduling one starts it automatically at a future UTC time, and completing one stops it: each acts on players."
+    doubt: "The spec does not say from which states a start, a schedule or a completion is allowed, whether an experience that is private or not active can run an experiment, or how a start or a completion can be repeated safely: rollout moves a draft to running or scheduled and a running experiment to completed, and holds every other move."
+  # The time a scheduled experiment starts, a UTC time. A value for the call `state: scheduled` makes (`input-for`):
+  # it is carried by that call and is no change of its own, so a time with no `state: scheduled` asks for nothing.
+  # Read from the experiment's `scheduledTime`, which the spec says is the "UTC time the experiment is scheduled to
+  # start, if scheduled".
+  #
+  # While Roblox's `state` is the one the project asks for (`scheduled`), a start time that differs from the one Roblox reads
+  # (compared as times) is held, with a note (`held-when-changed`): the one call that sets a time is the schedule, which
+  # rollout makes only from a draft, so a scheduled experiment's start is not moved. Once Roblox has moved past the state,
+  # or while it has not reached it, the value is not compared.
+  scheduledStartTime:
+    type: time
+    input-for: state
+    read: main:/experiment/scheduledTime
+    omitted-when-unset: true
+    write: schedule:/scheduledStartTime
+    held-when-changed: "rollout does not move a scheduled experiment's start: the only call that sets a start time is the schedule, which rollout makes only from a draft. Leave the time as Roblox has it: rollout does not change it."
+    doubt: "The spec says only that the schedule's body must include `scheduledStartTime` as an ISO-8601 UTC timestamp for 'a future UTC time': whether Roblox refuses a time that is in the past or too near is not said."
+  # The variant to roll out when the experiment is completed, by its label. A value for the call `state: completed`
+  # makes (`input-for`), and no change of its own. Roblox gives a variant its ID when the experiment runs, so the
+  # label is looked up in the experiment's variants as Roblox reads them just before the call, and the call carries
+  # that variant's `variantId`. A label that is not among them, or a variant with no ID, holds the completion.
+  # Left out, the completion has no variant: the spec says "If omitted, the experiment is stopped without rolling
+  # out a winner".
+  completeWith:
+    type: string
+    input-for: state
+    optional: true
+    translate:
+      from: [inGameConfigVariants, matchmakingVariants]
+      label: /variantMeta/label
+      take: /variantMeta/variantId
+      # The plan shows the winner as `other (variant 9002)`.
+      called: variant
+      # What the completion does with the winner's config entry. The spec does not say; the live run of 2026-12-04 did: a
+      # completion with a winner published a config revision of its own to `InExperienceConfig` (the repository the
+      # experiment's key was published in; message `RBLX_PUBLISHED_FROM_EXPERIMENT_VARIANT`) that set the key to the
+      # winner's value, and the next plan offered the project's old value back.
+      publishes:
+        key: /configEntry/key
+        value: /configEntry/entryValue
+        into: { kind: config, label: InExperienceConfig, property: entries }
+        text: "Roblox published a config revision of its own when a completion rolled out a winner (live, 2026-12-04, message RBLX_PUBLISHED_FROM_EXPERIMENT_VARIANT), setting the winner's key to the winner's value, so a project whose configs hold another value would put the old one back with its next deploy and roll the winner back for every player."
+    write: complete:/variantId
+    when-left-out: "stopped with no winner: no variant is rolled out"
+    caution: "Roblox's document says the completion 'rolls out the selected variant': the variant's value becomes the experience's, so the project's configs differ from Roblox until the project takes it."

@@ -103,6 +103,7 @@ fn by_hand_create() -> TargetDef {
         then: None,
         whole: false,
         after_all: None,
+        after_changes: None,
         even_if_unsaved: false,
         failed: None,
         judged_by_read: false,
@@ -112,6 +113,8 @@ fn by_hand_create() -> TargetDef {
         replace_after_listed: false,
         approved_when: None,
         warn_when: None,
+        only_when: Vec::new(),
+        starts_as: Vec::new(),
     }
 }
 

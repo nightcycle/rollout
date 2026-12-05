@@ -3,7 +3,7 @@
 use serde_json::Value;
 
 use crate::definition::{
-    Expressions, Obj, ParamValue, Parsed, PropertyDef, describe, invalid, join,
+    Expressions, Obj, ParamValue, Parsed, PropertyDef, WriteGuard, describe, invalid, join,
     parse_param_value_with, parse_params_with, parse_read_ref, pointer_problem,
     pointer_problem_with,
 };
@@ -68,6 +68,11 @@ pub struct TargetDef {
     /// `update`, and is made only if each of them was made. The text says what going before them
     /// would do; a call that is held says it. `None`: the call goes where its target is written.
     pub after_all: Option<String>,
+    /// Set on an update target only ("A move that waits for the item's other changes" in `docs/13`): the call goes after
+    /// every other call the resource makes in the run, as `after-all` does, and is made only if every other change of the
+    /// item in the run was made: a change that was held, refused, skipped as unreadable or failed holds it, the item fails
+    /// for it, and the plan holds it too. The text says what going before them would do.
+    pub after_changes: Option<String>,
     /// Set on an update target only ("A call that is sent when the ID of a new item could not be
     /// saved" in `docs/13`): when a run created the item, has its ID and still holds the lock, and
     /// the save of that ID failed, the call is still sent to the new item, and then the run stops.
@@ -104,6 +109,15 @@ pub struct TargetDef {
     /// Set on a `remove` call only ("A removal that warns" in `docs/13`): the plan and the apply say so when the
     /// item the list shows has the value the definition names.
     pub warn_when: Option<RemovalWarning>,
+    /// Set on an update target only ("A guard of one call" in `docs/13`): the conditions the item must meet, as
+    /// Roblox reads it now, for this call to be made. Where a target has them they stand in place of the
+    /// kind's `only-when` for the call; empty means the kind's guard (if it has one) holds this call as it holds
+    /// every other.
+    pub only_when: Vec<WriteGuard>,
+    /// Set on `create` only ("What a new item reads as" in `docs/13`): the values a new item reads as, for judging the
+    /// calls the project's values make after the create. A value the project sets that is the one listed is no change;
+    /// the guard of each such call is judged against them. Property and value, in file order.
+    pub starts_as: Vec<(String, Value)>,
 }
 
 /// What `approved-when` says: where, in a row of the kind's list, the item's review status is, which value is
@@ -135,6 +149,32 @@ pub struct ThenDef {
     pub fixed: Vec<(String, FixedValue)>,
     /// As `TargetDef::failed`, read from this call's own response.
     pub failed: Option<String>,
+    /// What the call's refusal means when there was nothing to publish ("A publish with nothing to publish" in `docs/13`).
+    pub nothing_to_publish: Option<NothingToPublish>,
+}
+
+/// `nothing-to-publish`, on a follow-up call: Roblox refuses the call, with this status and code, because the draft the
+/// write made holds no change from what is published. That means what was written is already published, so the write is
+/// a success; `reset` is the call that then clears the draft that is left.
+#[derive(Debug, Clone, PartialEq)]
+pub struct NothingToPublish {
+    pub status: u16,
+    /// The `code` member of the refusal's body (`EmptyDraft`).
+    pub code: String,
+    /// What is said of it, in the report.
+    pub text: String,
+    pub reset: Option<ResetDef>,
+}
+
+/// The call that resets a draft: an operation with parameters, and a body of `json` (the draft's hash, which it quotes
+/// from the response of the call that made the draft) or `none`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ResetDef {
+    pub op: String,
+    pub params: Vec<(String, ParamValue)>,
+    pub body: BodyKind,
+    /// Body fields: pointer to value, in file order. `$response` is the response of the call that made the draft.
+    pub fixed: Vec<(String, FixedValue)>,
 }
 
 /// How to wait for an operation that a write call started.
@@ -152,6 +192,17 @@ pub struct WaitDef {
     /// Pointer to the reason, present when the operation finished by failing. With
     /// [`Done::Member`], below the operation's member.
     pub failed: Option<String>,
+    /// `unknown-when`: a failure of the operation whose error says Roblox could not tell whether it did what was
+    /// asked, so the outcome of the call is not known ("An operation whose failure says nothing was made" in `docs/13`).
+    pub unknown_when: Option<UnknownWhen>,
+}
+
+/// Which failures of an operation leave its outcome open: the value at `at` in the finished operation, read as
+/// text, is one of `is`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UnknownWhen {
+    pub at: String,
+    pub is: Vec<String>,
 }
 
 /// How a poll says an operation has finished ("Waiting for an operation" in `docs/13`).
@@ -489,6 +540,19 @@ fn parse_target(value: &Value, loc: &str, role: TargetRole) -> Parsed<TargetDef>
     }
     let approved_when = parse_approval(&mut o, is_create, replace_after_listed)?;
     let warn_when = parse_warning(&mut o, role)?;
+    // The conditions are parsed with the kind, once its properties are known (`parse_definition`).
+    // The values a new item reads as are parsed with the kind, once its properties are known (`parse_definition`).
+    let starts_as_loc = o.at("starts-as");
+    if o.raw("starts-as").is_some() && !is_create {
+        return invalid(starts_as_loc, "`starts-as` is only allowed on `create`");
+    }
+    let only_when_loc = o.at("only-when");
+    if o.raw("only-when").is_some() && role != TargetRole::Update {
+        return invalid(
+            only_when_loc,
+            "`only-when` is only allowed on an update target",
+        );
+    }
     let mask_loc = o.at("mask");
     let mask = o.string("mask")?;
     if mask.is_some() && !matches!(body, BodyKind::Json | BodyKind::Multipart) {
@@ -544,12 +608,32 @@ fn parse_target(value: &Value, loc: &str, role: TargetRole) -> Parsed<TargetDef>
             "`after-all` is only allowed on an update target",
         );
     }
+    let after_changes_loc = o.at("after-changes");
+    let after_changes = o.string("after-changes")?;
+    if after_changes.is_some() && role != TargetRole::Update {
+        return invalid(
+            after_changes_loc,
+            "`after-changes` is only allowed on an update target",
+        );
+    }
+    if after_changes.is_some() && after_all.is_some() {
+        return invalid(
+            after_changes_loc,
+            "`after-changes` and `after-all` cannot be used together: both put the call after every other, and `after-changes` is the stricter",
+        );
+    }
     let unsaved_loc = o.at("even-if-unsaved");
     let even_if_unsaved = o.boolean("even-if-unsaved")?.unwrap_or(false);
     if even_if_unsaved && role != TargetRole::Update {
         return invalid(
             unsaved_loc,
             "`even-if-unsaved` is only allowed on an update target",
+        );
+    }
+    if even_if_unsaved && after_changes.is_some() {
+        return invalid(
+            unsaved_loc,
+            "`even-if-unsaved` and `after-changes` cannot be used together: a call that waits for every other change to have been made is not one to send when the rest cannot be",
         );
     }
     if even_if_unsaved && after_all.is_some() {
@@ -613,6 +697,7 @@ fn parse_target(value: &Value, loc: &str, role: TargetRole) -> Parsed<TargetDef>
         then,
         whole,
         after_all,
+        after_changes,
         even_if_unsaved,
         failed,
         judged_by_read,
@@ -622,6 +707,8 @@ fn parse_target(value: &Value, loc: &str, role: TargetRole) -> Parsed<TargetDef>
         replace_after_listed,
         approved_when,
         warn_when,
+        only_when: Vec::new(),
+        starts_as: Vec::new(),
     })
 }
 
@@ -676,14 +763,85 @@ fn parse_then(value: &Value, loc: &str) -> Parsed<ThenDef> {
     let body = body_kind(o.raw("body"), &body_loc)?;
     let fixed_loc = o.at("fixed");
     let fixed_value = o.raw("fixed");
+    let nothing_loc = o.at("nothing-to-publish");
+    let nothing = o.raw("nothing-to-publish");
     o.finish()?;
     let fixed = parse_fixed(fixed_value, &fixed_loc, body, THEN)?;
+    let nothing_to_publish = match nothing {
+        Some(value) => Some(parse_nothing_to_publish(value, &nothing_loc)?),
+        None => None,
+    };
     Ok(ThenDef {
         op,
         params,
         body,
         fixed,
         failed,
+        nothing_to_publish,
+    })
+}
+
+/// `then.nothing-to-publish`: `{ status, code, text, reset: { op, params, body?, fixed? } }`.
+fn parse_nothing_to_publish(value: &Value, loc: &str) -> Parsed<NothingToPublish> {
+    let mut o = Obj::new(value, loc)?;
+    let status_loc = o.at("status");
+    let status = match o.raw("status") {
+        Some(Value::Number(n)) => match n.as_u64().and_then(|n| u16::try_from(n).ok()) {
+            Some(status) if (400..600).contains(&status) => status,
+            _ => return invalid(status_loc, "expected an HTTP error status such as 400"),
+        },
+        Some(other) => {
+            return invalid(
+                status_loc,
+                format!("expected a number, found {}", describe(other)),
+            );
+        }
+        None => return invalid(status_loc, "required key is missing"),
+    };
+    let code_loc = o.at("code");
+    let code = o.required_string("code")?;
+    let text_loc = o.at("text");
+    let text = o.required_string("text")?;
+    let reset_loc = o.at("reset");
+    let reset_value = o.raw("reset");
+    o.finish()?;
+    if code.trim().is_empty() {
+        return invalid(code_loc, "the code is empty");
+    }
+    if text.trim().is_empty() {
+        return invalid(text_loc, "the sentence is empty");
+    }
+    let reset = match reset_value {
+        None => None,
+        Some(value) => {
+            let mut r = Obj::new(value, &reset_loc)?;
+            let op = r.required_string("op")?;
+            let params = parse_params_with(r.raw("params"), &r.at("params"), PLAIN)?;
+            let body_loc = r.at("body");
+            let body = match r.raw("body") {
+                None => BodyKind::None,
+                other => body_kind(other, &body_loc)?,
+            };
+            let fixed_loc = r.at("fixed");
+            let fixed_value = r.raw("fixed");
+            r.finish()?;
+            if !matches!(body, BodyKind::Json | BodyKind::None) {
+                return invalid(body_loc, "a reset call sends json or no body");
+            }
+            let fixed = parse_fixed(fixed_value, &fixed_loc, body, THEN)?;
+            Some(ResetDef {
+                op,
+                params,
+                body,
+                fixed,
+            })
+        }
+    };
+    Ok(NothingToPublish {
+        status,
+        code,
+        text,
+        reset,
     })
 }
 
@@ -722,6 +880,7 @@ fn parse_wait(value: &Value, loc: &str) -> Parsed<WaitDef> {
         }
         other => other,
     };
+    let unknown_when = parse_unknown_when(&mut o, failed.is_some())?;
     o.finish()?;
     Ok(WaitDef {
         op,
@@ -730,6 +889,7 @@ fn parse_wait(value: &Value, loc: &str) -> Parsed<WaitDef> {
         param,
         done,
         failed,
+        unknown_when,
     })
 }
 
@@ -1038,7 +1198,7 @@ pub(crate) fn parse_write_when(
     value: &Value,
     loc: &str,
     targets: &Targets<'_>,
-) -> Parsed<Vec<(Value, WriteRef)>> {
+) -> Parsed<WriteWhen> {
     let Value::Object(map) = value else {
         return invalid(
             loc,
@@ -1049,9 +1209,22 @@ pub(crate) fn parse_write_when(
         return invalid(loc, "needs at least one value");
     }
     let mut out = Vec::new();
+    let mut holds: Vec<(Value, String)> = Vec::new();
     for (key, target) in map {
         let here = join(loc, key);
         match target {
+            // `{ hold: "reason" }`: a value no call writes. The plan holds a change to it, with the sentence.
+            Value::Object(entry) => {
+                let mut o = Obj::new(target, &here)?;
+                let text_loc = o.at("hold");
+                let text = o.required_string("hold")?;
+                o.finish()?;
+                if text.trim().is_empty() {
+                    return invalid(text_loc, "the sentence that says why is empty");
+                }
+                let _ = entry;
+                holds.push((when_key(key), text));
+            }
             Value::String(name) if name == "remove" => {
                 return invalid(here, "`remove` is reserved and cannot be selected");
             }
@@ -1088,8 +1261,12 @@ pub(crate) fn parse_write_when(
             }
         }
     }
-    Ok(out)
+    Ok((out, holds))
 }
+
+/// What a property's `write-when` says: the value to the call it chooses, and the values that no call writes,
+/// each with the sentence that says why.
+pub(crate) type WriteWhen = (Vec<(Value, WriteRef)>, Vec<(Value, String)>);
 
 /// The `failed` key of a write call: a pointer, in its response, to a failure reported inside a
 /// success.
@@ -1359,4 +1536,50 @@ pub(crate) fn check_bodies(
         check_one_body("order", BodyKind::Json, &fixed)?;
     }
     Ok(())
+}
+
+/// `unknown-when` of a `wait`: `{ at: <pointer>, is: <text or a list of texts> }`, the failures of the operation whose
+/// outcome is not known. It needs `failed`: it says which of the failures that key reports are of that kind.
+fn parse_unknown_when(o: &mut Obj<'_>, has_failed: bool) -> Parsed<Option<UnknownWhen>> {
+    let loc = o.at("unknown-when");
+    let Some(value) = o.raw("unknown-when") else {
+        return Ok(None);
+    };
+    if !has_failed {
+        return invalid(
+            loc,
+            "`unknown-when` says which of the failures `failed` reports leave the outcome open, so the wait needs `failed`",
+        );
+    }
+    let mut inner = Obj::new(value, &loc)?;
+    let at_loc = inner.at("at");
+    let at = inner.required_pointer("at")?;
+    if at.is_empty() {
+        return invalid(at_loc, "a pointer here must name a field");
+    }
+    let is_loc = inner.at("is");
+    let raw = inner.raw("is").cloned();
+    inner.finish()?;
+    let listed: Vec<Value> = match raw {
+        None => return invalid(is_loc, "required key is missing"),
+        Some(Value::Array(items)) if items.is_empty() => {
+            return invalid(is_loc, "needs a value, and the list is empty");
+        }
+        Some(Value::Array(items)) => items,
+        Some(single) => vec![single],
+    };
+    let mut is: Vec<String> = Vec::new();
+    for item in listed {
+        match item {
+            Value::String(text) if !text.is_empty() => {
+                if !is.contains(&text) {
+                    is.push(text);
+                }
+            }
+            other => {
+                return invalid(is_loc, format!("expected text, found {}", describe(&other)));
+            }
+        }
+    }
+    Ok(Some(UnknownWhen { at, is }))
 }

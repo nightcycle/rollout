@@ -63,6 +63,21 @@ fn whole(value: &Value) -> Option<i64> {
     }
 }
 
+/// As [`normalize_desired`], for a value Roblox reads and the project may not be able to set: one that a guard names
+/// or an order lists (`cancelled`, which Roblox sets and the project cannot write). Only the value is checked.
+pub fn normalize_observed(
+    name: &str,
+    property: &PropertyDef,
+    value: &Value,
+) -> Result<Value, String> {
+    let mut read = property.clone();
+    read.write.clear();
+    read.write_when.clear();
+    read.flag_writes.clear();
+    read.in_create_params = false;
+    normalize_desired(name, &read, value)
+}
+
 /// Check a value from `rollout.yml` against the property's type and put it in canonical form.
 ///
 /// `null` means "unset" for existing types; a `json` desired value must be non-null.
@@ -479,7 +494,8 @@ pub fn compare(property: &PropertyDef, desired: &Value, observed: &Observed) -> 
                 if !property.unset_is.is_empty() || !property.assigned.is_empty() =>
             {
                 let kept = without_assigned(l, desired, &property.assigned);
-                value_eq(&without_unset(&kept, desired, &property.unset_is), desired)
+                let wanted = without_null_members(desired, &kept, &property.unset_is);
+                value_eq(&without_unset(&kept, &wanted, &property.unset_is), &wanted)
             }
             _ => value_eq(l, desired),
         })
@@ -572,6 +588,32 @@ fn remove_path(value: &mut Value, names: &[&str]) {
     }
 }
 
+/// What the project asks for, less the members it sets to `null` that Roblox does not have, when `null` is one of the
+/// values Roblox gives for an unset member (`unset-is`): a member named `null` is the same as an absent one, so a
+/// removed entry is not offered again every run. A member Roblox has is looked into, and anything else is left as the
+/// project gave it.
+fn without_null_members(desired: &Value, live: &Value, unset: &[Value]) -> Value {
+    if !unset.iter().any(Value::is_null) {
+        return desired.clone();
+    }
+    match (desired, live) {
+        (Value::Object(wanted), Value::Object(live)) => Value::Object(
+            wanted
+                .iter()
+                .filter(|(key, value)| !value.is_null() || live.contains_key(key.as_str()))
+                .map(|(key, value)| {
+                    let inner = match live.get(key) {
+                        Some(live) => without_null_members(value, live, unset),
+                        None => value.clone(),
+                    };
+                    (key.clone(), inner)
+                })
+                .collect(),
+        ),
+        _ => desired.clone(),
+    }
+}
+
 /// What Roblox gave, less the members it added that the project leaves out and that hold one of `unset` ("Empty
 /// values Roblox adds" in `docs/13`): in a map, a member the project's map lacks and whose value is one of `unset`
 /// goes, and the members both have are looked into; in a list as long as the project's, each element is looked into
@@ -600,6 +642,25 @@ fn without_unset(live: &Value, desired: &Value, unset: &[Value]) -> Value {
         ),
         _ => live.clone(),
     }
+}
+
+/// The members of a project's map that have nothing at the property's `members-need` pointer ("A rule with nothing in
+/// it" in `docs/13`), in the map's order: a missing, `null`, empty (text, list or mapping) value there is nothing. Empty
+/// when the property has no such need, or the value is not a map.
+pub fn hollow_members(property: &PropertyDef, value: &Value) -> Vec<String> {
+    let (Some(need), Value::Object(map)) = (&property.members_need, value) else {
+        return Vec::new();
+    };
+    map.iter()
+        .filter(|(_, member)| match member.pointer(&need.at) {
+            None | Some(Value::Null) => true,
+            Some(Value::String(text)) => text.is_empty(),
+            Some(Value::Array(items)) => items.is_empty(),
+            Some(Value::Object(inner)) => inner.is_empty(),
+            Some(_) => false,
+        })
+        .map(|(name, _)| name.clone())
+        .collect()
 }
 
 /// Judge a value the project sets against the property's `check` ("A rule a value must meet" in `docs/13`):

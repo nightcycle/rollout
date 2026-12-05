@@ -19,17 +19,19 @@ mod required;
 mod writes;
 
 pub use builtin::{builtin, builtin_definition, builtin_with_patches};
-pub use contract::{ContractProblem, validate};
+pub use contract::{ContractProblem, validate, validate_blocked_by};
 pub use definition::{
-    AsList, CharClass, DEFAULT_OBSERVED_PAGES, Definition, DefinitionError, EnumValue, FixedLabel,
-    GoneWhen, Grade, IdPart, ImportSource, LabelRule, ListDef, ListId, Money, ObservedDef,
-    OffsetPage, OnePage, PageDef, ParamValue, PropertyDef, PropertyKind, ReadRef, ScopeDef,
-    SourceDef, Unlisted, ValueRule, Verified, WriteGuard, filtered_by_list,
+    AbsentOnlyIf, AsList, BlockedBy, CharClass, ConfirmEmpty, DEFAULT_OBSERVED_PAGES, Definition,
+    DefinitionError, DraftCompare, EnumValue, FixedLabel, GoneWhen, Grade, IdPart, ImportSource,
+    KeptWinner, LabelRule, ListDef, ListId, MembersNeed, Money, ObservedDef, OffsetPage, OnePage,
+    PageDef, ParamValue, PropertyDef, PropertyKind, Publishes, ReadRef, ScopeDef, SourceDef,
+    Translate, Unlisted, ValueRule, Verified, WriteGuard, filtered_by_list,
     filters_the_project_sets, list_filters_resolve, list_item_matches, unlisted_values,
 };
 pub use desired::{
-    Difference, add_only_extra, canonical_uuid, check_desired, compare, is_variable_name,
-    merge_extra, normalize_desired, sealed_variable, value_eq,
+    Difference, add_only_extra, canonical_uuid, check_desired, compare, hollow_members,
+    is_variable_name, merge_extra, normalize_desired, normalize_observed, sealed_variable,
+    value_eq,
 };
 pub use helpers::{
     ContextValues, FreshValue, GroupPlace, ParamContext, context_sources, create_names_in_params,
@@ -46,19 +48,20 @@ pub use id_pieces::{
 pub use instant::instant_key;
 pub use member::{Through, member_of, through_member};
 pub use observe::{
-    Observed, Scheduled, Sources, member_miss, observe, observe_property, observe_property_origin,
-    observe_scheduled,
+    AbsenceDoubt, Observed, Scheduled, Sources, keep_named_desired, member_miss, observe,
+    observe_property, observe_property_origin, observe_scheduled,
 };
 pub use plan::{
-    FilePart, ThenCall, ThenField, WaitCall, WriteBody, WriteCall, carry_held_text,
-    create_carries_nothing, finish_then, fresh_reads, goes_out_unsaved, plan_create, plan_order,
-    plan_remove, plan_update, plan_update_target, reported_failure, sent_with, then_reads,
-    update_targets, wire_value, written_together,
+    FilePart, NothingToPublishCall, ResetCall, ThenCall, ThenField, WaitCall, WriteBody, WriteCall,
+    call_inputs, carry_held_text, create_carries_nothing, finish_then, fresh_reads,
+    goes_out_unsaved, held_value, plan_create, plan_order, plan_remove, plan_update,
+    plan_update_target, reported_failure, sent_with, then_reads, translate_entry, translate_label,
+    update_targets, update_targets_in, wire_value, written_together,
 };
 pub use required::{MissingField, missing_required};
 pub use writes::{
-    Approval, BodyKind, Done, FixedValue, OrderDef, RemovalWarning, RemoveDef, TargetDef, ThenDef,
-    WaitDef, WriteRef,
+    Approval, BodyKind, Done, FixedValue, NothingToPublish, OrderDef, RemovalWarning, RemoveDef,
+    ResetDef, TargetDef, ThenDef, UnknownWhen, WaitDef, WriteRef,
 };
 
 #[cfg(test)]
@@ -123,6 +126,14 @@ mod read_only_note_tests;
 mod remove_404_tests;
 #[cfg(test)]
 mod required_tests;
+#[cfg(test)]
+mod round49_tests;
+#[cfg(test)]
+mod round50_tests;
+#[cfg(test)]
+mod round52_tests;
+#[cfg(test)]
+mod round53_tests;
 #[cfg(test)]
 mod scheduled_tests;
 #[cfg(test)]
@@ -200,6 +211,18 @@ mod kinds_store_product_tests;
 #[cfg(test)]
 mod kinds_translator_tests;
 #[cfg(test)]
+mod lifecycle_tests;
+#[cfg(test)]
 mod new_kinds_tests;
+#[cfg(test)]
+mod round40_tests;
+#[cfg(test)]
+mod round41_tests;
+#[cfg(test)]
+mod round43_tests;
+#[cfg(test)]
+mod round44_tests;
+#[cfg(test)]
+mod round46_tests;
 #[cfg(test)]
 mod upload_wait_tests;

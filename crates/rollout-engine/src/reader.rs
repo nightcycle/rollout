@@ -5,14 +5,15 @@
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
 
 use rollout_client::{AuthOverride, CallBody, CallOptions, Client, ClientError};
 use rollout_http::{Clock, Transport};
 use rollout_lenient::{Lookup, Presence, Reader, Warning, Warnings};
 use rollout_resources::{
-    ContextValues, Definition, FreshValue, IdPart, ListDef, ParamContext, PropertyDef, ReadRef,
-    SourceDef, Sources, context_sources, join_pieces, list_filters_resolve, list_item_matches,
-    member_miss, read_failure, resolve_context, resolve_params, resolve_pointer,
+    AbsenceDoubt, ContextValues, Definition, FreshValue, IdPart, ListDef, ParamContext,
+    PropertyDef, ReadRef, SourceDef, Sources, context_sources, join_pieces, list_filters_resolve,
+    list_item_matches, member_miss, read_failure, resolve_context, resolve_params, resolve_pointer,
 };
 use serde_json::{Map, Value, json};
 
@@ -72,6 +73,92 @@ pub struct ContextRead {
     /// the project's values of the scope's property and the scope of each ID state holds. `None` when
     /// whoever made this read did not give them, and such a list then cannot be read.
     pub scope: Option<Vec<String>>,
+    /// The versions of the responses read so far for the kind's items (`version-at`), shared by every read made from
+    /// this context and from the cache it came from.
+    pub versions: VersionLog,
+}
+
+/// The highest version each response with a `version-at` has shown for an item, so that a read whose version is lower is
+/// told from a read that is not ("A read whose version goes backwards" in `docs/13`). A clone shares the log.
+#[derive(Debug, Clone, Default)]
+pub struct VersionLog {
+    inner: Arc<Mutex<BTreeMap<String, i64>>>,
+}
+
+impl VersionLog {
+    const SEPARATOR: char = '\u{1f}';
+
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    fn entries(&self) -> MutexGuard<'_, BTreeMap<String, i64>> {
+        self.inner.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The key for the source `source` of the item `id` of `kind`.
+    pub fn key(kind: &str, id: &str, source: &str) -> String {
+        let sep = Self::SEPARATOR;
+        format!("{kind}{sep}{id}{sep}{source}")
+    }
+
+    /// A log that already holds these versions, each under its key.
+    pub fn seeded(seen: impl IntoIterator<Item = (String, i64)>) -> Self {
+        let log = Self::new();
+        for (key, version) in seen {
+            log.note(&key, version);
+        }
+        log
+    }
+
+    /// A log that holds the versions of `seen` that are for the kind `kind`.
+    pub fn seeded_for(kind: &str, seen: &[(String, i64)]) -> Self {
+        let prefix = format!("{kind}{}", Self::SEPARATOR);
+        Self::seeded(
+            seen.iter()
+                .filter(|(key, _)| key.starts_with(&prefix))
+                .cloned(),
+        )
+    }
+
+    /// Every version held, by key.
+    pub fn seen(&self) -> Vec<(String, i64)> {
+        self.entries()
+            .iter()
+            .map(|(key, version)| (key.clone(), *version))
+            .collect()
+    }
+
+    fn note(&self, key: &str, version: i64) {
+        let mut entries = self.entries();
+        let held = entries.entry(key.to_owned()).or_insert(version);
+        *held = (*held).max(version);
+    }
+
+    /// Judge a response: `Ok` when it shows a version no lower than the highest one held for `key` (which it then
+    /// raises), or shows none while the log holds none for `key`; `Err` with the reason when it shows a lower one, or none
+    /// after the log has held one. A version has been seen only on `InExperienceConfig`, so a read that shows none is read
+    /// as it is until the run has seen one for the same item and source.
+    pub(crate) fn judge(&self, key: &str, found: Option<i64>, pointer: &str) -> Result<(), String> {
+        let mut entries = self.entries();
+        let Some(version) = found else {
+            return match entries.get(key) {
+                None => Ok(()),
+                Some(held) => Err(format!(
+                    "the response has no version at `{pointer}`, and a read earlier in this run showed version {held}, so it cannot be told from an old one"
+                )),
+            };
+        };
+        match entries.get(key) {
+            Some(held) if *held > version => Err(format!(
+                "the response is version {version} at `{pointer}`, and a read earlier in this run showed version {held}: it is an old answer"
+            )),
+            _ => {
+                entries.insert(key.to_owned(), version);
+                Ok(())
+            }
+        }
+    }
 }
 
 /// The responses of a kind's shared sources: those under `read` whose `params` do not use `$id`,
@@ -135,6 +222,8 @@ pub struct ContextCache {
     retried: bool,
     /// The values a list made for each value is made for, given to every read of this cache.
     scope: Option<Vec<String>>,
+    /// The versions every read of this cache has seen.
+    versions: VersionLog,
 }
 
 impl ContextRead {
@@ -175,15 +264,37 @@ impl ContextCache {
             let mut read = read_context_full(client, definition, id, context, warnings).await;
             read.shared = self.shared.clone();
             read.scope = self.scope.clone();
+            read.versions = self.versions.clone();
             self.read = Some(read);
         }
         let shared = self.shared.clone();
         let scope = self.scope.clone();
+        let versions = self.versions.clone();
         self.read.get_or_insert_with(|| ContextRead {
             shared,
             scope,
+            versions,
             ..ContextRead::default()
         })
+    }
+
+    /// Give every read of this cache, and the reads of the context it holds, this log of versions: what an earlier
+    /// run of the plan saw.
+    pub fn set_versions(&mut self, versions: VersionLog) {
+        if let Some(read) = &mut self.read {
+            read.versions = versions.clone();
+        }
+        self.versions = versions;
+    }
+
+    /// The log of the versions every read of this cache is judged by.
+    pub fn version_log(&self) -> VersionLog {
+        self.versions.clone()
+    }
+
+    /// The versions the reads of this cache have seen, by key ([`VersionLog::key`]).
+    pub fn versions(&self) -> Vec<(String, i64)> {
+        self.versions.seen()
     }
 
     /// Give every read of this cache the values a list made for each value is made for. A read made
@@ -205,16 +316,19 @@ impl ContextCache {
     /// kept, so a read that wants a source calls it afresh.
     pub fn seeded(values: ContextValues) -> Self {
         let shared = SharedSources::new();
+        let versions = VersionLog::new();
         Self {
             read: Some(ContextRead {
                 values,
                 sources: Sources::new(),
                 shared: shared.clone(),
                 scope: None,
+                versions: versions.clone(),
             }),
             shared,
             retried: false,
             scope: None,
+            versions,
         }
     }
 
@@ -268,6 +382,7 @@ impl ContextCache {
         ContextRead {
             shared: self.shared.clone(),
             scope: self.scope.clone(),
+            versions: self.versions.clone(),
             ..ContextRead::default()
         }
     }
@@ -392,6 +507,7 @@ pub async fn read_context_full<T: Transport, C: Clock>(
         sources,
         shared: SharedSources::new(),
         scope: None,
+        versions: VersionLog::new(),
     }
 }
 
@@ -1583,15 +1699,61 @@ pub async fn read_sources_status<T: Transport, C: Clock>(
             sources.mark_shared(name);
             continue;
         }
-        let status = call_source(
+        let mut first = Warnings::new();
+        let mut status = call_source(
             client,
             definition,
             name,
             &param_context,
             &mut sources,
-            warnings,
+            &mut first,
         )
         .await;
+        judge_version(
+            definition,
+            name,
+            id,
+            &ctx.versions,
+            &mut sources,
+            &mut first,
+        );
+        // A 404 from a source with `absent-only-if` is believed only when the second call agrees (the repository's revision
+        // list, for a config): otherwise the source is unreadable, and the item is held, not made ("An item that is never
+        // gone" in `docs/13`).
+        if status == Some(404) {
+            status = judge_absence(client, definition, name, &param_context, &mut sources).await;
+        }
+        // A response with nothing at every pointer of `confirm-empty` is read once more after the wait, whichever read it
+        // is, and the later read replaces it: one answer of that kind was seen live, once, and a read of any other kind
+        // (a failure, a 404, one with a member) is as it is. What the first read warned of is dropped with it.
+        let confirm = definition
+            .source(name)
+            .and_then(|source| source.confirm_empty.as_ref())
+            .filter(|confirm| {
+                sources
+                    .get(name)
+                    .is_some_and(|response| confirm.is_empty(response))
+            });
+        if let Some(confirm) = confirm {
+            client.sleep(Duration::from_secs(confirm.after)).await;
+            status = call_source(
+                client,
+                definition,
+                name,
+                &param_context,
+                &mut sources,
+                warnings,
+            )
+            .await;
+            // The later read's own 404 is judged like any other 404 of the source: believed only when the second call agrees.
+            if status == Some(404) {
+                status =
+                    judge_absence(client, definition, name, &param_context, &mut sources).await;
+            }
+            judge_version(definition, name, id, &ctx.versions, &mut sources, warnings);
+        } else {
+            warnings.extend(first);
+        }
         if shared {
             ctx.shared.store(name, &sources, status);
             sources.mark_shared(name);
@@ -1601,6 +1763,106 @@ pub async fn read_sources_status<T: Transport, C: Clock>(
         }
     }
     (sources, statuses)
+}
+
+/// What a 404 from the source `name` means when it has `absent-only-if`: the second call is made. The 404 stands (`Some(404)`)
+/// when that call answers 404 or lists nothing; when it lists a member, or cannot be read, the source is recorded as
+/// unreadable with the doubt, and no status is returned, so that nothing says the item is not there.
+async fn judge_absence<T: Transport, C: Clock>(
+    client: &Client<T, C>,
+    definition: &Definition,
+    name: &str,
+    param_context: &ParamContext<'_>,
+    sources: &mut Sources,
+) -> Option<u16> {
+    let Some(source) = definition.source(name) else {
+        return Some(404);
+    };
+    let Some(absent) = &source.absent_only_if else {
+        return Some(404);
+    };
+    let doubt = match resolve_params(&absent.params, param_context) {
+        Err(reason) => AbsenceDoubt::Unreadable(reason),
+        Ok(params) => match client
+            .call(
+                &absent.op,
+                &params,
+                CallBody::None,
+                &auth_for(source.anonymous),
+            )
+            .await
+        {
+            Ok(outcome) => match outcome
+                .json
+                .as_ref()
+                .map(|json| json.pointer(&absent.items))
+            {
+                None => AbsenceDoubt::Unreadable("the response was not JSON".to_owned()),
+                Some(None | Some(Value::Null)) => return Some(404),
+                Some(Some(Value::Array(list))) if list.is_empty() => return Some(404),
+                Some(Some(Value::Array(_))) => AbsenceDoubt::Shown,
+                Some(Some(_)) => AbsenceDoubt::Unreadable(format!(
+                    "the response has no list at `{}`",
+                    absent.items
+                )),
+            },
+            Err(ClientError::Http { status: 404, .. }) => return Some(404),
+            Err(error) => AbsenceDoubt::Unreadable(failure_reason(&error)),
+        },
+    };
+    let reason = match &doubt {
+        AbsenceDoubt::Shown => format!(
+            "Roblox answered 404, but the response of {} shows an item",
+            absent.op
+        ),
+        AbsenceDoubt::Unreadable(why) => format!(
+            "Roblox answered 404, and {} could not be read ({why})",
+            absent.op
+        ),
+    };
+    sources.insert_failure(name, &reason);
+    sources.doubt_absence(name, doubt);
+    None
+}
+
+/// A response from a source with a `version-at` is read only if its version is no lower than one the run has seen for the
+/// item, and is there once the run has seen one (a read that shows none, when the run has seen none, is read as it is):
+/// otherwise it is recorded as a failure, so that every property it gives is unknown, with a warning.
+fn judge_version(
+    definition: &Definition,
+    name: &str,
+    id: &str,
+    log: &VersionLog,
+    sources: &mut Sources,
+    warnings: &mut Warnings,
+) {
+    let Some(source) = definition.source(name) else {
+        return;
+    };
+    let Some(pointer) = source.version_at.as_deref() else {
+        return;
+    };
+    let Some(root) = sources.get(name) else {
+        return;
+    };
+    let found = root.pointer(pointer).and_then(|value| {
+        value.as_i64().or_else(|| {
+            value
+                .as_f64()
+                .filter(|number| number.fract() == 0.0 && number.abs() < 9.0e15)
+                .map(|number| number as i64)
+        })
+    });
+    let key = VersionLog::key(&definition.kind, id, name);
+    if let Err(reason) = log.judge(&key, found, pointer) {
+        warnings.push(Warning {
+            context: format!("{} {id}: {}", definition.kind, source.op),
+            pointer: pointer.to_owned(),
+            expected: "a version no lower than an earlier read's".to_owned(),
+            found: reason.clone(),
+        });
+        sources.insert_failure(name, &reason);
+    }
 }
 
 /// Read what a write's `$read` values name, afresh: each source is called once more for the item

@@ -42,6 +42,18 @@ impl Warnings {
         self.items.extend(other.items);
     }
 
+    /// Drop each warning from `start` on that an earlier one (before or after `start`) already says.
+    pub fn dedup_from(&mut self, start: usize) {
+        let mut kept: Vec<Warning> = Vec::with_capacity(self.items.len());
+        for (index, warning) in std::mem::take(&mut self.items).into_iter().enumerate() {
+            if index >= start && kept.contains(&warning) {
+                continue;
+            }
+            kept.push(warning);
+        }
+        self.items = kept;
+    }
+
     pub fn len(&self) -> usize {
         self.items.len()
     }
@@ -116,5 +128,33 @@ mod tests {
         assert_eq!(g[0].1, 3);
         assert_eq!(g[1].0.pointer, "/a");
         assert_eq!(g[1].1, 2);
+    }
+}
+
+#[cfg(test)]
+mod dedup_tests {
+    use super::*;
+
+    fn w(pointer: &str) -> Warning {
+        Warning {
+            context: "c".into(),
+            pointer: pointer.into(),
+            expected: "x".into(),
+            found: "y".into(),
+        }
+    }
+
+    #[test]
+    fn dedup_from_drops_repeats_after_the_start_only() {
+        let mut all = Warnings::new();
+        all.push(w("/a"));
+        all.push(w("/a"));
+        let start = all.len();
+        all.push(w("/b"));
+        all.push(w("/a"));
+        all.push(w("/b"));
+        all.dedup_from(start);
+        let got: Vec<&str> = all.iter().map(|x| x.pointer.as_str()).collect();
+        assert_eq!(got, vec!["/a", "/a", "/b"]);
     }
 }

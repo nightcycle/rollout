@@ -6,8 +6,9 @@ use rollout_spec::{Method, Spec, request_fields, response_fields};
 
 use crate::definition::{
     Definition, IdPart, KEY_ID, ListDef, Money, PIECES_ID, PROPERTY_PLACES, ParamValue,
-    PropertyKind, ReadRef, context_name, create_id_problems, example_label_problem,
-    money_name_problems, observed_problems, pieces_problems, write_guard_problems,
+    PropertyKind, ReadRef, context_name, create_id_problems, example_label_problem, input_problems,
+    money_name_problems, observed_problems, pieces_problems, starts_as_problems,
+    write_guard_problems,
 };
 use crate::map_fields::{MEMBER, member_fields};
 use crate::member::{ID_SEGMENT, ONLY_SEGMENT, split_id_segment};
@@ -175,6 +176,14 @@ pub fn validate(definition: &Definition, spec: &Spec) -> Vec<ContractProblem> {
         ops.push(&list.op);
     }
     ops.extend(definition.read.iter().map(|(_, s)| s.op.as_str()));
+    // The second call a read's 404 waits for (`absent-only-if`).
+    ops.extend(
+        definition
+            .read
+            .iter()
+            .filter_map(|(_, s)| s.absent_only_if.as_ref())
+            .map(|a| a.op.as_str()),
+    );
     ops.extend(definition.create.iter().map(|t| t.op.as_str()));
     ops.extend(definition.update.iter().map(|(_, t)| t.op.as_str()));
     ops.extend(
@@ -192,6 +201,17 @@ pub fn validate(definition: &Definition, spec: &Spec) -> Vec<ContractProblem> {
             .chain(definition.update.iter().map(|(_, t)| t))
             .filter_map(|t| t.then.as_ref())
             .map(|t| t.op.as_str()),
+    );
+    // The call that resets a draft after a publish that had nothing to publish.
+    ops.extend(
+        definition
+            .create
+            .iter()
+            .chain(definition.update.iter().map(|(_, t)| t))
+            .filter_map(|t| t.then.as_ref())
+            .filter_map(|t| t.nothing_to_publish.as_ref())
+            .filter_map(|n| n.reset.as_ref())
+            .map(|r| r.op.as_str()),
     );
     if let RemoveDef::Call(target) = &definition.remove {
         ops.push(&target.op);
@@ -364,6 +384,93 @@ impl Checker<'_> {
         for problem in write_guard_problems(definition) {
             self.problem("bad-guard", &problem.location, problem.message);
         }
+        // What a kind that Roblox refuses to overwrite while another item runs names ("A write that is refused while
+        // another item runs" in `docs/13`): its own half, for a definition built another way, and the pointers the
+        // draft is judged by, which are in the response of the source's operation.
+        if let Some(blocked) = &definition.blocked_by {
+            let has_target = |name: &str| definition.update.iter().any(|(n, _)| n == name);
+            if !has_target(&blocked.whole) || !has_target(&blocked.partial) {
+                self.problem(
+                    "bad-blocked-by",
+                    "blocked-by.call",
+                    "`whole` and `partial` must name update targets".to_owned(),
+                );
+            }
+            if definition.property(&blocked.property).is_none() {
+                self.problem(
+                    "bad-blocked-by",
+                    "blocked-by.property",
+                    format!("there is no property `{}`", blocked.property),
+                );
+            }
+            for (key, name) in [
+                ("source", &blocked.draft_source),
+                ("against", &blocked.draft_against),
+            ] {
+                if definition.source(name).is_none() {
+                    self.problem(
+                        "unknown-source",
+                        &format!("blocked-by.draft.{key}"),
+                        format!("there is no source `{name}`"),
+                    );
+                }
+            }
+            if definition.source(&blocked.draft_source).is_some()
+                && definition.source(&blocked.draft_against).is_some()
+            {
+                // The draft's pointers are in the draft's response, the published ones in the published config's, and
+                // the draft's hash (what a quoted `$read` names, left out when there is no draft) in the draft's.
+                for compare in &blocked.draft_compare {
+                    for (source, pointer) in [
+                        (&blocked.draft_source, &compare.draft),
+                        (&blocked.draft_against, &compare.published),
+                    ] {
+                        let reference = ReadRef {
+                            source: source.clone(),
+                            pointer: pointer.clone(),
+                        };
+                        self.check_ref(&reference, "blocked-by.draft.compare", false);
+                    }
+                    if let Some(name) = &compare.property
+                        && definition.property(name).is_none()
+                    {
+                        self.problem(
+                            "bad-blocked-by",
+                            "blocked-by.draft.compare",
+                            format!("there is no property `{name}`"),
+                        );
+                    }
+                }
+            }
+            if let Some((_, target)) = definition
+                .update
+                .iter()
+                .find(|(name, _)| *name == blocked.partial)
+            {
+                // A field left out when there is no draft is one the partial call sends.
+                for pointer in &blocked.draft_omit_when_absent {
+                    if !target.fixed.iter().any(|(at, _)| at == pointer) {
+                        self.problem(
+                            "bad-blocked-by",
+                            "blocked-by.draft.omit-when-absent",
+                            format!(
+                                "`{pointer}` is not a `fixed` field of the partial call `{}`",
+                                blocked.partial
+                            ),
+                        );
+                    }
+                }
+            }
+        }
+        // The properties that are values for another property's call ("A value for the call another property
+        // chooses" in `docs/13`). Loading says the first of these; this is for a definition built another way.
+        for problem in input_problems(definition) {
+            self.problem("bad-input", &problem.location, problem.message);
+        }
+        // The values a new item reads as ("What a new item reads as" in `docs/13`). Loading says the first of these.
+        for problem in starts_as_problems(definition) {
+            self.problem("bad-starts-as", &problem.location, problem.message);
+        }
         if let Some(list) = &definition.list {
             self.check_op(&list.op, "list");
             // The spec says what the operation is, however the definition names it: a report's list is read by
@@ -449,6 +556,35 @@ impl Checker<'_> {
             let loc = format!("read.{name}");
             self.check_op(&source.op, &loc);
             self.check_params(&source.op, &source.params, &loc, false);
+            if let Some(pointer) = &source.version_at {
+                self.check_version_at(&source.op, pointer, &format!("{loc}.version-at"));
+            }
+            // A pointer of `confirm-empty` is a field of the response ("A read that answers empty" in `docs/13`).
+            if let Some(confirm) = &source.confirm_empty {
+                for pointer in &confirm.at {
+                    self.check_pointer(
+                        &source.op,
+                        "",
+                        pointer,
+                        &format!("{loc}.confirm-empty.at"),
+                        false,
+                    );
+                }
+            }
+            // The second call of `absent-only-if` is an operation of the spec with parameters it has, and `items` is a field
+            // of its response ("An item that is never gone" in `docs/13`).
+            if let Some(absent) = &source.absent_only_if {
+                let here = format!("{loc}.absent-only-if");
+                self.check_op(&absent.op, &here);
+                self.check_params(&absent.op, &absent.params, &here, false);
+                self.check_pointer(
+                    &absent.op,
+                    "",
+                    &absent.items,
+                    &format!("{here}.items"),
+                    false,
+                );
+            }
         }
         self.check_context();
         if let Some(label) = &definition.label {
@@ -487,6 +623,8 @@ impl Checker<'_> {
             self.check_text_elements(name, property);
             self.check_unset_is(name, property);
             self.check_assigned(name, property);
+            self.check_names_in(name, property);
+            self.check_members_need(name, property);
             self.check_value_rule(name, property);
             self.check_recreate(name, property);
             self.check_sealed(name, property);
@@ -1115,6 +1253,102 @@ impl Checker<'_> {
         }
     }
 
+    /// `version-at` is a field of the response that the spec types as a whole number ("A read whose version goes
+    /// backwards" in `docs/13`): a version that is text or a list cannot be compared with an earlier one.
+    fn check_version_at(&mut self, op: &str, pointer: &str, location: &str) {
+        self.check_pointer(op, "", pointer, location, false);
+        if let Some(Some(kind)) = self.lookup(op, "", pointer)
+            && !kind.is_empty()
+            && !kind
+                .split(" | ")
+                .all(|k| k.starts_with("integer") || k == "unknown")
+        {
+            self.problem(
+                "bad-read",
+                location,
+                format!(
+                    "`{pointer}` is typed {kind} in the response of `{op}`, and a version must be a whole number"
+                ),
+            );
+        }
+    }
+
+    /// `names-in` is for a `json` list compared whole ("A name with nothing behind it" in `docs/13`), read from the
+    /// same response as the object it points into, and the pointer is in the response schema. Loading says the same
+    /// of the shape; this is for a definition built another way, and the only check of the pointer.
+    fn check_names_in(&mut self, name: &str, property: &crate::definition::PropertyDef) {
+        let Some(reference) = &property.names_in else {
+            return;
+        };
+        let loc = format!("properties.{name}.names-in");
+        if !matches!(property.kind, crate::definition::PropertyKind::Json) {
+            self.problem(
+                "bad-read",
+                &loc,
+                "`names-in` is only for a `json` property".to_owned(),
+            );
+        }
+        if property.merge || property.add_only {
+            self.problem(
+                "bad-read",
+                &loc,
+                "`names-in` is for a value compared whole, and this property is compared as a merge or as an add-only list".to_owned(),
+            );
+        }
+        if !property.read.iter().any(|r| r.source == reference.source) {
+            self.problem(
+                "bad-read",
+                &loc,
+                format!(
+                    "`names-in` is the object in the same read as the list, and `{}` is not a source this property reads",
+                    reference.source
+                ),
+            );
+        }
+        self.check_ref(reference, &loc, property.undocumented);
+    }
+
+    /// `members-need` is for a `json` map the project writes ("A rule with nothing in it" in `docs/13`), and each
+    /// property it names to hold back with it is another property of the kind. Loading says the same of the shape; this
+    /// is for a definition built another way, and the only check of the names.
+    fn check_members_need(&mut self, name: &str, property: &crate::definition::PropertyDef) {
+        let Some(need) = &property.members_need else {
+            return;
+        };
+        let loc = format!("properties.{name}.members-need");
+        if !matches!(property.kind, crate::definition::PropertyKind::Json) {
+            self.problem(
+                "bad-write",
+                &loc,
+                "`members-need` is only for a `json` property".to_owned(),
+            );
+        }
+        if property.write.is_empty() {
+            self.problem(
+                "bad-write",
+                &loc,
+                "`members-need` is about a value the project writes, and this property has no write"
+                    .to_owned(),
+            );
+        }
+        if need.at.is_empty() || need.text.trim().is_empty() {
+            self.problem(
+                "bad-write",
+                &loc,
+                "`members-need` names a field of each member and says why".to_owned(),
+            );
+        }
+        for other in &need.with {
+            if other == name || self.definition.property(other).is_none() {
+                self.problem(
+                    "bad-write",
+                    &format!("{loc}.with"),
+                    format!("`{other}` is not another property of the kind"),
+                );
+            }
+        }
+    }
+
     /// A `check` is a rule about a value the project writes, and its parts fit the property's type ("A rule a value
     /// must meet" in `docs/13`). Loading says the same; this is for a definition built another way.
     fn check_value_rule(&mut self, name: &str, property: &crate::definition::PropertyDef) {
@@ -1445,6 +1679,43 @@ impl Checker<'_> {
                     "`after-all` is only allowed on an update target".to_owned(),
                 );
             }
+            // A move that waits for the item's other changes is a call of an update, and is not one that
+            // another way of going last (`after-all`) or of going whatever becomes of the rest
+            // (`even-if-unsaved`) also names. Loading refuses each of these, so only a definition built
+            // another way gets here with one.
+            if target.after_changes.is_some() {
+                if !is_update {
+                    self.problem(
+                        "bad-write",
+                        &format!("{loc}.after-changes"),
+                        "`after-changes` is only allowed on an update target".to_owned(),
+                    );
+                } else {
+                    if target.after_all.is_some() {
+                        self.problem(
+                            "bad-write",
+                            &format!("{loc}.after-changes"),
+                            "`after-changes` and `after-all` cannot be used together".to_owned(),
+                        );
+                    }
+                    if target.even_if_unsaved {
+                        self.problem(
+                            "bad-write",
+                            &format!("{loc}.after-changes"),
+                            "`after-changes` and `even-if-unsaved` cannot be used together"
+                                .to_owned(),
+                        );
+                    }
+                }
+            }
+            // The values a new item reads as are about the create alone.
+            if !target.starts_as.is_empty() && loc != "create" {
+                self.problem(
+                    "bad-write",
+                    &format!("{loc}.starts-as"),
+                    "`starts-as` is only allowed on `create`".to_owned(),
+                );
+            }
             // A call that is sent when the ID of a new item could not be saved is a call of an update,
             // and neither waits for the others nor commits money. Loading refuses the first two, so
             // only a definition built another way gets here with one; the third, a call that commits
@@ -1700,6 +1971,40 @@ impl Checker<'_> {
         if let Some(failed) = &then.failed {
             self.check_pointer(&then.op, "", failed, &format!("{here}.failed"), false);
         }
+        if let Some(nothing) = &then.nothing_to_publish
+            && let Some(reset) = &nothing.reset
+        {
+            let at = format!("{here}.nothing-to-publish.reset");
+            self.check_op(&reset.op, &at);
+            self.check_params_for(&reset.op, &reset.params, &at, false, None);
+            if reset.body == BodyKind::None && !reset.fixed.is_empty() {
+                self.problem(
+                    "bad-then",
+                    &format!("{at}.fixed"),
+                    "`fixed` is the body, and this reset has `body: none`".to_owned(),
+                );
+            }
+            for (pointer, fixed) in &reset.fixed {
+                let here_field = format!("{at}.fixed.{pointer}");
+                match &fixed.value {
+                    ParamValue::Response(found) => {
+                        self.check_pointer(&response_op, "", found, &here_field, false);
+                    }
+                    ParamValue::Context(name) => self.check_context_name(name, &here_field),
+                    ParamValue::Read(_) | ParamValue::Property(_) => self.problem(
+                        "bad-then",
+                        &here_field,
+                        "a reset quotes a constant or the response of the call that made the draft"
+                            .to_owned(),
+                    ),
+                    _ => {}
+                }
+                if reset.body == BodyKind::Json {
+                    self.check_request_pointer(&reset.op, reset.body, pointer, &here_field, false);
+                    self.check_fixed_type(&reset.op, pointer, fixed, &here_field);
+                }
+            }
+        }
         if then.body == BodyKind::None && !then.fixed.is_empty() {
             self.problem(
                 "bad-then",
@@ -1815,6 +2120,25 @@ impl Checker<'_> {
                 &format!("{here}.failed"),
                 format!("`{failed}` is not in the response of `{}`", wait.op),
             );
+        }
+        // `unknown-when` says which of the failures `failed` reports leave the outcome open, and reads its value
+        // from the same response. Loading refuses one without `failed`; only a definition built another way gets here.
+        if let Some(unknown) = &wait.unknown_when {
+            if wait.failed.is_none() {
+                self.problem(
+                    "bad-wait",
+                    &format!("{here}.unknown-when"),
+                    "`unknown-when` needs `failed`: it says which of the failures that key reports leave the outcome open"
+                        .to_owned(),
+                );
+            }
+            if self.lookup(&wait.op, &prefix, &unknown.at) == Some(None) {
+                self.problem(
+                    "bad-wait",
+                    &format!("{here}.unknown-when.at"),
+                    format!("`{}` is not in the response of `{}`", unknown.at, wait.op),
+                );
+            }
         }
     }
 
@@ -2003,6 +2327,17 @@ impl Checker<'_> {
         self.problem("bad-write", location, message);
     }
 
+    /// Whether a property is a value for the call `target` that the property `name` chooses (`input-for`).
+    fn has_input_for(&self, name: &str, target: &str) -> bool {
+        self.definition.properties.iter().any(|(_, input)| {
+            input.input_for.as_deref() == Some(name)
+                && input
+                    .write
+                    .iter()
+                    .any(|reference| reference.target == target)
+        })
+    }
+
     fn check_property_writes(&mut self, name: &str, property: &crate::definition::PropertyDef) {
         let loc = format!("properties.{name}");
         // `money: [active]` names values, so the property must have values, and each name must be
@@ -2111,10 +2446,15 @@ impl Checker<'_> {
                         None => self.check_write(reference, &here, property.undocumented, false),
                     }
                 }
+                // A call with `body: json` may be chosen by name too, when properties that are values for it
+                // (`input-for`) fill its body: without one, the call would send nothing the value chose.
+                Some(t) if t.body == BodyKind::Json && self.has_input_for(name, target) => {}
                 Some(t) if t.body != BodyKind::None => self.problem(
                     "bad-write",
                     &here,
-                    format!("`{target}` must have `body: none` to be selected by `write-when`"),
+                    format!(
+                        "`{target}` must have `body: none` to be selected by `write-when`, or `body: json` with a property that is `input-for` `{name}` written to it"
+                    ),
                 ),
                 Some(_) => {}
             }
@@ -2803,4 +3143,225 @@ fn remove_names(definition: &Definition) -> Vec<(String, ())> {
         }
         crate::writes::RemoveDef::Call(_) => Vec::new(),
     }
+}
+
+/// The schemas of the 2xx responses of the operation `id`, as the spec gives them.
+fn response_schemas<'s>(spec: &'s Spec, id: &str) -> Vec<&'s serde_json::Value> {
+    let Some(raw) = spec
+        .operation(id)
+        .and_then(|op| op.transports.first())
+        .and_then(|transport| spec.pointer(&transport.pointer))
+    else {
+        return Vec::new();
+    };
+    let Some(responses) = raw.get("responses").and_then(serde_json::Value::as_object) else {
+        return Vec::new();
+    };
+    responses
+        .iter()
+        .filter(|(status, _)| {
+            status.as_str() == "2XX"
+                || matches!(status.as_bytes(), [b'2', b'0'..=b'9', b'0'..=b'9'])
+        })
+        .filter_map(|(_, value)| {
+            spec.resolve(value)
+                .get("content")
+                .and_then(serde_json::Value::as_object)
+        })
+        .flat_map(|content| content.values().filter_map(|media| media.get("schema")))
+        .collect()
+}
+
+/// A schema and the branches of its `allOf`, `oneOf` and `anyOf`, each resolved.
+fn schema_branches<'s>(
+    spec: &'s Spec,
+    schema: &'s serde_json::Value,
+    depth: usize,
+) -> Vec<&'s serde_json::Value> {
+    let schema = spec.resolve(schema);
+    let mut out = vec![schema];
+    if depth < 6 {
+        for keyword in ["allOf", "oneOf", "anyOf"] {
+            if let Some(branches) = schema.get(keyword).and_then(serde_json::Value::as_array) {
+                for branch in branches {
+                    out.extend(schema_branches(spec, branch, depth + 1));
+                }
+            }
+        }
+    }
+    out
+}
+
+/// The schemas that sit at `segments` below `schema`: a name is a property, a number is an element of an array. Empty
+/// when the path leads nowhere in the schema. Unlike the flattened fields of a response, this goes as deep as the path.
+fn schemas_at<'s>(
+    spec: &'s Spec,
+    schema: &'s serde_json::Value,
+    segments: &[&str],
+) -> Vec<&'s serde_json::Value> {
+    let here = schema_branches(spec, schema, 0);
+    let Some((first, rest)) = segments.split_first() else {
+        return here;
+    };
+    let is_index = !first.is_empty() && first.bytes().all(|b| b.is_ascii_digit());
+    let mut out = Vec::new();
+    for candidate in here {
+        let next = if is_index {
+            candidate.get("items")
+        } else {
+            candidate
+                .get("properties")
+                .and_then(serde_json::Value::as_object)
+                .and_then(|properties| {
+                    properties
+                        .iter()
+                        .find(|(name, _)| name.eq_ignore_ascii_case(first))
+                        .map(|(_, child)| child)
+                })
+        };
+        if let Some(next) = next {
+            out.extend(schemas_at(spec, next, rest));
+        }
+    }
+    out
+}
+
+/// The schemas at `pointer` in the response of `op`, below `inside` (names and positions, from the root).
+fn schemas_of_response<'s>(
+    spec: &'s Spec,
+    op: &str,
+    inside: &[&str],
+    pointer: &str,
+) -> Vec<&'s serde_json::Value> {
+    let mut segments: Vec<&str> = inside.to_vec();
+    segments.extend(pointer.split('/').filter(|s| !s.is_empty()));
+    response_schemas(spec, op)
+        .into_iter()
+        .flat_map(|schema| schemas_at(spec, schema, &segments))
+        .collect()
+}
+
+/// Check what a kind's `blocked-by` says of the other kind against the spec, which the check of one definition cannot
+/// see: the state values are among the values the spec gives the field, and the paths into a row of the other kind's
+/// list and into one of its variants lead somewhere in the schema of what its operations answer. Each problem is
+/// paired with the kind that owns the `blocked-by`. The order is stable.
+pub fn validate_blocked_by(
+    definitions: &[Definition],
+    spec: &Spec,
+) -> Vec<(String, ContractProblem)> {
+    let mut out: Vec<(String, ContractProblem)> = Vec::new();
+    for definition in definitions {
+        let Some(blocked) = &definition.blocked_by else {
+            continue;
+        };
+        let mut say = |location: &str, message: String| {
+            out.push((
+                definition.kind.clone(),
+                ContractProblem {
+                    kind: "bad-blocked-by".to_owned(),
+                    location: location.to_owned(),
+                    message,
+                },
+            ));
+        };
+        let Some(other) = definitions.iter().find(|d| d.kind == blocked.kind) else {
+            say(
+                "blocked-by.kind",
+                format!("there is no definition of the kind `{}`", blocked.kind),
+            );
+            continue;
+        };
+        let Some(list) = &other.list else {
+            say(
+                "blocked-by.kind",
+                format!("`{}` has no `list` to read the rows of", other.kind),
+            );
+            continue;
+        };
+        // A row of the list, and a state in it.
+        let items: Vec<&str> = list.items.split('/').filter(|s| !s.is_empty()).collect();
+        let mut row: Vec<&str> = items.clone();
+        row.push("0");
+        let mut states: Vec<(&str, &str, &Vec<String>)> =
+            vec![("running", blocked.running_at.as_str(), &blocked.running_is)];
+        if let Some(kept) = &blocked.kept {
+            states.push((
+                "kept.completed",
+                kept.completed_at.as_str(),
+                &kept.completed_is,
+            ));
+        }
+        for (name, at, is) in states {
+            let found = schemas_of_response(spec, &list.op, &row, at);
+            if found.is_empty() {
+                say(
+                    &format!("blocked-by.{name}.at"),
+                    format!("`{at}` is not in a row of the response of `{}`", list.op),
+                );
+                continue;
+            }
+            let listed: Vec<&str> = found
+                .iter()
+                .filter_map(|schema| schema.get("enum").and_then(serde_json::Value::as_array))
+                .flatten()
+                .filter_map(serde_json::Value::as_str)
+                .collect();
+            for value in is {
+                if !listed.contains(&value.as_str()) {
+                    say(
+                        &format!("blocked-by.{name}.is"),
+                        format!(
+                            "`{value}` is not one of the values the spec gives `{at}` in a row of `{}`",
+                            list.op
+                        ),
+                    );
+                }
+            }
+        }
+        // A variant: an element of what the other kind's property reads.
+        for property in &blocked.uses_from {
+            let Some(reference) = other.property(property).and_then(|p| p.read.first()) else {
+                say(
+                    "blocked-by.uses.from",
+                    format!(
+                        "`{}` has no property `{property}` with a `read`",
+                        other.kind
+                    ),
+                );
+                continue;
+            };
+            let (op, inside): (String, Vec<&str>) = if reference.source == "item" {
+                (list.op.clone(), row.clone())
+            } else if let Some(source) = other.source(&reference.source) {
+                (source.op.clone(), Vec::new())
+            } else {
+                continue;
+            };
+            let mut paths = vec![("blocked-by.uses.key", blocked.uses_key.as_str())];
+            if let Some(kept) = &blocked.kept {
+                paths.push(("blocked-by.kept.baseline", kept.baseline.as_str()));
+                paths.push(("blocked-by.kept.value", kept.value.as_str()));
+            }
+            for (location, pointer) in paths {
+                let mut segments: Vec<&str> = inside.clone();
+                segments.extend(reference.pointer.split('/').filter(|s| !s.is_empty()));
+                segments.push("0");
+                segments.extend(pointer.split('/').filter(|s| !s.is_empty()));
+                let found: Vec<&serde_json::Value> = response_schemas(spec, &op)
+                    .into_iter()
+                    .flat_map(|schema| schemas_at(spec, schema, &segments))
+                    .collect();
+                if found.is_empty() {
+                    say(
+                        location,
+                        format!(
+                            "`{pointer}` is not in an element of `{}` in the response of `{op}`",
+                            reference.pointer
+                        ),
+                    );
+                }
+            }
+        }
+    }
+    out
 }

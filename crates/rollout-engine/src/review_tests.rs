@@ -754,12 +754,23 @@ async fn an_overwrite_after_a_create_carries_everything_the_create_carried() {
         .write
         .retain(|r| r.target != "create");
     let root = "repositories/InExperienceConfig";
-    env.once(Method::Get, root, 404, json!({"message":"not published"}));
+    // The plan's read, the create's own read just before the call (round 52) and the guard's read all answer 404; what is
+    // read after the writes shows the config.
+    // The revision list of the repository, asked after each 404 (round 53), answers 404 too: nothing was ever published.
+    env.route(
+        Method::Get,
+        "/revisions",
+        404,
+        json!({"message":"not published"}),
+    );
+    for _ in 0..3 {
+        env.once(Method::Get, root, 404, json!({"message":"not published"}));
+    }
     env.route(
         Method::Get,
         root,
         200,
-        json!({"entries":{"keep":{"value":1}},"conditionalRules":{"rules":{},"rulesOrder":[]}}),
+        json!({"metadata":{"configVersion":1},"entries":{"keep":{"value":1}},"conditionalRules":{"rules":{},"rulesOrder":[]}}),
     );
     env.route(
         Method::Put,
@@ -4171,8 +4182,8 @@ async fn a_429_retry_after_the_wall_clock_passed_the_lease_is_not_dispatched() {
         .filter(|r| r.method == Method::Post)
         .count();
     assert_eq!(posts, 1, "{:?}", env.writes());
-    // The monotonic clock barely moved, so only the wall clock can have stopped it.
-    assert!(clock.now() < Duration::from_secs(5), "{:?}", clock.now());
+    // The monotonic clock moved only by the wait (5 s for a 429 with no Retry-After), so only the wall clock can have stopped it.
+    assert!(clock.now() <= Duration::from_secs(5), "{:?}", clock.now());
     assert_ne!(report.resources[0].outcome, Outcome::Created, "{report:?}");
     assert_eq!(report.resources[0].outcome, Outcome::Failed, "{report:?}");
     assert!(state.resource("passes.vip").is_none());
@@ -4194,7 +4205,7 @@ async fn a_retry_that_the_wall_clock_places_inside_the_margin_is_not_sent() {
         .filter(|r| r.method == Method::Post)
         .count();
     assert_eq!(posts, 1, "the retry was sent: {:?}", env.writes());
-    assert!(clock.now() < Duration::from_secs(5), "{:?}", clock.now());
+    assert!(clock.now() <= Duration::from_secs(5), "{:?}", clock.now());
     assert_eq!(report.resources[0].outcome, Outcome::Failed, "{report:?}");
     assert!(state.resource("passes.vip").is_none());
     assert!(!state.is_pending("passes.vip"), "nothing was made");
@@ -4627,7 +4638,7 @@ async fn config_plan_with_null_rules(name: &str) -> (Vec<Definition>, Plan) {
         Method::Get,
         "repositories/InExperienceConfig",
         200,
-        json!({"entries": {}, "conditionalRules": null}),
+        json!({"metadata": {"configVersion": 1}, "entries": {}, "conditionalRules": null}),
     );
     let plan = env
         .plan(
@@ -4681,7 +4692,7 @@ async fn a_value_roblox_returned_is_still_labelled_roblox() {
         Method::Get,
         "repositories/InExperienceConfig",
         200,
-        json!({"entries": {}, "conditionalRules": {"rules": {"r1": {"a": 1}}, "rulesOrder": ["r1"]}}),
+        json!({"metadata": {"configVersion": 1}, "entries": {}, "conditionalRules": {"rules": {"r1": {"a": 1}}, "rulesOrder": ["r1"]}}),
     );
     let plan = env
         .plan(

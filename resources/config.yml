@@ -1,14 +1,78 @@
 # A named config repository whose published runtime settings are replaced through a draft.
-# Repository labels: InExperienceConfig, RecommendationServicesConfig, DataStoresConfig, ExtendedServicesConfig, LeaderboardsConfig, ExperienceUserConfig, JourneysConfig, AntiCheatConfig, DataCaptureConfig.
+# Repository labels: InExperienceConfig, DataStoresConfig, RecommendationServicesConfig, ExtendedServicesConfig, LeaderboardsConfig, JourneysConfig.
+# These six are the ones Roblox allows with an API key (seen live on 2026-12-04: HTTP 400 "Repository 'AntiCheatConfig' is not allowed.
+# Allowed: InExperienceConfig, DataStoresConfig, RecommendationServicesConfig, ExtendedServicesConfig, LeaderboardsConfig,
+# JourneysConfig"; ExperienceUserConfig and DataCaptureConfig got the same answer). The document's enum lists nine; the built-in patch
+# `repository-names-roblox-allows` narrows it to these.
 kind: config
 section: configs
 parent: experience
 id: label
 
+# A config cannot be unpublished (`remove: none`, no repository delete exists), so a repository that has been published is
+# never gone, and a 404 for one that has is wrong. The published read's 404 is therefore believed only when the repository's
+# revision list agrees (`absent-only-if` below): a repository that was never published has none, and one that was has at
+# least one. A create is sent only when the read made just before it answers 404 and the revision list agrees again
+# ("An item that is never gone" in `docs/13`).
+
 # No list or label rule: the spec cannot enumerate repositories; the project supplies their names.
 read:
   published:
     op: GET apis/creator-configs-public-api/v1/configs/universes/{universeId}/repositories/{repository}
+    params: { universeId: $experience.id, repository: $id }
+    # A config's version only goes up. A read lower than a read of the same config earlier in the run, or one that shows no
+    # version after a read that showed one, is stale or damaged (one answer, seen live on 2026-12-04 at 21:13:44, held no
+    # entries and no rules), and gives no property: every one of them is unknown ("A read whose version goes backwards" in
+    # `docs/13`). A read that shows none, when the run has seen none, is read as it is: the field has been seen only on
+    # `InExperienceConfig`.
+    version-at: /metadata/configVersion
+    # One answer of this kind was seen live on 2026-12-04 at 21:13:44: a 200 with `entries: {}` and `conditionalRules: null`,
+    # once, not reproduced. A read that has nothing at both is read once more 10 seconds later whichever read it is (the
+    # plan's, a judgement's, the guard's, a carried value's, the confirmation after a write), and the later read is the one
+    # used; a later read that cannot be read, or whose version went backwards, makes the read unreadable. A read with any
+    # member is not delayed. A config really emptied on Roblox reads empty at both reads and is read as empty ("A read that
+    # answers empty" in `docs/13`).
+    confirm-empty: { at: [/entries, /conditionalRules/rules], after: 10 }
+    # A 404 is believed only when the repository's revision list agrees: it answers 404, or lists no revision (the repository
+    # was never published: the create's first publish makes the first revision). When it lists a revision the 404 is wrong,
+    # the read is unreadable, and the item is held, whether or not state binds it; when the list cannot be read the item is
+    # held too. One revision is asked for (`MaxPageSize: 1`), since only whether there is one matters. Seen live on
+    # 2026-12-05 (02:05, read only): `GET .../revisions?MaxPageSize=1` answered 200 `{"revisions": [ ... ]}` (one revision)
+    # for `InExperienceConfig`, which is published, and 404 `ResourceNotFound` for `DataStoresConfig` and `LeaderboardsConfig`,
+    # which have never been published. A create whose overwrite was made and whose publish failed leaves the repository bound
+    # and unpublished: its list is 404 too, so the next run makes the create again.
+    #
+    # The list asks for all of time (`startTime`): the spec calls `startTime` and `endTime` "optional filters" and states no
+    # default window. Seen live on 2026-12-05 (03:48, read only): the list of `InExperienceConfig` with no window gave all 40
+    # revisions, back to the first publish on 2026-12-01, and with `startTime=2000-01-01T00:00:00Z` it gave the same answer
+    # (200), so the earliest start asks for no less than the default does.
+    #
+    # Seen live on 2026-12-05 (03:50, a sandbox write, nothing published): an overwrite of the never-published
+    # `DataStoresConfig` with an unknown key was refused, HTTP 400 `{"validationErrors":[{"key":"rolloutProbe","code":
+    # "UnrecognizedEntryKey","message":"Entry key 'rolloutProbe' is not recognized in the 'DataStores' namespace. Allowed
+    # keys: user_data_templates."}]}`, and the refused overwrite still left a draft (`{"draftHash": ..., "entries": {},
+    # "conditionalRules": null}`). With only that draft and nothing published, the published read answered 404 and this
+    # list answered 200 `{"revisions": []}`: a repository that has only a draft lists no revisions, so its 404 is believed
+    # and a create whose publish failed is made again. `DELETE .../draft` with the draft's own hash answered 200, and the
+    # draft then read 404. The draft a refused overwrite leaves blocks a later PATCH while an experiment runs, until someone
+    # deletes it ("A draft a refused overwrite leaves" in `docs/13`).
+    absent-only-if:
+      op: GET apis/creator-configs-public-api/v1/configs/universes/{universeId}/repositories/{repository}/revisions
+      params: { universeId: $experience.id, repository: $id, MaxPageSize: 1, startTime: "2000-01-01T00:00:00Z" }
+      items: /revisions
+
+  # The draft, read only for a write made in part (`blocked-by` below): whether it differs from the published config, and
+  # the hash a partial update must quote. Not read for the properties, and not read when nothing blocks the overwrite.
+  # Seen live on 2026-12-04: with nothing pending it does not exist and the read answers 404 with a problem document
+  # ("title": "Not Found", "detail": "No draft exists for repository InExperienceConfig in universe <id>. A draft is created
+  # by updating or overwriting the draft, or by restoring a revision, and is removed when it is published or deleted."),
+  # the normal state after a publish; `DELETE .../draft` was accepted (200, `{}`) and the draft then read 404. A draft made
+  # by an overwrite holds the whole config (every entry as {"value": ..., "description": ""}, the rules and `draftHash`);
+  # a draft made by a PATCH holds only the entries patched ({"entries": {"k": {"value": ..., "description": ""}},
+  # "conditionalRules": null, `draftHash`}), a removal as {"value": null}. Publishing a PATCH's draft merges it into the
+  # published config. The records: "After round 43", "After round 44" and "After round 45" in `docs/09-verification.md`.
+  draft:
+    op: GET apis/creator-configs-public-api/v1/configs/universes/{universeId}/repositories/{repository}/draft
     params: { universeId: $experience.id, repository: $id }
 
 # A repository with nothing published answers 404 to every read (seen live on 2026-12-01). Its
@@ -44,21 +108,171 @@ update:
         /deploymentStrategy: Immediate
         /message: Published by rollout
 
+      # Seen live on 2026-12-04 (15:43): a publish after a completion had already published the same values was refused,
+      # "HTTP 400 {"validationErrors":[{"key":"","code":"EmptyDraft","message":"The draft contains no changes from the current
+      # published configuration and cannot be published."}]}". The published config is then what rollout wrote, so the item
+      # succeeds, and the draft that is left (equal to the published config) is reset with DELETE .../draft.
+      nothing-to-publish:
+        status: 400
+        code: EmptyDraft
+        text: "Roblox refused the publish as an empty draft (EmptyDraft: the draft holds no change from the published config), so the published config already holds what rollout wrote, as after a completion that rolled out the winner; nothing more was published."
+        reset:
+          op: DELETE apis/creator-configs-public-api/v1/configs/universes/{universeId}/repositories/{repository}/draft
+          params: { universeId: $experience.id, repository: $id }
+          # The reset quotes the hash of the draft the write made (the spec's DeleteDraftRequest: "If draftHash is provided, this
+          # call will fail if the hash doesn't match"), so a draft someone made since is not deleted; a refused reset leaves the
+          # draft and is a warning.
+          body: json
+          fixed:
+            /draftHash: $response:/draftHash
+
+  # The partial update, called in place of the overwrite while an experiment runs (`blocked-by` below): the spec says "A key
+  # not included will not be changed. To indicate deletion, set key to null.", so it carries only the entries that
+  # change, a removed one as null, and the hash of the draft it was made against, so that a draft changed in between is
+  # refused and not merged; when there is no draft there is no hash (`blocked-by.draft.omit-when-absent`, the hash is
+  # optional in the spec). Seen live on 2026-12-04 (14:40): a PATCH of only a key no experiment uses, then the publish,
+  # were accepted while an experiment ran. It carries no `conditionalRules`: the spec says an omitted or empty one leaves the
+  # published rules as they are, and whether a non-empty one is accepted while an experiment runs was not tried, so a
+  # change to the rules is held (`blocked-by.doubt`).
+  patch:
+    op: PATCH apis/creator-configs-public-api/v1/configs/universes/{universeId}/repositories/{repository}/draft
+    params: { universeId: $experience.id, repository: $id }
+    body: json
+    fixed:
+      /draftHash: $read.draft:/draftHash
+    then:
+      op: POST apis/creator-configs-public-api/v1/configs/universes/{universeId}/repositories/{repository}/publish
+      params: { universeId: $experience.id, repository: $id }
+      body: json
+      fixed:
+        /draftHash: $response:/draftHash
+        /deploymentStrategy: Immediate
+        /message: Published by rollout
+
+      # Seen live on 2026-12-04 (15:43): a publish after a completion had already published the same values was refused,
+      # "HTTP 400 {"validationErrors":[{"key":"","code":"EmptyDraft","message":"The draft contains no changes from the current
+      # published configuration and cannot be published."}]}". The published config is then what rollout wrote, so the item
+      # succeeds, and the draft that is left (equal to the published config) is reset with DELETE .../draft.
+      nothing-to-publish:
+        status: 400
+        code: EmptyDraft
+        text: "Roblox refused the publish as an empty draft (EmptyDraft: the draft holds no change from the published config), so the published config already holds what rollout wrote, as after a completion that rolled out the winner; nothing more was published."
+        reset:
+          op: DELETE apis/creator-configs-public-api/v1/configs/universes/{universeId}/repositories/{repository}/draft
+          params: { universeId: $experience.id, repository: $id }
+          # The reset quotes the hash of the draft the write made (the spec's DeleteDraftRequest: "If draftHash is provided, this
+          # call will fail if the hash doesn't match"), so a draft someone made since is not deleted; a refused reset leaves the
+          # draft and is a warning.
+          body: json
+          fixed:
+            /draftHash: $response:/draftHash
+
+# What Roblox refuses while an in-game config experiment runs. Seen live on 2026-12-04 (14:39 to 14:41), with an experiment
+# running on the key rolloutTest: `PUT .../draft:overwrite` of InExperienceConfig was refused with "HTTP 400: Configuration
+# is used by active experiment <id>." even when the only change was a key the experiment does not use (the overwrite carries
+# every key); a PATCH of the draft with only such a key, then the publish, were accepted; a PATCH of the experiment's own key
+# was refused with the same message. With no experiment running, the overwrite was accepted. So while a running experiment
+# has a variant whose config entry is in the repository, the update is made in part (`patch` for `overwrite`): only the
+# entries that change, and a change to an entry the experiment uses is held. The experiments are the ones Roblox lists as
+# running, whether or not the project manages them; an experiment the same plan completes (`freed-by`) is not counted, and
+# its item goes before this kind's updates. Judged again just before the call at apply.
+blocked-by:
+  kind: experiment
+  repositories: [InExperienceConfig]
+  # A row of the experiment list. Only a running experiment was seen to block (live, 2026-12-04).
+  running: { at: /state, is: EXPERIMENT_STATE_RUNNING }
+  uses: { from: [inGameConfigVariants], key: /configEntry/key }
+  property: entries
+  # A whole call that would carry a value with no members (an empty map or list, or one that reads `null` and takes its
+  # default) reads again after this many seconds, and sends it only if that later read gives it too: one answer of this kind
+  # was seen live on 2026-12-04 at 21:13:44, once, and the reads that follow it can repeat it ("A carried value that reads
+  # empty" in `docs/13`).
+  confirm-empty-after: 10
+  call: { whole: overwrite, partial: patch }
+  # PATCH merges into the draft that is there and the publish publishes all of it, where the overwrite replaced it: a draft
+  # that is pending (someone's edits in the Creator Hub) is not published by rollout, unless it holds exactly rollout's
+  # change in the shape a PATCH leaves (the entries rollout is about to send, each with rollout's value, a removal `null`, and
+  # rules that are `null` or absent, not `{}` and `[]`, which an overwrite's draft has, so a draft an overwrite made is never
+  # taken as rollout's own, whatever its entries hold; perhaps left by an earlier run whose publish failed): publishing that
+  # is publishing rollout's own change, so it is not held, and the check after the PATCH expects the same draft. The comparison is of values only: a pending edit of an entry's description
+  # is published with rollout's change. Nothing is pending only when the
+  # draft reads 404 (`absent-on`), or is the whole published config: every published entry in it with its published value,
+  # no other entry, the rules equal or null. Any other draft holds the update, including a PATCH's draft whose entries all
+  # equal their published values: from the draft alone, an overwrite that dropped an entry cannot be told from a PATCH
+  # that left it alone, and publishing either would do different things. (Seen live on 2026-12-04: a draft made by a
+  # PATCH holds only the entries patched.)
+  draft:
+    source: draft
+    # A draft that does not exist is a draft with nothing pending: the partial update goes, without a hash to quote.
+    absent-on: [404]
+    omit-when-absent: [/draftHash]
+    # What the draft is compared with, and by what: each pair is equal when the values are (absent, null, {} and [] are
+    # the same). The draft wraps each entry's value as {"value": ...}. `property` marks what rollout's partial call
+    # changes: after it, the draft must be exactly what the call makes of the draft before it, or nothing is published: with
+    # no draft before, only the entries rollout sent (each with rollout's value, a removal with a `null` value) and no rules;
+    # with the whole published config before, that config with rollout's values set and a removed entry `null` or absent.
+    against: published
+    compare:
+      - { draft: /entries, published: /entries, each: /value, property: entries }
+      - { draft: /conditionalRules/rules, published: /conditionalRules/rules }
+      - { draft: /conditionalRules/rulesOrder, published: /conditionalRules/rulesOrder }
+    text: "The spec says the draft holds 'the current draft changes', and a partial update merges into it and publishes the whole draft."
+  freed-by: { property: state, is: completed }
+  # A completion that rolls out a winner publishes the winner's value at the variant's key (seen live on 2026-12-04, message
+  # RBLX_PUBLISHED_FROM_EXPERIMENT_VARIANT), and nothing in the project's configs says so. An experiment rollout's state holds
+  # (the project names it, or the same plan forgets it) that Roblox lists in a state under `completed.is`, with a variant
+  # that is not the baseline and has a value at `value`, whose key (`uses.key`) holds that value in the published config:
+  # a change that would put another value at the key is a held write, and so is the forget of the experiment, until the
+  # project holds the winner's value (docs/13, "A winner a completion rolled out"). A completion with no winner publishes
+  # nothing, so the config does not hold a variant's value and nothing is held. When the state holds such an experiment and
+  # the list cannot be read, or its variants cannot, whether it rolled out a winner cannot be told: a change to the entries
+  # is a held write, and so is the forget of the experiment, and nothing is sent (docs/13, "A winner that cannot be
+  # judged"). A project whose state holds no experiment is not held for it: a failed list read stays a warning there.
+  kept:
+    completed: { at: /state, is: EXPERIMENT_STATE_COMPLETED }
+    baseline: /variantMeta/isBaseline
+    value: /configEntry/entryValue
+    text: "Roblox published the winner's value when the experiment's completion rolled it out (live, 2026-12-04, message RBLX_PUBLISHED_FROM_EXPERIMENT_VARIANT), so the project's configs have to say the same, or the next deploy puts the old value back for every player."
+  text: "Roblox's message, 2026-12-04: \"Configuration is used by active experiment <id>.\" (HTTP 400, for the overwrite of a repository whose key a running experiment uses, and for a PATCH of that key)."
+  doubt: "Not seen live: whether a scheduled experiment blocks the overwrite (only running ones are counted); whether a matchmaking experiment does (its variants name no config entry, so it blocks nothing here); whether a PATCH that carries conditionalRules is accepted while an experiment runs (a change to the rules is held while one does); and whether a draft with the same config as the published one reads as one with nothing pending in every case (an absent, null or empty entries and rules count as nothing)."
+
 # No repository delete exists; removing it only drops it from state, without resetting its draft.
 remove: none
 
 # The published values read has bare entries; full and draft reads wrap values in metadata.
 properties:
   entries:
+    # Roblox may read a config with no entries as `null` as well as `{}` (not seen live; `conditionalRules` does read `null`
+    # with no rules, seen live on 2026-12-01, and one answer on 2026-12-04 had `entries: {}`). Both are the empty map, so a project's `entries: {}` is no
+    # change against `null`, and a call that carries the entries of a config the project manages for its rules only sends
+    # `{}` for it, after the confirmation every empty carried value gets (`blocked-by.confirm-empty-after`).
+    default: {}
     verified: verified
     type: json
+    # An entry the project names as `null` is the same as one Roblox does not have: it asks for the entry to be gone, so a
+    # removed entry is not offered again every run (`unset-is`, compared whole). A call that sends the whole map (the
+    # overwrite, the create) leaves such an entry out of it, since an overwrite takes an entry away by lacking it (seen live
+    # on 2026-12-04, 17:59:58: `rolloutProbe` was removed by an overwrite that lacked it); the partial call names it `null`,
+    # the removal the spec gives it. The draft checks (`blocked-by.draft`)
+    # compare values only: a pending edit of an entry's description is published with rollout's change.
+    unset-is: [null]
     read: published:/entries
-    write: [create:/entries, overwrite:/entries]
+    write: [create:/entries, overwrite:/entries, patch:/entries]
   conditionalRules.rules:
     # With no rules, conditionalRules reads back as null, seen live on 2026-12-01.
     default: {}
     verified: verified
     type: json
+    # Seen live on 2026-12-04 (19:55, "After round 48"): a rule `{ tokens: [] }`, which the spec calls "an explicit empty rule",
+    # was dropped from `rules` by the overwrite and its name kept in `rulesOrder`, and nothing documented takes that name
+    # away (the overwrite with `rules: {}` and `rulesOrder: []`, and the one with no `conditionalRules`, both left it). So a
+    # rule with no tokens is not sent, and neither are the rules and the order that name it: the item says why and the
+    # project gives the rule tokens or takes it out. A rule with tokens that Roblox keeps was not tried live either way
+    # round: "emptying real rules" is not verified.
+    members-need:
+      at: /tokens
+      text: "Roblox drops a rule with no tokens and keeps its name in the order; give it tokens or take it out (seen live, 2026-12-04: a rule { tokens: [] } was dropped from rules by the overwrite and its name stayed in rulesOrder, and nothing documented takes that name away)"
+      with: [conditionalRules.rulesOrder]
     read: published:/conditionalRules/rules
     write: [create:/conditionalRules/rules, overwrite:/conditionalRules/rules]
   conditionalRules.rulesOrder:
@@ -66,6 +280,10 @@ properties:
     default: []
     verified: verified
     type: json
+    # A name in Roblox's order that names no rule in the same read is not part of the order: Roblox's own publish leaves it
+    # out (seen live on 2026-12-04, "After round 48": a draft whose order differed from the published one only by that name
+    # was refused as `EmptyDraft`, "no changes"), so it is no change, and the project's `rulesOrder: []` is as Roblox has it.
+    names-in: published:/conditionalRules/rules
     read: published:/conditionalRules/rulesOrder
     write: [create:/conditionalRules/rulesOrder, overwrite:/conditionalRules/rulesOrder]
   configVersion:

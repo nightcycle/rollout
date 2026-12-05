@@ -120,7 +120,7 @@ fn config_matches_the_pinned_spec_and_is_named_by_the_project() {
             .iter()
             .map(|(name, _)| name.as_str())
             .collect::<Vec<_>>(),
-        ["published"]
+        ["published", "draft"]
     );
     // Published state decides existence; a missing draft must not mean a missing repository.
     let published = definition.source("published").unwrap();
@@ -140,7 +140,7 @@ fn config_matches_the_pinned_spec_and_is_named_by_the_project() {
             .iter()
             .map(|(name, _)| name.as_str())
             .collect::<Vec<_>>(),
-        ["overwrite"]
+        ["overwrite", "patch"]
     );
     // A repository with nothing published answers 404 to every read (seen live), so its first
     // publish is planned as a create: the same overwrite and follow-up as an update.
@@ -241,19 +241,24 @@ fn properties_have_matching_read_and_write_bindings() {
                 pointer: pointer.to_owned()
             }]
         );
-        assert_eq!(
-            property.write,
-            [
-                WriteRef {
-                    target: "create".to_owned(),
-                    pointer: pointer.to_owned(),
-                },
-                WriteRef {
-                    target: "overwrite".to_owned(),
-                    pointer: pointer.to_owned(),
-                },
-            ]
-        );
+        let mut written = vec![
+            WriteRef {
+                target: "create".to_owned(),
+                pointer: pointer.to_owned(),
+            },
+            WriteRef {
+                target: "overwrite".to_owned(),
+                pointer: pointer.to_owned(),
+            },
+        ];
+        // Round 43: only the entries have a partial call (`blocked-by`); the rules are held while an experiment runs.
+        if name == "entries" {
+            written.push(WriteRef {
+                target: "patch".to_owned(),
+                pointer: pointer.to_owned(),
+            });
+        }
+        assert_eq!(property.write, written);
     }
     let version = definition.property("configVersion").unwrap();
     assert_eq!(version.kind, PropertyKind::Integer);
@@ -373,7 +378,14 @@ fn entries_update_overwrites_the_whole_map_without_an_optional_hash() {
     assert!(!call.costs_robux);
     assert!(call.then.is_some());
     // Overwrite's optional hash is omitted as instructed; $read and missing-fresh-read tests do not apply.
-    assert!(definition.source("draft").is_none());
+    // The draft is read only for the partial call (round 43), which no property reads from.
+    assert!(definition.source("draft").is_some());
+    assert!(
+        definition
+            .properties
+            .iter()
+            .all(|(_, p)| p.read.iter().all(|r| r.source != "draft"))
+    );
     assert!(definition.update[0].1.fixed.is_empty());
     assert!(fresh_reads(&definition, "overwrite").is_empty());
     assert!(then_reads(call.then.as_ref().unwrap()).is_empty());
@@ -533,7 +545,8 @@ fn nullable_and_missing_fields_remain_distinct_without_omission_assumptions() {
     assert_eq!(
         observed(&definition, &sources),
         [
-            ("entries".to_owned(), Observed::Absent),
+            // `entries` has the default `{}`: a read of `null` is the empty map (round 51).
+            ("entries".to_owned(), Observed::Known(json!({}))),
             (
                 "conditionalRules.rules".to_owned(),
                 Observed::Known(json!({}))
@@ -570,7 +583,7 @@ fn nullable_and_missing_fields_remain_distinct_without_omission_assumptions() {
     );
     assert!(values.iter().all(|(_, value)| *value == Observed::Unknown));
     assert!(!warnings.is_empty());
-    // Nested JSON nulls travel unchanged, but the API documents null as a deletion sentinel.
+    // Nested JSON nulls are values as they are read; the API documents a top-level `null` as a deletion sentinel.
     let property = definition.property("entries").unwrap();
     let nested = json!({"obsolete": null, "settings": {"optional": null}});
     assert_eq!(
@@ -583,6 +596,11 @@ fn nullable_and_missing_fields_remain_distinct_without_omission_assumptions() {
         &context(),
     )
     .unwrap();
-    assert_eq!(calls[0].body, WriteBody::Json(json!({"entries": nested})));
+    // The overwrite sends the whole map: an entry named `null` is left out of it (the overwrite takes it away by lacking
+    // it), and only the top level is judged, so a `null` inside a value still travels.
+    assert_eq!(
+        calls[0].body,
+        WriteBody::Json(json!({"entries": {"settings": {"optional": null}}}))
+    );
     assert!(normalize_desired("entries", property, &Value::Null).is_err());
 }

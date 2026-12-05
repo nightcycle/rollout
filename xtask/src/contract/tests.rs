@@ -499,3 +499,35 @@ fn contract_rejects_bad_options_before_io_and_reports_invalid_input() {
             .contains("bad.yml")
     );
 }
+
+/// Round 46: what the config's `blocked-by` says of the experiment is checked against the spec by the contract, so a
+/// spec that drops the flag a baseline variant carries (or a state the experiment's list gives) is reported.
+#[test]
+fn the_contract_checks_what_blocked_by_says_of_the_other_kind() {
+    let mut spec = pinned();
+    spec.apply_patch(
+        &json!({"components": {"schemas": {"VariantMeta": {"properties": {"isBaseline": null}}}}}),
+    )
+    .unwrap();
+    let contract = check(spec, &[]).unwrap();
+    assert!(
+        contract.problems.iter().any(|problem| {
+            problem.definition == "config" && problem.location == "blocked-by.kept.baseline"
+        }),
+        "{:?}",
+        contract.problems
+    );
+    let mut spec = pinned();
+    spec.apply_patch(
+        &json!({"components": {"schemas": {"ExperimentState": {"enum": ["EXPERIMENT_STATE_DRAFT"]}}}}),
+    )
+    .unwrap();
+    let contract = check(spec, &[]).unwrap();
+    assert!(
+        contract.problems.iter().any(|problem| {
+            problem.definition == "config" && problem.location == "blocked-by.kept.completed.is"
+        }),
+        "{:?}",
+        contract.problems
+    );
+}

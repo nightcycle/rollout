@@ -613,6 +613,7 @@ fn builtins_load_and_every_one_changes_the_embedded_spec() {
         [
             "analytics-alert-create-required",
             "asset-create-required",
+            "conditional-rule-empty-is-dropped",
             "config-revision-skip-does-not-page",
             "event-create-required",
             "experiment-state-filter-not-deleted",
@@ -622,6 +623,7 @@ fn builtins_load_and_every_one_changes_the_embedded_spec() {
             "log-rule-list-status",
             "place-list-items",
             "public-reads",
+            "repository-names-roblox-allows",
         ]
     );
     for overlay in &overlays {
@@ -629,7 +631,9 @@ fn builtins_load_and_every_one_changes_the_embedded_spec() {
         let verified = if overlay.name.ends_with("-create-required") {
             None
         } else if overlay.name == "config-revision-skip-does-not-page"
+            || overlay.name == "conditional-rule-empty-is-dropped"
             || overlay.name == "experiment-state-filter-not-deleted"
+            || overlay.name == "repository-names-roblox-allows"
         {
             Some("2026-12-04")
         } else {
@@ -652,6 +656,7 @@ fn builtins_load_and_every_one_changes_the_embedded_spec() {
     // It changes a model two responses share, and no operation's own entry.
     assert_eq!(changed("analytics-alert-create-required"), Some(1));
     assert_eq!(changed("asset-create-required"), Some(1));
+    assert_eq!(changed("conditional-rule-empty-is-dropped"), Some(0));
     assert_eq!(changed("config-revision-skip-does-not-page"), Some(1));
     assert_eq!(changed("event-create-required"), Some(1));
     assert_eq!(changed("experiment-state-filter-not-deleted"), Some(1));
@@ -661,6 +666,45 @@ fn builtins_load_and_every_one_changes_the_embedded_spec() {
     assert_eq!(changed("log-rule-list-status"), Some(1));
     assert_eq!(changed("place-list-items"), Some(1));
     assert_eq!(changed("public-reads"), Some(6));
+    assert_eq!(changed("repository-names-roblox-allows"), Some(0));
+}
+
+/// The document's `Repository` enum lists nine names; Roblox allows six with an API key (seen live on 2026-12-04), and the
+/// built-in patch narrows the enum to them, with the reason it was given.
+#[test]
+fn the_repository_enum_is_narrowed_to_the_six_names_roblox_allows() {
+    const ALLOWED: [&str; 6] = [
+        "InExperienceConfig",
+        "RecommendationServicesConfig",
+        "DataStoresConfig",
+        "ExtendedServicesConfig",
+        "LeaderboardsConfig",
+        "JourneysConfig",
+    ];
+    let mut spec = Spec::embedded().unwrap();
+    let before = spec
+        .pointer("/components/schemas/Repository/enum")
+        .unwrap()
+        .as_array()
+        .unwrap()
+        .len();
+    assert_eq!(before, 9);
+    let overlays: Vec<_> = builtin()
+        .unwrap()
+        .into_iter()
+        .filter(|overlay| overlay.name == "repository-names-roblox-allows")
+        .collect();
+    assert_eq!(overlays.len(), 1);
+    assert!(
+        overlays[0]
+            .reason
+            .contains("Repository 'AntiCheatConfig' is not allowed")
+    );
+    apply_to_spec(&mut spec, &overlays).unwrap();
+    let schema = spec.pointer("/components/schemas/Repository").unwrap();
+    assert_eq!(schema["enum"], serde_json::json!(ALLOWED));
+    assert_eq!(schema["x-enum-varnames"], serde_json::json!(ALLOWED));
+    assert_eq!(schema["type"], "string");
 }
 
 /// A prose correction changes only this operation's request, keeps the original fields,
