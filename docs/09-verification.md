@@ -1556,7 +1556,7 @@ Not run live: an empty answer, a hold at apply and its exit 1, a 429 with no `Re
 | F1 | One wrong 404 at the plan's read of a config state binds makes a Create; apply sends the create's overwrite with only what the project manages and publishes it. `InExperienceConfig`'s guard passes it on a 200; other repositories make no read | Every rule or entry taken away, exit 0, from **one** wrong answer | A bound config's 404 is unreadable; a create is sent only when its own read also answers 404 |
 | F2 | Empty answers at the plan's, the judgement's and the guard's reads (not consecutive) leave no members to compare with and no winner to keep: the project's value goes over a kept winner | A winner rolled back, exit 0 | A whole config that reads empty is confirmed by a later read at every read; a winner's key missing from a read is unjudged |
 | F3 | Round 51 accepts an answer with no version until one is seen, so the empty answer of F2 with no version is trusted | Widens F2 | Covered by the confirmation of an empty config |
-| F4 | One empty answer at the "already as asked" read makes a planned change `Unchanged`, with a false note | A change not written, exit 0 | Covered by the confirmation |
+| F4 | One empty answer at the "already as asked" read makes a planned change `Unchanged`, with a false note | A change not written, exit 0 | Covered by the confirmation for one empty answer only: two confirmed empty answers still do it (the forty-third reading's F2) |
 | F5 | The thirteenth patch file says a refused repository is refused at plan time; no command checks it | Misleading | The reason corrected |
 | — | A write retried after a 429 waits up to 35 seconds after the reads that shaped it | A Creator Hub edit in that gap overwritten | The long waits for reads only |
 
@@ -1582,6 +1582,19 @@ Round 52, committed at 01:00 on 2026-12-05 after the gate (4,582 tests, ten minu
 | Back to the base project | 8 seconds, `1 updated`, exit 0; then no changes |
 
 Not run live: an empty config read, a bound config answering 404, a winner's key missing from a read; the offline tests cover them.
+
+**The forty-third reading** (Claude Opus, of `911c400` and `b99d70c`, on a snapshot; 4,582 tests pass there; all sixteen asserting repros of the fortieth to forty-second readings now fail) was given a release bar: a blocker is harm that needs no wrong answer, or at most two wrong answers of a kind seen live (an empty 200, a 404, a 429, a 5xx). It swept one and two wrong answers of each kind at any reads of an apply, 6,786 runs over fourteen setups. The director ran its six asserting repros on 2026-12-05 at 02:06; all six pass on this commit.
+
+| # | Finding | Wrong answers needed | Round 53 |
+|---|---|---|---|
+| F1 | A config's create binds state after its overwrite and before its publish; if the publish fails (one 5xx, a 429 run, a cancelled job), every later plan reads a true 404 for a bound config and holds it for ever as `never-gone`. The example job stops for good, and `apply --yes` exits 0 with the config never published. A regression of round 52 | 0 or 1 | A 404 believed only when the revision list agrees |
+| F2 | Two confirmed empty answers at the "already as asked" read make a change the plan offered (emptying `entries` or the rules) `Unchanged`, exit 0 | 2 empty 200s | No members where the plan read some is not "already" |
+| F3 | An existing config that state does not bind (never written by apply, state rebuilt, unbound) is overwritten with only what the project manages after a 404 at the plan's read and at the create's own read | 2 404s (documented) | The revision list |
+| L1 | Six confirmed empty answers leave a kept winner's key out of a whole body, and the guard checks only keys the body sets | 6 empty 200s | The guard holds a body without the key |
+| L2 | An empty experiment list or an experiment with no variants at three surveys gives "no winner" | 3 empty 200s | `confirm-empty` on the experiment reads |
+| L3 | The missing-key hold's way out (take the experiment out first) still leaves a held note, so the example job never ends it | 0 (needs a person to delete the key) | The message names the way that works |
+
+**The revision list, read live** (2026-12-05 02:05, read-only, `MaxPageSize=1`): `InExperienceConfig` (published) answers 200 with one revision; `DataStoresConfig` and `LeaderboardsConfig` (never published) answer **404 `ResourceNotFound`**. So a config's 404 can be checked against its revision list.
 
 ## Tests
 
