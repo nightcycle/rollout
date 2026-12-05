@@ -41,9 +41,24 @@ read:
     # for `InExperienceConfig`, which is published, and 404 `ResourceNotFound` for `DataStoresConfig` and `LeaderboardsConfig`,
     # which have never been published. A create whose overwrite was made and whose publish failed leaves the repository bound
     # and unpublished: its list is 404 too, so the next run makes the create again.
+    #
+    # The list asks for all of time (`startTime`): the spec calls `startTime` and `endTime` "optional filters" and states no
+    # default window. Seen live on 2026-12-05 (03:48, read only): the list of `InExperienceConfig` with no window gave all 40
+    # revisions, back to the first publish on 2026-12-01, and with `startTime=2000-01-01T00:00:00Z` it gave the same answer
+    # (200), so the earliest start asks for no less than the default does.
+    #
+    # Seen live on 2026-12-05 (03:50, a sandbox write, nothing published): an overwrite of the never-published
+    # `DataStoresConfig` with an unknown key was refused, HTTP 400 `{"validationErrors":[{"key":"rolloutProbe","code":
+    # "UnrecognizedEntryKey","message":"Entry key 'rolloutProbe' is not recognized in the 'DataStores' namespace. Allowed
+    # keys: user_data_templates."}]}`, and the refused overwrite still left a draft (`{"draftHash": ..., "entries": {},
+    # "conditionalRules": null}`). With only that draft and nothing published, the published read answered 404 and this
+    # list answered 200 `{"revisions": []}`: a repository that has only a draft lists no revisions, so its 404 is believed
+    # and a create whose publish failed is made again. `DELETE .../draft` with the draft's own hash answered 200, and the
+    # draft then read 404. The draft a refused overwrite leaves blocks a later PATCH while an experiment runs, until someone
+    # deletes it ("A draft a refused overwrite leaves" in `docs/13`).
     absent-only-if:
       op: GET apis/creator-configs-public-api/v1/configs/universes/{universeId}/repositories/{repository}/revisions
-      params: { universeId: $experience.id, repository: $id, MaxPageSize: 1 }
+      params: { universeId: $experience.id, repository: $id, MaxPageSize: 1, startTime: "2000-01-01T00:00:00Z" }
       items: /revisions
 
   # The draft, read only for a write made in part (`blocked-by` below): whether it differs from the published config, and

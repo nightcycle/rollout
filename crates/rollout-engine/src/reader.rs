@@ -1745,6 +1745,11 @@ pub async fn read_sources_status<T: Transport, C: Clock>(
                 warnings,
             )
             .await;
+            // The later read's own 404 is judged like any other 404 of the source: believed only when the second call agrees.
+            if status == Some(404) {
+                status =
+                    judge_absence(client, definition, name, &param_context, &mut sources).await;
+            }
             judge_version(definition, name, id, &ctx.versions, &mut sources, warnings);
         } else {
             warnings.extend(first);

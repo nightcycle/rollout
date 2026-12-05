@@ -1642,6 +1642,13 @@ Not run live: a 404 that the revision list contradicts, a create whose publish f
 - **With only that draft:** the published read answered 404 and **the revision list 200 `{"revisions": []}`**. A repository with a draft and no publish therefore lists no revisions, and round 53's rule believes its 404: a create whose publish failed is made again.
 - **The draft was deleted** with its own hash (200), and the draft then read 404. Nothing remains.
 
+**Round 54**, committed at 04:33 on 2026-12-05 after the gate (4,614 tests), fixes the rows above:
+- **A forget waits for its configs.** The forget of a finished experiment that has a winner is held, at the plan and again just before it at apply, unless every config in the project that its key is in was read afresh and judged in this run (the project's value is the winner's, or the project and Roblox both leave the key out). A read that failed, was doubted or believed absent holds it.
+- **A missing winner key is confirmed.** In a whole call whose project sets no value for the key, the guard's lost-key rule reads once more after ten seconds. Missing at both reads, the call goes. A later read that shows the key, or cannot be read, holds it. A project that sets its own value for the key is held at once, as before.
+- **A skipped experiment write fails the run.** A write the plan offered for a kind with a read just before the call (`guard_read`) is counted as held when that read answers "gone" or cannot be read.
+- **The confirmation's 404 is checked.** A 404 at the confirmation re-read is judged by `absent-only-if`.
+- **The revision list covers all time.** It is asked with `startTime: 2000-01-01T00:00:00Z`.
+
 ## Tests
 
 ### Unit tests

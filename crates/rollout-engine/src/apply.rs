@@ -606,6 +606,8 @@ pub async fn apply_plan_with<T: Transport, C: Clock, S: StateStore>(
         table_reads: BTreeMap::new(),
         deleted: BTreeSet::new(),
         kept_forgets: Vec::new(),
+        planned_resources: planned.resources.clone(),
+        judged_configs: BTreeSet::new(),
         published: Vec::new(),
         planned_members: BTreeMap::new(),
         asked_entries: BTreeMap::new(),
@@ -1118,6 +1120,11 @@ struct Applier<'a, 'i, T: Transport, C: Clock, S: StateStore> {
     /// The experiments whose forget is held because the project's configs would undo their winner, each with the reason (set
     /// by the judgement of the configs, which comes before the removals).
     kept_forgets: Vec<(String, String)>,
+    /// What the plan held for every resource, for judging the configs a finished experiment's forget waits for.
+    planned_resources: Vec<ResourcePlan>,
+    /// The configs whose judgement just before their write surveyed the experiments (the forget of a finished experiment
+    /// needs every config read and judged in this run: these were).
+    judged_configs: BTreeSet<String>,
     /// The entries a completion made in this run published to a config's map, as `translate.publishes` names them: the
     /// guard before every config write keeps them ("A write that is refused while another item runs" in `docs/13`).
     published: Vec<crate::blocked::Made>,
@@ -2202,13 +2209,24 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
                     Some((Verdict::Gone(why), _)) => {
                         Some(format!("Roblox no longer has it ({why})"))
                     }
-                    _ => None,
+                    // A read that could not be read says nothing of the item, so no change is made on its strength: a call
+                    // with a guard of its own would be judged by a read of its own, but the changes the plan offered were
+                    // judged by this one.
+                    Some((_, sources)) => crate::plan::identifying_source(definition)
+                        .and_then(|source| sources.failure(source))
+                        .map(|why| {
+                            format!(
+                                "Roblox's read of it just before the call could not be read ({why}), so rollout cannot tell what Roblox has; nothing was sent; run again"
+                            )
+                        }),
+                    None => None,
                 };
                 let kind_hold = match &guard {
                     Some((Verdict::Hold { reason, .. }, _)) => Some(reason.clone()),
                     _ => None,
                 };
                 let mut held_changes: Vec<(String, String)> = Vec::new();
+                let guard_holds_from = work.holds.len();
                 for change in &rp.changes {
                     let reason = gone.clone().or_else(|| {
                         hold_of_change(
@@ -2222,8 +2240,15 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
                         if !work.held_before.contains(&change.name) {
                             work.held_before.push(change.name.clone());
                         }
+                        work.holds.push((change.name.clone(), reason.clone()));
                         held_changes.push((change.name.clone(), reason));
                     }
+                }
+                // A change the plan offered that this read just before the call keeps from being written (the item is
+                // gone, the kind's guard holds it, or the read could not be read) fails the run, as a config's held change
+                // does ("A change held at apply fails the run" in `docs/13`), unless the plan showed that very hold.
+                if guard.is_some() {
+                    record_held(rp, &work, guard_holds_from, &mut result);
                 }
                 let held = !held_changes.is_empty();
                 match rp.id.as_deref() {
@@ -2352,12 +2377,23 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
                     // carry the rollback through.
                     skip(&mut result, &mut work, RESOURCE_REMOVE, held);
                 } else if let (Some(Verdict::Forget(_)), Some(id)) = (&verdict, rp.id.as_deref()) {
-                    // The experiment is finished and Roblox keeps it: nothing is sent, the label is forgotten, and
-                    // there is no warning, since nothing went wrong ("An item that is finished" in `docs/13`).
-                    self.deleted
-                        .insert((definition.kind.clone(), id.to_owned()));
-                    self.changed.insert(definition.kind.clone());
-                    work.forgotten = true;
+                    // A config of the project that was not read and judged in this run (it could not be read, was doubted, or
+                    // was believed absent) may undo the winner this experiment rolled out: the forget the plan offered is
+                    // held, and the run fails ("A finished experiment is forgotten once its configs are judged" in `docs/13`).
+                    if let Some(unread) = Box::pin(self.forget_unjudged(definition, id)).await {
+                        skip(&mut result, &mut work, RESOURCE_REMOVE, unread.clone());
+                        result.held.push(Skipped {
+                            name: RESOURCE_REMOVE.to_owned(),
+                            reason: unread,
+                        });
+                    } else {
+                        // The experiment is finished and Roblox keeps it: nothing is sent, the label is forgotten, and
+                        // there is no warning, since nothing went wrong ("An item that is finished" in `docs/13`).
+                        self.deleted
+                            .insert((definition.kind.clone(), id.to_owned()));
+                        self.changed.insert(definition.kind.clone());
+                        work.forgotten = true;
+                    }
                 } else if let (Some(Verdict::Gone(why)), Some(id)) = (verdict, rp.id.as_deref()) {
                     // The read says Roblox no longer has it (404, or a value `gone-when` names): there is
                     // nothing to remove, so no call is made and the label is forgotten, with a warning in case
@@ -3699,6 +3735,49 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
         })
     }
 
+    /// Why the forget of the finished experiment `id` is held, when it is: a config of the project that `blocked-by` of
+    /// another kind names this kind for, and whose judgement just before its write did not survey the experiments in this
+    /// run, is read and judged now (the plan's resources say which configs the project has). `None` when every one was read
+    /// and judged and none would undo the winner the experiment rolled out ("A finished experiment is forgotten once its
+    /// configs are judged" in `docs/13`).
+    async fn forget_unjudged(&mut self, definition: &Definition, id: &str) -> Option<String> {
+        for config in self.input.definitions {
+            let Some(blocked) = config
+                .blocked_by
+                .as_ref()
+                .filter(|blocked| blocked.kind == definition.kind && blocked.kept.is_some())
+            else {
+                continue;
+            };
+            let configs: Vec<&ResourcePlan> = self
+                .planned_resources
+                .iter()
+                .filter(|r| {
+                    r.kind == config.kind
+                        && r.action != Action::Remove
+                        && !self.judged_configs.contains(&r.address)
+                        && r.id
+                            .as_deref()
+                            .is_some_and(|label| crate::blocked::applies(config, label).is_some())
+                })
+                .collect();
+            let ids = [id.to_owned()];
+            let held = crate::blocked::judge_forgets(
+                self.client,
+                self.input.definitions,
+                (config, blocked),
+                (self.input.universe, &*self.state),
+                (&ids, &configs),
+                &mut self.warnings,
+            )
+            .await;
+            if let Some((_, reason)) = held.into_iter().next() {
+                return Some(reason);
+            }
+        }
+        None
+    }
+
     /// The guard every write of the config passes, just before it is sent and after every other judgement ("A write that is
     /// refused while another item runs" in `docs/13`): one fresh read of the map, the experiments surveyed again, and for
     /// each key a running experiment uses, a kept winner holds or a completion made in this run published, the value the
@@ -3850,14 +3929,91 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
             let lost =
                 crate::blocked::lost_winner_keys(&winners, &fresh, sent.as_ref(), asked.as_ref());
             if !lost.is_empty() {
-                return crate::blocked::Guarded::Held(
-                    lost.iter()
-                        .map(|(key, here)| {
-                            crate::blocked::lost_key_reason(blocked, &blocked.property, (key, here))
+                // A key missing from one read is not yet gone: the map is read once more after the wait. A key missing at both
+                // reads is gone on Roblox (a person removed it), and a call that leaves it out takes nothing away, so it
+                // goes. A later read that shows a key, or that cannot be read, holds the whole call: it is not reshaped.
+                // A project that sets the key (with a value that is not the winner's: the plan holds it, round 52) is held
+                // whole as before: the call would send its other entries without the key, which the project asked to keep.
+                if asked.is_some() {
+                    return crate::blocked::Guarded::Held(
+                        lost.iter()
+                            .map(|(key, here)| {
+                                crate::blocked::lost_key_reason(
+                                    blocked,
+                                    &blocked.property,
+                                    (key, here),
+                                    "The project sets a value for it, so rollout does not send the project's other entries without it while Roblox lacks it.",
+                                )
+                            })
+                            .collect::<Vec<_>>()
+                            .join(" "),
+                    );
+                }
+                let seconds = blocked.confirm_empty_after;
+                self.client.sleep(Duration::from_secs(seconds)).await;
+                let kept = std::mem::take(&mut self.warnings);
+                let (later, _, _) = Box::pin(self.read_again_status(
+                    definition,
+                    id,
+                    ctx,
+                    &[blocked.property.as_str()],
+                ))
+                .await;
+                self.warnings = kept;
+                let observed = match definition.property(&blocked.property) {
+                    Some(property) => observe_property(
+                        &blocked.property,
+                        property,
+                        &later,
+                        address,
+                        &mut Warnings::new(),
+                    ),
+                    None => Observed::Unknown,
+                };
+                let again = match observed {
+                    Observed::Known(Value::Object(map)) => Ok(map),
+                    Observed::Known(Value::Null) | Observed::Absent => Ok(Map::new()),
+                    _ => Err(crate::plan::identifying_source(definition)
+                        .and_then(|source| later.failure(source))
+                        .unwrap_or("the read gave no usable answer")
+                        .to_owned()),
+                };
+                let why = match again {
+                    Ok(map) => {
+                        let still = crate::blocked::lost_winner_keys(
+                            &winners,
+                            &map,
+                            sent.as_ref(),
+                            asked.as_ref(),
+                        );
+                        let shown: Vec<&str> = lost
+                            .iter()
+                            .filter(|(key, _)| !still.iter().any(|(kept, _)| kept == key))
+                            .map(|(key, _)| key.as_str())
+                            .collect();
+                        (!shown.is_empty()).then(|| {
+                            format!("Rollout read the config again {seconds} seconds later, and that read shows {}, so Roblox's answers do not agree on whether it is gone.", shown.join(" and "))
                         })
-                        .collect::<Vec<_>>()
-                        .join(" "),
-                );
+                    }
+                    Err(why) => Some(format!(
+                        "Rollout read the config again {seconds} seconds later, and that read could not be read ({why})."
+                    )),
+                };
+                if let Some(why) = why {
+                    return crate::blocked::Guarded::Held(
+                        lost.iter()
+                            .map(|(key, here)| {
+                                crate::blocked::lost_key_reason(
+                                    blocked,
+                                    &blocked.property,
+                                    (key, here),
+                                    &why,
+                                )
+                            })
+                            .collect::<Vec<_>>()
+                            .join(" "),
+                    );
+                }
             }
         }
         // The keys protected only because the guard's own survey failed or could not judge (every key, as the body must
@@ -4020,6 +4176,8 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
             &mut self.warnings,
         )
         .await;
+        // The forget of a finished experiment is judged by this: the config is read and judged in this run.
+        self.judged_configs.insert(rp.address.clone());
         let (blockers, winners, closed) = match found {
             Ok(survey) => {
                 let closed = survey.cannot_tell(&|id| {
