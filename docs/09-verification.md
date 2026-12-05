@@ -1651,6 +1651,17 @@ Not run live: a 404 that the revision list contradicts, a create whose publish f
 
 **After round 54** (`484c9bf`, on the sandbox, 2026-12-05 04:33 to 04:34; config writes to `InExperienceConfig` only): the base project planned no changes in 6 seconds; a project naming the never-published `DataStoresConfig` with its allowed key `user_data_templates` planned `+ configs.DataStoresConfig (create)` (its revision list, asked from 2000, answered 404; not applied); the entries-only change applied in 17 seconds and the base in 6, exit 0, then no changes.
 
+**An experiment's whole life with round 54** (`484c9bf`, on the sandbox, 2026-12-05 04:35 to 04:38; life10, the tenth experiment made by these runs, stays on Roblox completed and unbound):
+
+| Step | What was seen |
+|---|---|
+| life10 created with `state: running` | `1 created` in 32 seconds, exit 0; then no changes |
+| `state: completed`, `completeWith: other`, the config's `rolloutTest` set to the winner's `"2"` | The plan said the completion publishes `rolloutTest = "2"` and the project already holds it. `1 updated` (the experiment) in 28 seconds, exit 0; the config needed no write (the completion's publish already matched the project); then no changes |
+| life10 taken out of the project, `rolloutTest` still `"2"` | Round 54's forget gate read the config afresh and judged the winner kept: the forget was offered with its usual note and no hold (plan 9 seconds, against 5 to 6 without it, exit 2). `1 removed (1 only forgotten)` in 10 seconds, exit 0; then no changes |
+| Back to the base project (`"1"`) | `1 updated` in 7 seconds, exit 0; then no changes |
+
+Not run live: a forget held by a config read that failed or was doubted, a missing winner key confirmed, an experiment write held at apply; the offline tests cover them.
+
 ## Tests
 
 ### Unit tests

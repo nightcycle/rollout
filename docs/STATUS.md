@@ -1,6 +1,6 @@
 # Status
 
-Last updated: 2026-12-05 04:34
+Last updated: 2026-12-05 04:38
 
 ## Progress
 
@@ -52,7 +52,6 @@ The live results are in `docs/09-verification.md`.
 | Work | Implementer | Milestone | Started |
 |---|---|---|---|
 | The forty-fifth reading, of round 54 before 0.7.0 (the same release bar) | Claude Opus | M8 | 04:34 |
-| An experiment's whole life on the sandbox with round 54 (create, start, complete, keep, forget) | Claude (director) | M8 | 04:34 |
 
 ## Next
 
@@ -119,6 +118,7 @@ Newest first. One line per handoff.
 
 | Date | Agent | What changed | For the next agent |
 |---|---|---|---|
+| 2026-12-05 04:38 | Claude (director) | An experiment's whole life on the sandbox with round 54 (life10): created running, completed with the winner kept by the project, forgotten through the new gate, config back to base; every step exit 0, then no changes. | life10 stays on Roblox, completed and unbound. |
 | 2026-12-05 04:34 | Claude (director) | Round 54 run on the sandbox (configs as before). The forty-fifth reading started; an experiment's whole life is being run on the sandbox. | |
 | 2026-12-05 04:33 | Claude (director) | Round 54 committed after the gate (4,614 tests): a forget waits for its configs to be judged; a missing winner key confirmed by a later read; experiment writes skipped at apply fail the run; the confirmation's 404 checked; the revision list from 2000. | |
 | 2026-12-05 03:52 | Claude (director) | The forty-fourth reading: three blockers (one wrong 404 lets a finished experiment's forget go; round 53's lost-key rule fails a rules-only project for good; one wrong answer skips a completion with exit 0). Repros run by the director. Live: a repository with only a draft lists no revisions; a refused overwrite leaves an empty draft (deleted). Round 54 started. | |
