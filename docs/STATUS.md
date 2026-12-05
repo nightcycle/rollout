@@ -1,6 +1,6 @@
 # Status
 
-Last updated: 2026-12-04 23:34
+Last updated: 2026-12-05 00:15
 
 ## Progress
 
@@ -51,7 +51,7 @@ The live results are in `docs/09-verification.md`.
 
 | Work | Implementer | Milestone | Started |
 |---|---|---|---|
-| The forty-second reading, of round 51 before 0.7.0 | Claude Opus | M8 | 23:34 |
+| Round 52: a whole config that reads empty is confirmed; a bound config is never created from a 404 (the forty-second reading's findings) | Claude Sonnet | M8 | 2026-12-04 23:59 |
 
 ## Next
 
@@ -118,6 +118,7 @@ Newest first. One line per handoff.
 
 | Date | Agent | What changed | For the next agent |
 |---|---|---|---|
+| 2026-12-05 00:15 | Claude (director) | The forty-second reading: one wrong 404 for a bound config creates over it; three empty answers at the plan's, judgement's and guard's reads roll a kept winner back. Repros run by the director. Round 52 started. | |
 | 2026-12-04 23:34 | Claude (director) | Round 51 run on the sandbox: an entries-only write waited its ten seconds and published; the base project applied in 8 s with no wait; 13 patch files active. The forty-second reading started. | |
 | 2026-12-04 23:32 | Claude (director) | Round 51 committed after the gate (4,551 tests): an empty carried value confirmed by a read ten seconds later; a change held at apply fails the run (configs); `entries: null` is `{}`; a missing version accepted until one is seen; holds classified by source; 429 backoff 5/10/20 s; the thirteenth patch file (six repositories). | A config that really has no rules waits ten seconds on every write that carries them. |
 | 2026-12-04 22:55 | Claude (director) | The forty-first reading: three empty answers from apply's plan read still empty a config in the eight other repositories; apply-time holds exit 0. Live: Roblox allows six of the spec's nine repository names. Round 51 started. | State holds only labels (Decided), so no memory of a config's last version across runs. |

@@ -1549,6 +1549,17 @@ Round 51, committed at 23:32 on 2026-12-04 after the gate (4,551 tests), fixes t
 
 Not run live: an empty answer, a hold at apply and its exit 1, a 429 with no `Retry-After`; the offline tests cover them.
 
+**The forty-second reading** (Claude Opus, of `7046ffc` and `1f515c7`, on a snapshot; 4,551 tests pass there; the fortieth and forty-first readings' asserting repros now fail) swept an empty answer, with a version and without, over every read of an apply in windows of one to four for eleven setups. No window of one did harm; round 51's later read, `held`, the defaults, the 429 waits and the lock behaved as documented. The director ran its seven asserting repros on 2026-12-05 at 00:15; all seven pass on this commit, so the wrong behaviour is real.
+
+| # | Finding | Harm | Round 52 |
+|---|---|---|---|
+| F1 | One wrong 404 at the plan's read of a config state binds makes a Create; apply sends the create's overwrite with only what the project manages and publishes it. `InExperienceConfig`'s guard passes it on a 200; other repositories make no read | Every rule or entry taken away, exit 0, from **one** wrong answer | A bound config's 404 is unreadable; a create is sent only when its own read also answers 404 |
+| F2 | Empty answers at the plan's, the judgement's and the guard's reads (not consecutive) leave no members to compare with and no winner to keep: the project's value goes over a kept winner | A winner rolled back, exit 0 | A whole config that reads empty is confirmed by a later read at every read; a winner's key missing from a read is unjudged |
+| F3 | Round 51 accepts an answer with no version until one is seen, so the empty answer of F2 with no version is trusted | Widens F2 | Covered by the confirmation of an empty config |
+| F4 | One empty answer at the "already as asked" read makes a planned change `Unchanged`, with a false note | A change not written, exit 0 | Covered by the confirmation |
+| F5 | The thirteenth patch file says a refused repository is refused at plan time; no command checks it | Misleading | The reason corrected |
+| — | A write retried after a 429 waits up to 35 seconds after the reads that shaped it | A Creator Hub edit in that gap overwritten | The long waits for reads only |
+
 ## Tests
 
 ### Unit tests
