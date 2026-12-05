@@ -113,6 +113,10 @@ mod round46_tests;
 #[cfg(test)]
 mod round47_tests;
 #[cfg(test)]
+mod round48_guard_tests;
+#[cfg(test)]
+mod round48_tests;
+#[cfg(test)]
 mod scheduled_tests;
 #[cfg(test)]
 mod second_environment_tests;

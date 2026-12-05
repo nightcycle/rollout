@@ -648,9 +648,38 @@ pub(crate) fn completion_routes(env: &Env) {
 pub(crate) async fn a_completion_goes_before_the_config_update_and_the_config_is_then_written_whole()
  {
     let env = Env::new("completion-first");
-    env.config(whole_draft("h1", &LIVE()), LIVE());
+    // The config reads as it was for the plan's two reads, and as Roblox's own publish of the winner left it after the
+    // completion (the guard before the write reads it and holds the write until it shows the winner).
+    let body = |entries: Value| json!({"entries": entries, "conditionalRules": {"rules": {}, "rulesOrder": []}, "metadata": {"configVersion": 3}});
+    env.route(
+        Method::Get,
+        &format!("{CONFIG}/draft"),
+        200,
+        whole_draft("h1", &LIVE()),
+    );
+    env.route_times(Method::Get, CONFIG, body(LIVE()), 2);
+    env.route(
+        Method::Get,
+        CONFIG,
+        200,
+        body(json!({"rolloutTest": "2", "probe": "a", "old": "x"})),
+    );
+    env.route(
+        Method::Put,
+        &format!("{CONFIG}/draft:overwrite"),
+        200,
+        json!({"draftHash": "h3"}),
+    );
+    env.route(
+        Method::Post,
+        &format!("{CONFIG}/publish"),
+        200,
+        json!({"configVersion": 4}),
+    );
     completion_routes(&env);
-    let project = completing_project("2");
+    // The project also changes `probe`, so the config is written; what Roblox published for the winner is already there.
+    let mut project = completing_project("2");
+    project["configs"]["InExperienceConfig"]["entries"]["probe"] = json!("b");
     let one = run_plan(&env, project.clone(), &both_bound()).await;
     let order: Vec<&str> = one.resources.iter().map(|r| r.address.as_str()).collect();
     assert_eq!(order, ["experiments.greeting", ADDRESS], "{order:?}");
@@ -672,7 +701,7 @@ pub(crate) async fn a_completion_goes_before_the_config_update_and_the_config_is
     assert!(!writes.iter().any(|w| w.starts_with("PATCH")), "{writes:?}");
     assert_eq!(
         env.body_of(Method::Put, "draft:overwrite")["entries"],
-        json!({"rolloutTest": "2", "probe": "a", "old": "x"})
+        json!({"rolloutTest": "2", "probe": "b", "old": "x"})
     );
 }
 

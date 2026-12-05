@@ -1,6 +1,6 @@
 # Status
 
-Last updated: 2026-12-04 19:18
+Last updated: 2026-12-04 19:53
 
 ## Progress
 
@@ -51,7 +51,7 @@ The live results are in `docs/09-verification.md`.
 
 | Work | Implementer | Milestone | Started |
 |---|---|---|---|
-| Round 48: one guard just before every config write (the thirty-eighth reading's findings) | Claude Sonnet | M8 | 19:18 |
+| Round 48 live on the sandbox (a rules-only config beside a completion in one apply) | Claude (director) | M8 | 19:53 |
 
 ## Next
 
@@ -118,6 +118,7 @@ Newest first. One line per handoff.
 
 | Date | Agent | What changed | For the next agent |
 |---|---|---|---|
+| 2026-12-04 19:53 | Claude (director) | Round 48 committed after the gate (4,478 tests): one guard just before every config write; carried `entries` from a fresh read; a partial list fails closed; only a forget held for an unjudged winner; a held skip listed once. | |
 | 2026-12-04 19:18 | Claude (director) | The thirty-eighth reading: round 47 not yet fit for unattended use (`docs/09`): a rules-only config beside a completion in the same apply publishes the old value over the winner. Repro run by the director. Round 48 started: one guard before every config write. | 0.7.0 waits for round 48 and a reading of it. |
 | 2026-12-04 18:56 | Claude (director) | Round 47 run live (`docs/09`, "After round 47"): the kept winner, another key beside it, the conditional note and `null` in an overwrite as built. The thirty-eighth reading started. | Apply's report lists a held skip twice. The sandbox is back to its base project; seven completed experiments stay on Roblox, unbound. |
 | 2026-12-04 18:53 | Claude (director) | Round 47 committed after the gate (4,461 tests): a held key never sent by a companion; fail closed on an unjudged winner; the own draft only in the `PATCH`'s shape; `null` left out of an overwrite. | |

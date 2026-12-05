@@ -599,6 +599,7 @@ pub async fn apply_plan_with<T: Transport, C: Clock, S: StateStore>(
         table_reads: BTreeMap::new(),
         deleted: BTreeSet::new(),
         kept_forgets: Vec::new(),
+        published: Vec::new(),
         changed: BTreeSet::new(),
         locked_at,
         lease_end: lease_end(
@@ -1093,6 +1094,9 @@ struct Applier<'a, 'i, T: Transport, C: Clock, S: StateStore> {
     /// The experiments whose forget is held because the project's configs would undo their winner, each with the reason (set
     /// by the judgement of the configs, which comes before the removals).
     kept_forgets: Vec<(String, String)>,
+    /// The entries a completion made in this run published to a config's map, as `translate.publishes` names them: the
+    /// guard before every config write keeps them ("A write that is refused while another item runs" in `docs/13`).
+    published: Vec<crate::blocked::Made>,
     /// The kinds that had an item created or taken off Roblox in this run.
     changed: BTreeSet<String>,
     /// The client's clock just before the lock was asked for: the lease is counted from here.
@@ -2200,12 +2204,21 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
                         ))
                         .await;
                         let mut unread = unread_names(&rp.skipped);
-                        let live = match &guard {
+                        let mut live = match &guard {
                             Some((_, sources)) => {
                                 self.fresh_live(definition, rp, sources, &mut unread)
                             }
                             None => rp.live.clone(),
                         };
+                        // What a whole call carries beside the entries, when the project leaves them out, is what Roblox has just
+                        // before the call, not what the plan read (a completion may have published into it since).
+                        Box::pin(self.carry_fresh(
+                            definition,
+                            (rp, id, ctx),
+                            (&values, &work.safe, work.partial),
+                            (&mut live, &mut unread),
+                        ))
+                        .await;
                         let held: Vec<(String, Value)> = rp
                             .changes
                             .iter()
@@ -2231,6 +2244,7 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
                             &mut work,
                         ))
                         .await;
+                        self.record_publications(definition, rp, &result);
                         // An item named by the project is bound once a write for it has
                         // succeeded, so that taking it out of the project is noticed later. One
                         // that no call reached is not rollout's yet.
@@ -2330,6 +2344,15 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
                 }
             }
         }
+
+        // A hold the plan made and the judgement just before the call makes again is said once.
+        let mut said: Vec<(String, String)> = Vec::new();
+        result.skipped.retain(|s| {
+            let key = (s.name.clone(), s.reason.clone());
+            let new = !said.contains(&key);
+            said.push(key);
+            new
+        });
 
         if work.stopped {
             // The lock was lost to a renewal that landed late while this resource's state was
@@ -2637,6 +2660,25 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
         {
             fail(result, work, message);
             return Ok(());
+        }
+        // The guard every write of the config passes, a create included ("A write that is refused while another item
+        // runs" in `docs/13`).
+        #[cfg(test)]
+        seam::tamper(&mut call);
+        if let Some(label) = named_id {
+            match Box::pin(self.guard_write(definition, (label, &rp.address), ctx, (&call, true)))
+                .await
+            {
+                crate::blocked::Guarded::Clear => {}
+                crate::blocked::Guarded::Held(reason) => {
+                    skip(result, work, RESOURCE_CREATE, reason);
+                    return Ok(());
+                }
+                crate::blocked::Guarded::Breaks(message) => {
+                    fail(result, work, message);
+                    return Ok(());
+                }
+            }
         }
         // An answer that lists failures is judged by what the list shows when the entry's ID is the one
         // its values give and the kind can read each property back ("A failure inside a success" in
@@ -3326,6 +3368,181 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
         }
     }
 
+    /// The entries a completion this run made published, as `translate.publishes` of its call names them: the guard before
+    /// every write of the config keeps them ("A write that is refused while another item runs" in `docs/13`). Only what a
+    /// call that was made published.
+    fn record_publications(
+        &mut self,
+        definition: &Definition,
+        rp: &ResourcePlan,
+        result: &ResourceResult,
+    ) {
+        for change in &rp.changes {
+            if !result.written.contains(&change.name) {
+                continue;
+            }
+            for found in crate::plan::publications(
+                definition,
+                (&change.name, &change.to),
+                (&rp.desired, &rp.live),
+            ) {
+                self.published.push(crate::blocked::Made {
+                    kind: found.publishes.kind,
+                    label: found.publishes.label,
+                    property: found.publishes.property,
+                    key: found.key,
+                    value: found.value,
+                    by: rp.address.clone(),
+                });
+            }
+        }
+    }
+
+    /// What a whole call carries beside the entries, when the project leaves the entries out of what it manages (a
+    /// config managed for its rules only), is what Roblox has just before the call, read now: the plan's read may be old
+    /// (a completion in this apply has published into the map since). A read that cannot be made leaves the value
+    /// unread, which holds the call.
+    async fn carry_fresh(
+        &mut self,
+        definition: &Definition,
+        (rp, id, ctx): (&ResourcePlan, &str, &ContextRead),
+        (values, safe, partial): (&[(String, Value)], &Live, bool),
+        (live, unread): (&mut Live, &mut Vec<String>),
+    ) {
+        if partial {
+            return;
+        }
+        let Some(blocked) = crate::blocked::applies(definition, id) else {
+            return;
+        };
+        let property = &blocked.property;
+        let named = |list: &[(String, Value)]| list.iter().any(|(name, _)| name == property);
+        if named(values) || named(safe) || named(&rp.desired) {
+            return;
+        }
+        let carried = values.iter().any(|(name, _)| {
+            crate::companions::whole_companions(definition, name).contains(property)
+        });
+        if !carried {
+            return;
+        }
+        let now = Box::pin(self.entries_now(definition, (rp, id, ctx), property)).await;
+        live.retain(|(name, _)| name != property);
+        unread.retain(|name| name != property);
+        match now {
+            Some(Some(map)) => live.push((property.clone(), Value::Object(map))),
+            Some(None) => {}
+            None => unread.push(property.clone()),
+        }
+    }
+
+    /// The guard every write of the config passes, just before it is sent and after every other judgement ("A write that is
+    /// refused while another item runs" in `docs/13`): one fresh read of the map, the experiments surveyed again, and for
+    /// each key a running experiment uses, a kept winner holds or a completion made in this run published, the value the
+    /// body sends must be Roblox's. A body that is no change to the map, or a call that does not carry the map, passes.
+    /// `new_item`: the item is being created, so a read that answers 404 is an empty map.
+    async fn guard_write(
+        &mut self,
+        definition: &Definition,
+        (id, address): (&str, &str),
+        ctx: &ContextRead,
+        (call, new_item): (&WriteCall, bool),
+    ) -> crate::blocked::Guarded {
+        use crate::blocked::Guarded;
+        let Some(blocked) = crate::blocked::applies(definition, id) else {
+            return Guarded::Clear;
+        };
+        let Some(reference) = definition
+            .property(&blocked.property)
+            .and_then(|property| property.write.iter().find(|r| r.target == call.target))
+        else {
+            return Guarded::Clear;
+        };
+        let WriteBody::Json(body) = &call.body else {
+            return Guarded::Clear;
+        };
+        let sent = body.pointer(&reference.pointer).cloned();
+        let whole = call.target == "create"
+            || definition
+                .update
+                .iter()
+                .any(|(name, target)| *name == call.target && target.whole);
+        // The map as Roblox has it now.
+        let kept = std::mem::take(&mut self.warnings);
+        let (sources, _, statuses) =
+            Box::pin(self.read_again_status(definition, id, ctx, &[blocked.property.as_str()]))
+                .await;
+        let observed = match definition.property(&blocked.property) {
+            Some(property) => observe_property(
+                &blocked.property,
+                property,
+                &sources,
+                address,
+                &mut Warnings::new(),
+            ),
+            None => Observed::Unknown,
+        };
+        self.warnings = kept;
+        let fresh = match observed {
+            Observed::Known(Value::Object(map)) => map,
+            Observed::Known(Value::Null) | Observed::Absent => Map::new(),
+            _ if new_item && statuses.iter().any(|(_, status)| *status == 404) => Map::new(),
+            _ => {
+                return Guarded::Held(format!(
+                    "held: {} of {id} could not be read just before the write, so rollout cannot tell which keys it must leave as Roblox has them; nothing was sent for {id}; run again.",
+                    blocked.property
+                ));
+            }
+        };
+        // What uses and holds keys now.
+        let held = crate::blocked::held_ids(self.input.definitions, blocked, self.state);
+        let surveyed = crate::blocked::survey(
+            self.client,
+            self.input.definitions,
+            blocked,
+            (self.input.universe, &held),
+            &mut Warnings::new(),
+        )
+        .await;
+        let (blockers, winners, unknown) = match surveyed {
+            Ok(list) => {
+                let unknown = list.cannot_tell(&|_| None).map(|(ids, why)| {
+                    format!(
+                        "rollout could not tell whether {} rolled out a winner: {why}",
+                        ids.join(" and ")
+                    )
+                });
+                (list.blockers, list.kept, unknown)
+            }
+            Err(why) if !held.is_empty() => (
+                Vec::new(),
+                Vec::new(),
+                Some(format!(
+                    "the experiments could not be read ({why}), and rollout's state holds experiments whose winner may be on Roblox"
+                )),
+            ),
+            Err(_) => (Vec::new(), Vec::new(), None),
+        };
+        let made: Vec<&crate::blocked::Made> = self
+            .published
+            .iter()
+            .filter(|made| {
+                made.kind == definition.kind
+                    && made.label == id
+                    && made.property == blocked.property
+            })
+            .collect();
+        let mut protected = crate::blocked::protections((&blockers, &winners, &made), &fresh);
+        if let Some(why) = unknown {
+            for each in crate::blocked::everything_protected(&fresh, sent.as_ref(), &why) {
+                if !protected.iter().any(|have| have.key == each.key) {
+                    protected.push(each);
+                }
+            }
+        }
+        crate::blocked::guard_entries(&protected, &fresh, (sent.as_ref(), whole), id)
+    }
+
     /// A finished experiment's winner cannot be judged (`ids` and `why`): a change to the entries is held, with whatever
     /// goes in the whole call beside them, and so is the forget of each experiment the state holds (`held`). Nothing is
     /// sent for them. `true` when the entries change and so are held; `false` when the project asks nothing of them, and
@@ -3334,7 +3551,7 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
         &mut self,
         definition: &Definition,
         (rp, id, ctx): (&ResourcePlan, &str, &ContextRead),
-        (held, ids, why): (&[String], &[String], &str),
+        (ids, why): (&[String], &str),
         desired: Option<&Map<String, Value>>,
         values: &mut Vec<(String, Value)>,
         (result, work): (&mut ResourceResult, &mut Work),
@@ -3342,6 +3559,16 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
         let Some(blocked) = crate::blocked::applies(definition, id) else {
             return false;
         };
+        // The forget of each experiment that cannot be judged is held, whether or not the entries change here (the plan
+        // holds it the same way).
+        for held_id in ids {
+            if !self.kept_forgets.iter().any(|(have, _)| have == held_id) {
+                self.kept_forgets.push((
+                    held_id.clone(),
+                    crate::blocked::unjudged_forget_reason(blocked, held_id, why),
+                ));
+            }
+        }
         let Some(desired) = desired else {
             return false;
         };
@@ -3371,12 +3598,6 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
             skip(result, work, &blocked.property, reason);
         }
         *values = kept;
-        for held_id in held {
-            self.kept_forgets.push((
-                held_id.clone(),
-                crate::blocked::unjudged_forget_reason(blocked, held_id, why),
-            ));
-        }
         true
     }
 
@@ -3456,7 +3677,9 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
         .await;
         let (blockers, winners, closed) = match found {
             Ok(survey) => {
-                let closed = survey.cannot_tell();
+                let closed = survey.cannot_tell(&|id| {
+                    crate::blocked::address_of(self.input.definitions, blocked, self.state, id)
+                });
                 (survey.blockers, survey.kept, closed)
             }
             // With experiments of this kind in the state, a winner that was rolled out cannot be ruled out: nothing is
@@ -3478,7 +3701,7 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
             && Box::pin(self.hold_unjudged_now(
                 definition,
                 (rp, id, ctx),
-                (&held, &ids, &why),
+                (&ids, &why),
                 desired.as_ref(),
                 values,
                 (result, work),
@@ -3520,7 +3743,7 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
                     Box::pin(self.hold_unjudged_now(
                         definition,
                         (rp, id, ctx),
-                        (&held, &ids, &why),
+                        (&ids, &why),
                         Some(desired),
                         values,
                         (result, work),
@@ -4036,6 +4259,29 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
                 }
                 note_unmade(&mut unmade, &call.properties);
                 continue;
+            }
+            // The guard every write of the config passes, last: one fresh read of the map, and no key a running
+            // experiment uses, a kept winner holds or a completion of this run published goes with another value than
+            // Roblox's ("A write that is refused while another item runs" in `docs/13`).
+            #[cfg(test)]
+            seam::tamper(&mut call);
+            match Box::pin(self.guard_write(definition, (id, known.address), ctx, (&call, false)))
+                .await
+            {
+                crate::blocked::Guarded::Clear => {}
+                crate::blocked::Guarded::Held(reason) => {
+                    for property in calls.carried_by(name) {
+                        skip(result, work, property, reason.clone());
+                    }
+                    work.blocked = true;
+                    note_unmade(&mut unmade, calls.carried_by(name));
+                    continue;
+                }
+                crate::blocked::Guarded::Breaks(message) => {
+                    fail(result, work, message);
+                    calls.stopped_at(at, &mut unmade, &unjudged, result, work);
+                    return;
+                }
             }
             // A call whose answer lists failures is judged by the read that confirms it, when the kind
             // can read back each property the call carries.
@@ -6026,6 +6272,9 @@ fn whole_carried(definition: &Definition, rp: &ResourcePlan) -> Vec<String> {
     names
 }
 
+/// The live values a call may carry along, by property name.
+type Live = Vec<(String, Value)>;
+
 fn skip(result: &mut ResourceResult, work: &mut Work, name: &str, reason: String) {
     work.blocked = true;
     result.skipped.push(Skipped {
@@ -6337,4 +6586,27 @@ fn is_path(text: &str) -> bool {
 /// needs quoting.
 fn is_plain_word(text: &str) -> bool {
     is_path(text) && serde_json::from_str::<Value>(text).is_err()
+}
+
+/// What a test sets to hand the guard a wrong body: it is run on every call just before the guard, so a test shows that the
+/// guard stops a call that the code before it shaped wrongly, without the code being broken.
+#[cfg(test)]
+pub(crate) mod seam {
+    use std::cell::RefCell;
+
+    use rollout_resources::WriteCall;
+
+    type Tamper = Box<dyn Fn(&mut WriteCall)>;
+
+    thread_local! {
+        pub(crate) static TAMPER: RefCell<Option<Tamper>> = const { RefCell::new(None) };
+    }
+
+    pub(crate) fn tamper(call: &mut WriteCall) {
+        TAMPER.with(|slot| {
+            if let Some(change) = slot.borrow().as_ref() {
+                change(call);
+            }
+        });
+    }
 }

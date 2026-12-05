@@ -1455,6 +1455,8 @@ What it settles: the kept winner, the whole update beside it, the conditional no
 
 Three readings in a row have each found a new path to the same harm, so round 48 adds one guard that every config write passes, rather than another path's fix.
 
+Round 48, committed at 19:53 on 2026-12-04 after the gate (4,478 tests, one run of seven minutes): **the guard** (`guard_write`, `blocked::guard_entries`) runs just before the send of every write of a kind with `blocked-by` whose body carries the blocked property (the update's overwrite and `PATCH`, and the create), after every other judgement: one fresh read of the map, a fresh survey, and every key a running experiment uses, a kept winner holds, or a completion of this apply published must go with Roblox's value (every key, when a winner cannot be judged); a completion of this apply not yet seen holds the item for the run; a body that breaks it is not sent and fails the item. A test-only seam (`#[cfg(test)]`) hands it wrong bodies. A carried `entries` comes from a fresh read; a list not proven whole fails closed; an unjudged experiment no longer hides a running hold; only a forget is held for an unjudged winner, its note naming `rollout state unbind`; a held skip is listed once. Eight of its nine scenario tests failed on the code before it.
+
 ## Tests
 
 ### Unit tests

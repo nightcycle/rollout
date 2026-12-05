@@ -1620,6 +1620,81 @@ fn value_text(value: &Value) -> String {
     }
 }
 
+/// What a change's call publishes to another kind's map: the entry the project's label names (`translate.publishes`),
+/// with the key it sets and the value it sets there.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Publication {
+    /// The label the project gave the winner.
+    pub label: String,
+    /// The ID of the variant the label names.
+    pub id: String,
+    /// The key the call sets in the map, and the value it sets there (`None` for a variant that has none of its own).
+    pub key: String,
+    pub value: Option<Value>,
+    pub publishes: rollout_resources::Publishes,
+}
+
+/// Each entry the call of a change publishes (`translate.publishes` of the value it is sent with), as the variants in
+/// `live` show them. Nothing for a label that cannot be told, and for a variant with no key (a matchmaking one).
+pub(crate) fn publications(
+    definition: &Definition,
+    (name, to): (&str, &Value),
+    (desired, live): (&Desired, &[(String, Value)]),
+) -> Vec<Publication> {
+    let mut out = Vec::new();
+    for (input_name, _) in rollout_resources::call_inputs(definition, name, to) {
+        let Some(translate) = definition
+            .property(&input_name)
+            .and_then(|p| p.translate.as_ref())
+        else {
+            continue;
+        };
+        let Some(publishes) = &translate.publishes else {
+            continue;
+        };
+        let Some(Value::String(label)) = desired
+            .iter()
+            .find(|(n, _)| *n == input_name)
+            .map(|(_, v)| v)
+        else {
+            continue;
+        };
+        let lives: Vec<(&str, Option<&Value>)> = translate
+            .from
+            .iter()
+            .map(|from| {
+                (
+                    from.as_str(),
+                    live.iter().find(|(n, _)| n == from).map(|(_, v)| v),
+                )
+            })
+            .collect();
+        let Ok((_, entry)) =
+            rollout_resources::translate_entry(&input_name, translate, label, &lives)
+        else {
+            continue;
+        };
+        // A variant with no key (a matchmaking one) publishes no config entry.
+        let Some(Value::String(key)) = entry.pointer(&publishes.key) else {
+            continue;
+        };
+        out.push(Publication {
+            label: label.clone(),
+            id: entry
+                .pointer(&translate.take)
+                .map(value_text)
+                .unwrap_or_default(),
+            key: key.clone(),
+            value: entry
+                .pointer(&publishes.value)
+                .filter(|v| !v.is_null())
+                .cloned(),
+            publishes: publishes.clone(),
+        });
+    }
+    out
+}
+
 /// For each change whose call publishes an entry of another kind (`translate.publishes` of the value it is sent
 /// with), say what it publishes. The entry is the variant the project's label names among the lists Roblox's read
 /// shows. When the project manages the map the entry goes to ("A call that publishes an entry" in `docs/13`) and its
@@ -1634,51 +1709,14 @@ fn say_publications(
 ) {
     let mut held: Vec<(String, String)> = Vec::new();
     for change in changes.iter() {
-        for (input_name, _) in rollout_resources::call_inputs(definition, &change.name, &change.to)
-        {
-            let Some(translate) = definition
-                .property(&input_name)
-                .and_then(|p| p.translate.as_ref())
-            else {
-                continue;
-            };
-            let Some(publishes) = &translate.publishes else {
-                continue;
-            };
-            let Some(Value::String(label)) = desired
-                .iter()
-                .find(|(n, _)| *n == input_name)
-                .map(|(_, v)| v)
-            else {
-                continue;
-            };
-            let lives: Vec<(&str, Option<&Value>)> = translate
-                .from
-                .iter()
-                .map(|from| {
-                    (
-                        from.as_str(),
-                        live.iter().find(|(n, _)| n == from).map(|(_, v)| v),
-                    )
-                })
-                .collect();
-            let Ok((_, entry)) =
-                rollout_resources::translate_entry(&input_name, translate, label, &lives)
-            else {
-                continue;
-            };
-            // A variant with no key (a matchmaking one) publishes no config entry.
-            let Some(Value::String(key)) = entry.pointer(&publishes.key) else {
-                continue;
-            };
-            let value = entry
-                .pointer(&publishes.value)
-                .filter(|v| !v.is_null())
-                .cloned();
-            let id = entry
-                .pointer(&translate.take)
-                .map(value_text)
-                .unwrap_or_default();
+        for found in publications(definition, (&change.name, &change.to), (desired, live)) {
+            let Publication {
+                label,
+                id,
+                key,
+                value,
+                publishes,
+            } = found;
             let said = match &value {
                 Some(value) => format!(
                     "{key} = {}",
@@ -1711,10 +1749,10 @@ fn say_publications(
             );
             let line = match (managed, &value) {
                 (None, _) => format!(
-                    "{head}; the project does not manage {place}, so nothing there puts another value back"
+                    "{head}; the project does not manage {place}, so nothing there puts another value back (a write to {place} carries its entries as Roblox has them just before the call, with this winner's value once the completion is seen on Roblox)"
                 ),
                 (Some(_), None) => format!("{head}; the project's {at} is left as it is"),
-                (Some(entries), Some(wanted)) => match entries.get(key) {
+                (Some(entries), Some(wanted)) => match entries.get(&key) {
                     Some(have) if rollout_resources::value_eq(have, wanted) => {
                         format!("{head}; the project's {at} already holds it")
                     }
