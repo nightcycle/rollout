@@ -2338,11 +2338,9 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
                             .await;
                         }
                         self.record_publications(definition, rp, &result);
-                        // A change of a config kind that a hold found now kept from being written fails the run ("A
-                        // change held at apply fails the run" in `docs/13`).
-                        if definition.blocked_by.is_some() {
-                            record_held(rp, &work, holds_from, &mut result);
-                        }
+                        // A change a hold found now kept from being written fails the run, for every kind and not only a
+                        // config kind (round 58; "A change held at apply fails the run" in `docs/13`).
+                        record_held(rp, &work, holds_from, &mut result);
                         // An item named by the project is bound once a write for it has
                         // succeeded, so that taking it out of the project is noticed later. One
                         // that no call reached is not rollout's yet.
@@ -2373,7 +2371,7 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
                     // not at rest, or the read could not be read): the run fails ("A change held at apply fails the run"
                     // in `docs/13`).
                     hold_removal(rp, &mut result, &mut work, reason);
-                } else if let (Some(Verdict::Forget(_)), Some(held)) = (
+                } else if let (Some(Verdict::Forget(_) | Verdict::Gone(_)), Some(held)) = (
                     &verdict,
                     self.kept_forgets
                         .iter()
@@ -2383,24 +2381,27 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
                     // The project's configs were held for the winner this experiment rolled out: forgetting it must not
                     // carry the rollback through. The plan offered the forget, so the hold fails the run.
                     hold_removal(rp, &mut result, &mut work, held);
-                } else if let (Some(Verdict::Forget(_)), Some(id)) = (&verdict, rp.id.as_deref()) {
+                } else if let (Some(Verdict::Forget(_) | Verdict::Gone(_)), Some(id)) =
+                    (&verdict, rp.id.as_deref())
+                    && let Some(unread) = Box::pin(self.forget_unjudged(definition, id)).await
+                {
                     // A config of the project that was not read and judged in this run (it could not be read, was doubted, or
                     // was believed absent) may undo the winner this experiment rolled out: the forget the plan offered is
                     // held, and the run fails ("A finished experiment is forgotten once its configs are judged" in `docs/13`).
-                    if let Some(unread) = Box::pin(self.forget_unjudged(definition, id)).await {
-                        hold_removal(rp, &mut result, &mut work, unread);
-                    } else {
-                        // The experiment is finished and Roblox keeps it: nothing is sent, the label is forgotten, and
-                        // there is no warning, since nothing went wrong ("An item that is finished" in `docs/13`).
-                        self.deleted
-                            .insert((definition.kind.clone(), id.to_owned()));
-                        self.changed.insert(definition.kind.clone());
-                        work.forgotten = true;
-                    }
+                    // A read before the forget that answers 404 is judged the same way (round 58): one wrong 404 must not
+                    // skip the judgement.
+                    hold_removal(rp, &mut result, &mut work, unread);
+                } else if let (Some(Verdict::Forget(_)), Some(id)) = (&verdict, rp.id.as_deref()) {
+                    // The experiment is finished and Roblox keeps it: nothing is sent, the label is forgotten, and
+                    // there is no warning, since nothing went wrong ("An item that is finished" in `docs/13`).
+                    self.deleted
+                        .insert((definition.kind.clone(), id.to_owned()));
+                    self.changed.insert(definition.kind.clone());
+                    work.forgotten = true;
                 } else if let (Some(Verdict::Gone(why)), Some(id)) = (verdict, rp.id.as_deref()) {
-                    // The read says Roblox no longer has it (404, or a value `gone-when` names): there is
-                    // nothing to remove, so no call is made and the label is forgotten, with a warning in case
-                    // the read was wrong.
+                    // The read says Roblox no longer has it (404, or a value `gone-when` names), and the judgement above
+                    // holds nothing: there is nothing to remove, so no call is made and the label is forgotten, with a
+                    // warning in case the read was wrong.
                     self.deleted
                         .insert((definition.kind.clone(), id.to_owned()));
                     self.changed.insert(definition.kind.clone());
@@ -4506,6 +4507,16 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
             Err(reason) => {
                 // The map could not be judged: nothing of it is sent, whatever keys the plan held.
                 work.whole_held = true;
+                // The config was not judged against the winners of the finished experiments: the forget of each is held with
+                // it, as the whole call's judgement holds them (round 58; `hold_unjudged_now`).
+                for winner in &winners {
+                    if !self.kept_forgets.iter().any(|(have, _)| *have == winner.id) {
+                        self.kept_forgets.push((
+                            winner.id.clone(),
+                            crate::blocked::unjudged_forget_reason(blocked, &winner.id, &reason),
+                        ));
+                    }
+                }
                 hold(result, work, &blocked.property, reason);
             }
             Ok(live) => {

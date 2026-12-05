@@ -1776,6 +1776,15 @@ Its sweep, extended for round 57, ran 74,385 runs over five new setups with a se
 
 It named two limits: a completion's publish that lands late also holds the earlier forget (exit 1, ended by the next run); and an entry a person adds after the plan, to a project that manages `entries`, is removed by the overwrite without the plan having shown it.
 
+**Round 58** was committed at 09:27 on 2026-12-05 after the gate (4,664 tests). It fixes the rows above:
+- **A 404 before a forget is judged like any other answer.** A 404 at the read before a forget now goes through the same kept-winner judgement as any other answer.
+- **A failed partial read holds the forgets.** A failed config read in the partial judgement now holds every forget that depends on that config, as the whole-call branch already did.
+- **The holds from `update_calls` are counted for every kind,** so a completion held at apply fails the run.
+
+Each new hold has a test in which a person's later completion leaves the winner in place, and the next run with right answers ends the hold.
+
+The worker left one thing open and named it in `docs/13`: the holds that `update_calls` makes while creating an item, or removing it by a set, are still not counted.
+
 ## Tests
 
 ### Unit tests

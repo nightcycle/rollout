@@ -138,6 +138,10 @@ impl Exp {
 /// A function the model calls before it answers a read: it may change Roblox, and may answer instead.
 pub(crate) type Hook = fn(&mut SimState, usize) -> Option<HttpResponse>;
 
+/// What sees each request (its method and path) before the model answers it.
+pub(crate) type Interceptor =
+    Box<dyn FnMut(&Method, &str, &mut SimState) -> Option<HttpResponse> + Send>;
+
 #[derive(Default)]
 pub(crate) struct SimState {
     repos: BTreeMap<String, Repo>,
@@ -150,6 +154,8 @@ pub(crate) struct SimState {
     pub(crate) on_cfg_read: Option<Hook>,
     pub(crate) list_reads: usize,
     pub(crate) on_list_read: Option<Hook>,
+    /// A function that sees every request before the model does (round 58): it may change Roblox, and may answer instead.
+    pub(crate) on_request: Option<Interceptor>,
 }
 
 impl SimState {
@@ -169,6 +175,7 @@ impl SimState {
         self.list_reads = 0;
         self.on_cfg_read = None;
         self.on_list_read = None;
+        self.on_request = None;
         self.writes.clear();
     }
 
@@ -194,6 +201,13 @@ impl SimState {
             return respond(404, &json!({"message": "no route"}));
         };
         let path = after.split('?').next().unwrap_or(after).to_owned();
+        if let Some(mut seen) = self.on_request.take() {
+            let answer = seen(&request.method, &path, self);
+            self.on_request = Some(seen);
+            if let Some(answer) = answer {
+                return answer;
+            }
+        }
         if request.method != Method::Get {
             self.writes
                 .push((request.method, path.clone(), body.clone()));
