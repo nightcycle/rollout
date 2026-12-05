@@ -2365,7 +2365,10 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
                     _ => None,
                 };
                 if let Some(Verdict::Hold { reason, .. }) = verdict {
-                    skip(&mut result, &mut work, RESOURCE_REMOVE, reason);
+                    // The plan offered this removal, and the read just before it keeps it from being made (the draft is
+                    // not at rest, or the read could not be read): the run fails ("A change held at apply fails the run"
+                    // in `docs/13`).
+                    hold_removal(rp, &mut result, &mut work, reason);
                 } else if let (Some(Verdict::Forget(_)), Some(held)) = (
                     &verdict,
                     self.kept_forgets
@@ -2374,18 +2377,14 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
                         .map(|(_, reason)| reason.clone()),
                 ) {
                     // The project's configs were held for the winner this experiment rolled out: forgetting it must not
-                    // carry the rollback through.
-                    skip(&mut result, &mut work, RESOURCE_REMOVE, held);
+                    // carry the rollback through. The plan offered the forget, so the hold fails the run.
+                    hold_removal(rp, &mut result, &mut work, held);
                 } else if let (Some(Verdict::Forget(_)), Some(id)) = (&verdict, rp.id.as_deref()) {
                     // A config of the project that was not read and judged in this run (it could not be read, was doubted, or
                     // was believed absent) may undo the winner this experiment rolled out: the forget the plan offered is
                     // held, and the run fails ("A finished experiment is forgotten once its configs are judged" in `docs/13`).
                     if let Some(unread) = Box::pin(self.forget_unjudged(definition, id)).await {
-                        skip(&mut result, &mut work, RESOURCE_REMOVE, unread.clone());
-                        result.held.push(Skipped {
-                            name: RESOURCE_REMOVE.to_owned(),
-                            reason: unread,
-                        });
+                        hold_removal(rp, &mut result, &mut work, unread);
                     } else {
                         // The experiment is finished and Roblox keeps it: nothing is sent, the label is forgotten, and
                         // there is no warning, since nothing went wrong ("An item that is finished" in `docs/13`).
@@ -4014,6 +4013,19 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
                             .join(" "),
                     );
                 }
+                // The body was shaped from the read before the wait. A change made on Roblox during the wait (another
+                // version, an entry added or changed, other rules) is not in it, and the overwrite would take it away: held,
+                // nothing is sent, and a later run sends the call from a read that agrees ("The guard before every config
+                // write" in `docs/13`).
+                let moved =
+                    changed_between(definition, &blocked.property, (&sources, &later), address);
+                if !moved.is_empty() {
+                    return crate::blocked::Guarded::Held(crate::blocked::changed_in_wait_reason(
+                        blocked,
+                        (id, seconds),
+                        &moved,
+                    ));
+                }
             }
         }
         // The keys protected only because the guard's own survey failed or could not judge (every key, as the body must
@@ -4719,8 +4731,24 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
             // item as well, whose state is read after the create. A call whose guard is not met is held, with
             // the reason, and nothing is sent for it.
             if let Some(reason) = Box::pin(self.call_guard(definition, id, ctx, name)).await {
+                // The plan offered this call (a start, a completion), and the read just before it keeps it from being
+                // made: the run fails, as every change a hold found at apply keeps from being written does ("A change
+                // held at apply fails the run" in `docs/13`).
                 for property in calls.carried_by(name) {
-                    skip(result, work, property, reason.clone());
+                    // Only a change counts, not an input the call carries beside it (`completeWith`, `input-for`).
+                    let input = definition
+                        .property(property)
+                        .is_some_and(|def| def.input_for.is_some());
+                    if !input
+                        && values.iter().any(|(name, _)| name == property)
+                        && !result.held.iter().any(|held| held.name == *property)
+                    {
+                        result.held.push(Skipped {
+                            name: property.clone(),
+                            reason: reason.clone(),
+                        });
+                    }
+                    hold(result, work, property, reason.clone());
                 }
                 work.blocked = true;
                 note_unmade(&mut unmade, calls.carried_by(name));
@@ -6960,6 +6988,54 @@ fn record_held(rp: &ResourcePlan, work: &Work, from: usize, result: &mut Resourc
             reason: reason.clone(),
         });
     }
+}
+
+/// The removal the plan offered (the discard of a draft, or the forget of a finished experiment), kept from being made by
+/// a hold found at apply: it is skipped, and it is counted as held, so that the run fails, unless the plan showed that very
+/// hold (such a removal was approved as held).
+fn hold_removal(rp: &ResourcePlan, result: &mut ResourceResult, work: &mut Work, reason: String) {
+    let shown = rp.skipped.iter().any(|s| s.reason == reason)
+        || rp
+            .notes
+            .iter()
+            .any(|n| n.name == crate::plan::HELD_WRITE_NOTE && n.text == reason);
+    if !shown && !result.held.iter().any(|held| held.name == RESOURCE_REMOVE) {
+        result.held.push(Skipped {
+            name: RESOURCE_REMOVE.to_owned(),
+            reason: reason.clone(),
+        });
+    }
+    hold(result, work, RESOURCE_REMOVE, reason);
+}
+
+/// The properties of the item that are read from the same source as `property`, and read differently in the two reads: the
+/// read a call was shaped from and the one made after a wait. A property that one read gives and the other does not counts as
+/// different, and so does a version that moved.
+fn changed_between(
+    definition: &Definition,
+    property: &str,
+    (before, after): (&Sources, &Sources),
+    address: &str,
+) -> Vec<String> {
+    let Some(source) = definition
+        .property(property)
+        .and_then(|def| def.read.first())
+        .map(|read| read.source.as_str())
+    else {
+        return Vec::new();
+    };
+    definition
+        .properties
+        .iter()
+        .filter(|(_, def)| def.read.first().is_some_and(|read| read.source == source))
+        .filter(|(name, def)| {
+            let seen = |sources: &Sources| {
+                observe_property(name, def, sources, address, &mut Warnings::new())
+            };
+            seen(before) != seen(after)
+        })
+        .map(|(name, _)| name.clone())
+        .collect()
 }
 
 fn skip(result: &mut ResourceResult, work: &mut Work, name: &str, reason: String) {

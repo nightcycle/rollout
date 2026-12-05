@@ -1675,6 +1675,19 @@ The reading also named limits: the "Not covered" line on answers without the key
 
 Round 55's brief requires, for every hold it adds or changes, a test that follows the hold's own advice with every answer right and shows the hold ends with the project's values on Roblox.
 
+**Round 55** was committed at 05:51 on 2026-12-05 after the gate (4,633 tests). It fixes the rows above:
+- **The forget counts only a winner the config holds.** The forget gate counts a possible winner only where the live config holds its value, and holds the forget only if the project would put another value there or take the key away.
+- **A rules-only project never undoes a winner.** A project that sets no `entries` carries them whole, so it never counts as undoing one.
+- **A change during the wait holds the call.** After the ten-second missing-key confirmation, a later read that differs from the read the body was shaped from holds the call. Differences that count: entries, rules, order or `configVersion`.
+- **A skipped experiment write the plan offered now fails the run.** This covers:
+  - a removal whose read holds;
+  - the read just before a completion or a start;
+  - a forget held before a config write.
+
+Each hold that remains has a test. The test follows the hold's own advice with every answer right, and shows the hold ends with the project's values on Roblox.
+
+Round 55 accepts one limit, written into `docs/13`'s "Not covered" lines. A single wrong answer of a kind never seen can let a held forget go: a whole config read that lacks the winner's key, or holds another value at it.
+
 ## Tests
 
 ### Unit tests

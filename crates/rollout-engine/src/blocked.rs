@@ -668,6 +668,21 @@ pub(crate) fn lost_key_reason(
     )
 }
 
+/// Why a whole call is held because the read made after the ten-second wait (`blocked-by.confirm-empty-after`) differs from
+/// the read the call was shaped from, in the properties `moved` names: the config changed on Roblox during the wait, and the
+/// overwrite, built from the earlier read, would take the change away.
+pub(crate) fn changed_in_wait_reason(
+    blocked: &BlockedBy,
+    (id, seconds): (&str, u64),
+    moved: &[String],
+) -> String {
+    let text = blocked.kept.as_ref().map_or("", |kept| kept.text.as_str());
+    format!(
+        "held: the config {id} changed on Roblox during the wait; run again. The key a finished experiment's winner was published at was missing from the read that shaped the call, so rollout read the config again {seconds} seconds later, and that read differs from it in {}: the overwrite, built from the earlier read, would take away what changed. Nothing was sent. {text}",
+        name_list(moved)
+    )
+}
+
 /// Why a change is held when it cannot be told whether a finished experiment rolled out a winner: nothing is sent, so the
 /// project's value never goes over a winner that cannot be seen.
 pub(crate) fn unjudged_reason(
@@ -1998,28 +2013,26 @@ pub(crate) async fn judge_forgets<T: Transport, C: Clock>(
                     return Some(unread_forget_reason(blocked, id, &config.address, why));
                 }
             };
+            // A project that sets no `entries` carries them whole, as Roblox has them, so it cannot undo a winner
+            // ("A finished experiment is forgotten once its configs are judged" in `docs/13`).
             let asked_map = config
                 .desired
                 .iter()
                 .find(|(name, _)| *name == blocked.property)
-                .and_then(|(_, value)| value.as_object());
+                .and_then(|(_, value)| value.as_object())?;
+            // Judged as the config's own update is (`shape`): a possible winner counts only where the live config holds its
+            // value at its key, and it is undone when the project would put another value there, or take the key away.
             surveyed
                 .kept
                 .iter()
                 .filter(|winner| winner.id == *id)
                 .find_map(|winner| {
-                    let asked = asked_map
-                        .and_then(|map| map.get(&winner.key))
-                        .cloned()
-                        .unwrap_or(Value::Null);
-                    // A value the project sets that is not the winner's undoes it; a project that leaves the key out (or names
-                    // it `null`) asks for it to go, which undoes the winner only while the config still has a value there.
-                    let undone = if asked.is_null() {
-                        live.get(&winner.key).is_some_and(|have| !have.is_null())
-                    } else {
-                        !value_eq(&asked, &winner.value)
-                    };
-                    undone.then(|| kept_forget_reason(blocked, winner, &asked))
+                    let held = live
+                        .get(&winner.key)
+                        .is_some_and(|have| value_eq(have, &winner.value));
+                    let asked = asked_map.get(&winner.key).cloned().unwrap_or(Value::Null);
+                    (held && !value_eq(&asked, &winner.value))
+                        .then(|| kept_forget_reason(blocked, winner, &asked))
                 })
         });
         if let Some(reason) = reason {

@@ -1,6 +1,6 @@
 # Status
 
-Last updated: 2026-12-05 05:20
+Last updated: 2026-12-05 05:51
 
 ## Progress
 
@@ -51,7 +51,7 @@ The live results are in `docs/09-verification.md`.
 
 | Work | Implementer | Milestone | Started |
 |---|---|---|---|
-| Round 55: the forget gate judges what the config holds; the wait cannot lose a new entry; every skipped experiment write fails the run (the forty-fifth reading's findings) | Claude Sonnet | M8 | 05:20 |
+| Round 55 live on the sandbox (a baseline completion forgotten from a rules-only project) | Claude (director) | M8 | 05:51 |
 
 ## Next
 
@@ -118,6 +118,7 @@ Newest first. One line per handoff.
 
 | Date | Agent | What changed | For the next agent |
 |---|---|---|---|
+| 2026-12-05 05:51 | Claude (director) | Round 55 committed after the gate (4,633 tests): the forget gate judges what the config holds; a rules-only project never undoes a winner; a config that changed during the wait holds the call; every skipped experiment write the plan offered fails the run. | |
 | 2026-12-05 05:20 | Claude (director) | The forty-fifth reading: four blockers, three from round 54 (the forget gate holds for good when no variant or a losing one is in question, and for a rules-only project; the missing-key wait can lose an entry published during it); some experiment skips still exit 0. Repros run by the director. Round 55 started. | Three rounds running have brought a regression of their own; round 55 must show every hold it touches ends. |
 | 2026-12-05 04:38 | Claude (director) | An experiment's whole life on the sandbox with round 54 (life10): created running, completed with the winner kept by the project, forgotten through the new gate, config back to base; every step exit 0, then no changes. | life10 stays on Roblox, completed and unbound. |
 | 2026-12-05 04:34 | Claude (director) | Round 54 run on the sandbox (configs as before). The forty-fifth reading started; an experiment's whole life is being run on the sandbox. | |
