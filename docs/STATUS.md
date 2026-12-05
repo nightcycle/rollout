@@ -1,6 +1,6 @@
 # Status
 
-Last updated: 2026-12-04 21:17
+Last updated: 2026-12-04 21:38
 
 ## Progress
 
@@ -51,7 +51,7 @@ The live results are in `docs/09-verification.md`.
 
 | Work | Implementer | Milestone | Started |
 |---|---|---|---|
-| The fortieth reading, of round 49 before 0.7.0 | Claude Opus | M8 | 21:17 |
+| Round 50: a carried value is confirmed before an overwrite sends it (the fortieth reading's findings) | Claude Sonnet | M8 | 21:38 |
 
 ## Next
 
@@ -118,6 +118,7 @@ Newest first. One line per handoff.
 
 | Date | Agent | What changed | For the next agent |
 |---|---|---|---|
+| 2026-12-04 21:38 | Claude (director) | The fortieth reading: configs not fit for unattended use: one empty answer from Roblox at the carried read takes every rule or entry away (and, for eight repositories, at the plan's read, since 0.6.0). Repros run by the director. Round 50 started. | 0.6.0 has F2: a config managed for its entries only carries its rules from the plan's read. |
 | 2026-12-04 21:17 | Claude (director) | Round 49 run live (`docs/09`, "After round 49"): the dangling rule name converges, a rule with no tokens is skipped, a baseline winner beside its key goes. One read answered an empty config, not reproduced. The fortieth reading started. | The sandbox is back to its base project (`rulesOrder: []`); Roblox still has the dangling `rolloutRule`. Nine completed experiments stay on Roblox, unbound. |
 | 2026-12-04 21:13 | Claude (director) | Round 49 committed after the gate (4,505 tests): a completion of unknown outcome is a possible publication; every left-out companion carried fresh; `names-in` and `members-need` on the config's rules; a spec patch for the empty rule; a no-value publication protects nothing; the guard's failed read holds. | |
 | 2026-12-04 20:22 | Claude (director) | The thirty-ninth reading: the guard holds on every config write; five faults around it, one a blocker (a completion of unknown outcome records no publication). Repros run by the director. Round 49 started. | 0.7.0 waits for round 49. |

@@ -1492,6 +1492,16 @@ Round 49, committed at 21:13 on 2026-12-04 after the gate (4,505 tests, one run 
 
 What it settles: the dangling name converges, a rule with no tokens is skipped while the rest goes, and a baseline winner does not fail a change to its key. What it finds: one read answered an empty config. A guard's fresh read that answered so would show no winner, so the next reading is asked what rollout does with such a read. Not run live: a completion of unknown outcome (it cannot be forced), and a rule left out of the project carried from the read before the call.
 
+**The fortieth reading** (Claude Opus, of `46ea9c2` and `e20411b`, on a snapshot; 4,505 tests pass there, and the seventeen repros of the thirty-seventh to thirty-ninth readings now fail, so their findings are fixed) found round 49's fixes around experiments sound, and **configs not fit for unattended use**, because of the empty answer seen at 21:13:44. The director ran its ten repros at 21:37.
+
+| # | Finding | Harm | Round 50 |
+|---|---|---|---|
+| F1 | One empty answer at the read a whole call carries from is sent as the carried value: `rules: {}` or `entries: {}` in the overwrite, published, exit 0; a carried `null` leaves `entries` out. The guard checks only experiment keys | Every rule or every entry of a config taken away for every player | A carried value confirmed by a second read; an empty one held where the plan read members; a read whose version goes backwards unreadable |
+| F2 | For the eight repositories `blocked-by` does not name, the carried value is the plan's read (so since 0.6.0): a rule added after the plan is removed, and one empty answer at the plan's read takes the rules away | The same, in every other repository | Every repository carries from a fresh read |
+| F3 | `names-in` filters Roblox's order but not the project's: a project order naming a rule it lacks (as an import writes) never converges, and while an experiment runs it stops every deploy | A regression of round 49 | Symmetric |
+
+Read by read, the reading found that one to three empty answers in a row never sent `"1"` over a kept winner (each such run failed or held), and that a running experiment's key is never sent.
+
 ## Tests
 
 ### Unit tests
