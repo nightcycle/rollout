@@ -644,6 +644,25 @@ fn without_unset(live: &Value, desired: &Value, unset: &[Value]) -> Value {
     }
 }
 
+/// The members of a project's map that have nothing at the property's `members-need` pointer ("A rule with nothing in
+/// it" in `docs/13`), in the map's order: a missing, `null`, empty (text, list or mapping) value there is nothing. Empty
+/// when the property has no such need, or the value is not a map.
+pub fn hollow_members(property: &PropertyDef, value: &Value) -> Vec<String> {
+    let (Some(need), Value::Object(map)) = (&property.members_need, value) else {
+        return Vec::new();
+    };
+    map.iter()
+        .filter(|(_, member)| match member.pointer(&need.at) {
+            None | Some(Value::Null) => true,
+            Some(Value::String(text)) => text.is_empty(),
+            Some(Value::Array(items)) => items.is_empty(),
+            Some(Value::Object(inner)) => inner.is_empty(),
+            Some(_) => false,
+        })
+        .map(|(name, _)| name.clone())
+        .collect()
+}
+
 /// Judge a value the project sets against the property's `check` ("A rule a value must meet" in `docs/13`):
 /// `Err` is the message, which says what is wrong with the value and gives the rule's own reason. A `null` is no
 /// value, so it is never refused, and a value of a kind the rule is not about is left to the normalizing that

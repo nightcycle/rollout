@@ -684,6 +684,60 @@ pub(crate) fn parse_desired(
     Ok(out)
 }
 
+/// The values the project sets that are not sent because a member of a map has nothing in it that Roblox needs there
+/// (`members-need`, "A rule with nothing in it" in `docs/13`): the property, and each property it names to be held back
+/// with it, leave the desired values and are skips with the reason. The rest is what the plan goes on with, so that a
+/// call that carries them anyway takes them as Roblox has them, never as the project gives them.
+pub(crate) fn without_hollow(
+    definition: &Definition,
+    address: &str,
+    desired: &Desired,
+) -> (Desired, Vec<Skipped>) {
+    let mut held: Vec<(String, String)> = Vec::new();
+    for (name, value) in desired {
+        let Some(property) = definition.property(name) else {
+            continue;
+        };
+        let Some(need) = &property.members_need else {
+            continue;
+        };
+        let hollow = rollout_resources::hollow_members(property, value);
+        if hollow.is_empty() {
+            continue;
+        }
+        let list = hollow
+            .iter()
+            .map(|member| format!("`{member}`"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let reason = format!(
+            "{address}.{name} is not sent: {list} {} nothing at {}. {}",
+            if hollow.len() == 1 { "has" } else { "have" },
+            need.at,
+            need.text
+        );
+        for held_name in std::iter::once(name).chain(need.with.iter()) {
+            if !held.iter().any(|(already, _)| already == held_name) {
+                held.push((held_name.clone(), reason.clone()));
+            }
+        }
+    }
+    if held.is_empty() {
+        return (desired.clone(), Vec::new());
+    }
+    let kept: Desired = desired
+        .iter()
+        .filter(|(name, _)| !held.iter().any(|(held_name, _)| held_name == name))
+        .cloned()
+        .collect();
+    let skipped = held
+        .into_iter()
+        .filter(|(name, _)| desired.iter().any(|(set, _)| set == name))
+        .map(|(name, reason)| Skipped { name, reason })
+        .collect();
+    (kept, skipped)
+}
+
 /// Judge the values the plan would send against each property's `check` ("A rule a value must meet" in `docs/13`):
 /// every value a create or a replacement writes, and the value of each change of an update. A value equal to what
 /// Roblox has is no change and is sent by nothing, and a write that is held is not sent, so neither is judged. The
@@ -874,6 +928,9 @@ async fn plan_existing<T: Transport, C: Clock>(
     identify: Option<&str>,
     seals: &Seals<'_>,
 ) -> Result<Existing, EngineError> {
+    // A map with a member that has nothing Roblox needs in it is not sent, nor what goes with it.
+    let (kept_desired, hollow_skips) = without_hollow(definition, address, desired);
+    let desired = &kept_desired;
     // Hash files first, so a missing file stops the plan before any call.
     let mut files: BTreeMap<&str, FileCheck> = BTreeMap::new();
     for (name, value) in desired {
@@ -1051,7 +1108,7 @@ async fn plan_existing<T: Transport, C: Clock>(
     let gone = gone || gone_reason.is_some();
 
     let mut changes = Vec::new();
-    let mut skipped = Vec::new();
+    let mut skipped = hollow_skips;
     let mut notes: Vec<Note> = Vec::new();
     // What the project sets that commits money and whose live value is unknown.
     let mut unjudged: Vec<Skipped> = Vec::new();
@@ -1341,7 +1398,7 @@ async fn plan_existing<T: Transport, C: Clock>(
         loop {
             // A property the project leaves unset and Roblox gave no value for cannot be sent
             // along either: the apply would skip the change, so the plan does.
-            let mut unread = crate::companions::unread_names(&skipped);
+            let mut unread = crate::companions::unread_names(definition, &skipped, desired);
             unread.extend(unreadable.iter().cloned());
             let known = crate::companions::Known {
                 desired,
@@ -2070,6 +2127,9 @@ fn plan_create<T: Transport, C: Clock>(
     seals: &Seals<'_>,
 ) -> Result<ResourcePlan, EngineError> {
     seals.refuse_new_item(address)?;
+    // A map with a member that has nothing Roblox needs in it is not sent, nor what goes with it.
+    let (kept_desired, hollow_skips) = without_hollow(definition, address, desired);
+    let desired = &kept_desired;
     if definition.create.is_none() {
         return Ok(skipped_resource(
             definition,
@@ -2233,7 +2293,7 @@ fn plan_create<T: Transport, C: Clock>(
         id: id.map(str::to_owned),
         action: Action::Create,
         changes,
-        skipped: after.skipped,
+        skipped: hollow_skips.into_iter().chain(after.skipped).collect(),
         notes: after.notes,
         desired: desired.clone(),
         live: Vec::new(),

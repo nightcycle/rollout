@@ -15,10 +15,10 @@ use crate::round43_tests::{
 use crate::round48_tests::{apply_completion_routes, config_writes, published};
 
 /// Sets the tamper for a test, and takes it away when the test ends.
-struct Tamper;
+pub(crate) struct Tamper;
 
 impl Tamper {
-    fn set(target: &'static str, key: &'static str, value: Value) -> Self {
+    pub(crate) fn set(target: &'static str, key: &'static str, value: Value) -> Self {
         seam::TAMPER.with(|slot| {
             *slot.borrow_mut() = Some(Box::new(move |call| {
                 if call.target != target {
@@ -237,7 +237,7 @@ async fn the_guard_stops_a_call_that_puts_back_what_a_completion_in_this_run_pub
     let _tamper = Tamper::set("overwrite", "rolloutTest", json!("1"));
     let mut project = completing_project("2");
     project["configs"]["InExperienceConfig"] = json!({
-        "conditionalRules": {"rules": {"r1": {"condition": "x"}}, "rulesOrder": ["r1"]}
+        "conditionalRules": {"rules": {"r1": {"tokens": [{"operand": "x"}]}}, "rulesOrder": ["r1"]}
     });
     let applied = run_apply(&env, project, both_bound()).await;
     let one = result(&applied, ADDRESS);

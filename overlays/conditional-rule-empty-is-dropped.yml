@@ -1,0 +1,21 @@
+rollout-patch:
+  reason: >-
+    A live probe on 2026-12-04 (19:55, "After round 48" in docs/09-verification.md) showed that a rule
+    `{ "tokens": [] }`, which the document calls "an explicit empty rule", is not kept: the overwrite and its
+    publish dropped it from `rules` and left its name in `rulesOrder`, and neither an overwrite with `rules: {}`
+    and `rulesOrder: []` nor one with no `conditionalRules` (the document: "When omitted on overwrite, all
+    published conditional rules are cleared") took that name away; the second one's publish was refused as
+    EmptyDraft. Only the description of `rules` is corrected here, to say what was seen. No definition reads the
+    description; rollout sends no rule without tokens (`members-need` on `conditionalRules.rules`) and leaves a
+    name with no rule behind it out of the order it compares (`names-in` on `conditionalRules.rulesOrder`).
+  verified: 2026-12-04
+
+spec:
+  components:
+    schemas:
+      ConditionalRulesPayload:
+        properties:
+          rules:
+            description: >-
+              RPN rules keyed by condition id. On `draft:overwrite`, omitting a rule id that exists on published removes that rule; JSON `null` tombstones.
+              A rule `{ "tokens": [] }` is not kept as an explicit empty rule: seen live on 2026-12-04, it was dropped from `rules` and its id stayed in `rulesOrder`.

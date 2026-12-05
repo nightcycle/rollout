@@ -330,9 +330,33 @@ pub(crate) fn together(
     Ok(group)
 }
 
-/// The names of the properties of a plan's skips: the ones whose live value is not known.
-pub(crate) fn unread_names(plan_skipped: &[crate::plan::Skipped]) -> Vec<String> {
-    plan_skipped.iter().map(|s| s.name.clone()).collect()
+/// The names of the properties of a plan's skips: the ones whose live value is not known. The one exception is a
+/// property `plan::without_hollow` left out of the project's values for a `members-need` (the property that has the need,
+/// or one it names under `with`, and not among `desired`): its live value was read, and what a call carries for it is that
+/// value. Any other skip, whatever its name, is unread.
+pub(crate) fn unread_names(
+    definition: &Definition,
+    plan_skipped: &[crate::plan::Skipped],
+    desired: &[(String, Value)],
+) -> Vec<String> {
+    plan_skipped
+        .iter()
+        .filter(|s| {
+            desired.iter().any(|(name, _)| *name == s.name)
+                || !held_for_members(definition, &s.name)
+        })
+        .map(|s| s.name.clone())
+        .collect()
+}
+
+/// Whether `name` is a property with a `members-need`, or one that a `members-need` holds back with it.
+fn held_for_members(definition: &Definition, name: &str) -> bool {
+    definition.properties.iter().any(|(own, property)| {
+        property
+            .members_need
+            .as_ref()
+            .is_some_and(|need| own == name || need.with.iter().any(|with| with == name))
+    })
 }
 
 /// Where the value a change takes along comes from.
@@ -385,7 +409,7 @@ pub(crate) fn sent_values_with(
     if plan.action != Action::Update {
         return Vec::new();
     }
-    let unread = unread_names(&plan.skipped);
+    let unread = unread_names(definition, &plan.skipped, &plan.desired);
     let known = Known {
         desired: &plan.desired,
         live: &plan.live,
@@ -437,7 +461,7 @@ pub fn sent_along(definition: &Definition, plan: &ResourcePlan) -> Vec<(usize, V
     if plan.action != Action::Update {
         return Vec::new();
     }
-    let unread = unread_names(&plan.skipped);
+    let unread = unread_names(definition, &plan.skipped, &plan.desired);
     let known = Known {
         desired: &plan.desired,
         live: &plan.live,

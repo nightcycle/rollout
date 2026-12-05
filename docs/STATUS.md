@@ -1,6 +1,6 @@
 # Status
 
-Last updated: 2026-12-04 20:22
+Last updated: 2026-12-04 21:13
 
 ## Progress
 
@@ -51,7 +51,7 @@ The live results are in `docs/09-verification.md`.
 
 | Work | Implementer | Milestone | Started |
 |---|---|---|---|
-| Round 49: around the guard (a completion of unknown outcome; carried rules; a dangling rule name; the thirty-ninth reading's findings) | Claude Sonnet | M8 | 20:22 |
+| Round 49 live on the sandbox (the dangling rule name; a rule with no tokens; a baseline winner beside its key) | Claude (director) | M8 | 21:13 |
 
 ## Next
 
@@ -118,6 +118,7 @@ Newest first. One line per handoff.
 
 | Date | Agent | What changed | For the next agent |
 |---|---|---|---|
+| 2026-12-04 21:13 | Claude (director) | Round 49 committed after the gate (4,505 tests): a completion of unknown outcome is a possible publication; every left-out companion carried fresh; `names-in` and `members-need` on the config's rules; a spec patch for the empty rule; a no-value publication protects nothing; the guard's failed read holds. | |
 | 2026-12-04 20:22 | Claude (director) | The thirty-ninth reading: the guard holds on every config write; five faults around it, one a blocker (a completion of unknown outcome records no publication). Repros run by the director. Round 49 started. | 0.7.0 waits for round 49. |
 | 2026-12-04 19:58 | Claude (director) | Round 48 run live (`docs/09`, "After round 48"): a rules-only config beside a completion in one apply carried the winner from the read just before the call. Found: Roblox drops an empty rule but keeps its name in `rulesOrder`, and nothing documented clears it. The thirty-ninth reading started. | A spec patch is owed for the empty rule (`ConditionalRulesPayload.rules`). Whether `rules: {}` clears a real rule is untested. The sandbox's base project names `rolloutRule` in its `rulesOrder`. Eight completed experiments stay on Roblox, unbound. |
 | 2026-12-04 19:53 | Claude (director) | Round 48 committed after the gate (4,478 tests): one guard just before every config write; carried `entries` from a fresh read; a partial list fails closed; only a forget held for an unjudged winner; a held skip listed once. | |

@@ -1478,6 +1478,8 @@ What it settles: **a carried `entries` beside a completion in the same apply kee
 | 4 | A baseline winner ("defers to the one published") is protected with no value, so the guard fails a change the plan approved | A false failure | No value, no protection |
 | 5 | A list failure at the guard fails an item that the same failure in the judgement only holds | A false failure | Held, not failed |
 
+Round 49, committed at 21:13 on 2026-12-04 after the gate (4,505 tests, one run of six minutes), fixes the five rows above: a move that carries a `translate.publishes` input and ends with an outcome that is not known (an `unknown-when` error, a 5xx, a poll that gave up) is recorded as a possible publication, so the guard holds the config until the winner shows; every whole companion the project leaves out is carried from the read just before the call; `names-in` on `conditionalRules.rulesOrder` leaves out of the comparison a name with no rule behind it in the same read; `members-need` on `conditionalRules.rules` skips a rule with nothing at `/tokens` (a skip, not a held write), and only those skips are left out of a call's unread companions; a publication with no value protects nothing; a key protected only because the guard's own survey failed holds the item. A spec patch, `overlays/conditional-rule-empty-is-dropped.yml`, corrects the description of `ConditionalRulesPayload.rules`. Twelve of its fourteen engine tests failed on the code before it; the two narrowing tests failed against its first, wider filter.
+
 ## Tests
 
 ### Unit tests

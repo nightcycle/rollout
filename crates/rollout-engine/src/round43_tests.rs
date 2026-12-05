@@ -471,7 +471,7 @@ pub(crate) async fn a_change_to_the_rules_is_held_while_an_experiment_runs() {
     running_experiment(&env);
     let project = json!({"configs": {"InExperienceConfig": {
         "entries": LIVE(),
-        "conditionalRules": {"rules": {"r": {"tokens": []}}, "rulesOrder": ["r"]}
+        "conditionalRules": {"rules": {"r": {"tokens": [{"operand": "x"}]}}, "rulesOrder": ["r"]}
     }}});
     let one = run_plan(&env, project.clone(), &state()).await;
     let config = planned(&one, ADDRESS);

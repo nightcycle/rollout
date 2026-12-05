@@ -613,6 +613,7 @@ fn builtins_load_and_every_one_changes_the_embedded_spec() {
         [
             "analytics-alert-create-required",
             "asset-create-required",
+            "conditional-rule-empty-is-dropped",
             "config-revision-skip-does-not-page",
             "event-create-required",
             "experiment-state-filter-not-deleted",
@@ -629,6 +630,7 @@ fn builtins_load_and_every_one_changes_the_embedded_spec() {
         let verified = if overlay.name.ends_with("-create-required") {
             None
         } else if overlay.name == "config-revision-skip-does-not-page"
+            || overlay.name == "conditional-rule-empty-is-dropped"
             || overlay.name == "experiment-state-filter-not-deleted"
         {
             Some("2026-12-04")
@@ -652,6 +654,7 @@ fn builtins_load_and_every_one_changes_the_embedded_spec() {
     // It changes a model two responses share, and no operation's own entry.
     assert_eq!(changed("analytics-alert-create-required"), Some(1));
     assert_eq!(changed("asset-create-required"), Some(1));
+    assert_eq!(changed("conditional-rule-empty-is-dropped"), Some(0));
     assert_eq!(changed("config-revision-skip-does-not-page"), Some(1));
     assert_eq!(changed("event-create-required"), Some(1));
     assert_eq!(changed("experiment-state-filter-not-deleted"), Some(1));

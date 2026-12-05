@@ -23,14 +23,15 @@ pub use contract::{ContractProblem, validate, validate_blocked_by};
 pub use definition::{
     AsList, BlockedBy, CharClass, DEFAULT_OBSERVED_PAGES, Definition, DefinitionError,
     DraftCompare, EnumValue, FixedLabel, GoneWhen, Grade, IdPart, ImportSource, KeptWinner,
-    LabelRule, ListDef, ListId, Money, ObservedDef, OffsetPage, OnePage, PageDef, ParamValue,
-    PropertyDef, PropertyKind, Publishes, ReadRef, ScopeDef, SourceDef, Translate, Unlisted,
-    ValueRule, Verified, WriteGuard, filtered_by_list, filters_the_project_sets,
+    LabelRule, ListDef, ListId, MembersNeed, Money, ObservedDef, OffsetPage, OnePage, PageDef,
+    ParamValue, PropertyDef, PropertyKind, Publishes, ReadRef, ScopeDef, SourceDef, Translate,
+    Unlisted, ValueRule, Verified, WriteGuard, filtered_by_list, filters_the_project_sets,
     list_filters_resolve, list_item_matches, unlisted_values,
 };
 pub use desired::{
-    Difference, add_only_extra, canonical_uuid, check_desired, compare, is_variable_name,
-    merge_extra, normalize_desired, normalize_observed, sealed_variable, value_eq,
+    Difference, add_only_extra, canonical_uuid, check_desired, compare, hollow_members,
+    is_variable_name, merge_extra, normalize_desired, normalize_observed, sealed_variable,
+    value_eq,
 };
 pub use helpers::{
     ContextValues, FreshValue, GroupPlace, ParamContext, context_sources, create_names_in_params,
@@ -125,6 +126,8 @@ mod read_only_note_tests;
 mod remove_404_tests;
 #[cfg(test)]
 mod required_tests;
+#[cfg(test)]
+mod round49_tests;
 #[cfg(test)]
 mod scheduled_tests;
 #[cfg(test)]

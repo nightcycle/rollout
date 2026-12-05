@@ -580,6 +580,7 @@ fn stale_builtin_overlays_are_listed_in_json_and_body() {
         json!([
             "analytics-alert-create-required",
             "asset-create-required",
+            "conditional-rule-empty-is-dropped",
             "config-revision-skip-does-not-page",
             "event-create-required",
             "experiment-state-filter-not-deleted",
@@ -592,6 +593,7 @@ fn stale_builtin_overlays_are_listed_in_json_and_body() {
     let body = report["body"].as_str().unwrap();
     assert!(body.contains("- analytics-alert-create-required: can be deleted"));
     assert!(body.contains("- asset-create-required: can be deleted"));
+    assert!(body.contains("- conditional-rule-empty-is-dropped: can be deleted"));
     assert!(body.contains("- config-revision-skip-does-not-page: can be deleted"));
     assert!(body.contains("- event-create-required: can be deleted"));
     assert!(body.contains("- experiment-state-filter-not-deleted: can be deleted"));

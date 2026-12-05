@@ -79,7 +79,7 @@ fn running_project(config_value: &str) -> Value {
 
 fn with_rules(mut project: Value) -> Value {
     project["configs"]["InExperienceConfig"]["conditionalRules"] =
-        json!({"rules": {"r1": {"condition": "x"}}, "rulesOrder": ["r1"]});
+        json!({"rules": {"r1": {"tokens": [{"operand": "x"}]}}, "rulesOrder": ["r1"]});
     project
 }
 

@@ -1474,6 +1474,11 @@ pub(crate) fn protections(
         }
     }
     for made in made {
+        // A publication with no value (a baseline winner, which "defers to the one published") puts nothing in the map:
+        // there is nothing to keep, and nothing for the read to show.
+        if made.value.is_none() {
+            continue;
+        }
         out.push(Protection {
             key: made.key.clone(),
             why: format!("the completion of {} in this run published it", made.by),
@@ -1555,6 +1560,23 @@ pub(crate) fn guard_entries(
             not_yet.join("; ")
         ));
     }
+    let broken = broken_keys(protected, fresh, (sent, whole));
+    if broken.is_empty() {
+        return Guarded::Clear;
+    }
+    Guarded::Breaks(format!(
+        "the write to {id} would have sent {}; nothing was sent. Roblox's value stands for a key a running experiment uses or a winner a completion rolled out; run plan again to see what the project holds.",
+        broken.join("; and ")
+    ))
+}
+
+/// Each protected key the body would send with another value than `fresh` holds, as a clause saying so (`key (why) as
+/// the value where Roblox has the other`). A key a partial call does not name is left as it is.
+pub(crate) fn broken_keys(
+    protected: &[Protection],
+    fresh: &Map<String, Value>,
+    (sent, whole): (Option<&Value>, bool),
+) -> Vec<String> {
     let sent_map = sent.and_then(Value::as_object);
     let mut broken: Vec<String> = Vec::new();
     for protection in protected {
@@ -1580,13 +1602,7 @@ pub(crate) fn guard_entries(
             ));
         }
     }
-    if broken.is_empty() {
-        return Guarded::Clear;
-    }
-    Guarded::Breaks(format!(
-        "the write to {id} would have sent {}; nothing was sent. Roblox's value stands for a key a running experiment uses or a winner a completion rolled out; run plan again to see what the project holds.",
-        broken.join("; and ")
-    ))
+    broken
 }
 
 /// Say, for each update of the blocked kind whose whole call carries the entries without the project setting them (a

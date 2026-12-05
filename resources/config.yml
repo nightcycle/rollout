@@ -203,6 +203,16 @@ properties:
     default: {}
     verified: verified
     type: json
+    # Seen live on 2026-12-04 (19:55, "After round 48"): a rule `{ tokens: [] }`, which the spec calls "an explicit empty rule",
+    # was dropped from `rules` by the overwrite and its name kept in `rulesOrder`, and nothing documented takes that name
+    # away (the overwrite with `rules: {}` and `rulesOrder: []`, and the one with no `conditionalRules`, both left it). So a
+    # rule with no tokens is not sent, and neither are the rules and the order that name it: the item says why and the
+    # project gives the rule tokens or takes it out. A rule with tokens that Roblox keeps was not tried live either way
+    # round: "emptying real rules" is not verified.
+    members-need:
+      at: /tokens
+      text: "Roblox drops a rule with no tokens and keeps its name in the order; give it tokens or take it out (seen live, 2026-12-04: a rule { tokens: [] } was dropped from rules by the overwrite and its name stayed in rulesOrder, and nothing documented takes that name away)"
+      with: [conditionalRules.rulesOrder]
     read: published:/conditionalRules/rules
     write: [create:/conditionalRules/rules, overwrite:/conditionalRules/rules]
   conditionalRules.rulesOrder:
@@ -210,6 +220,10 @@ properties:
     default: []
     verified: verified
     type: json
+    # A name in Roblox's order that names no rule in the same read is not part of the order: Roblox's own publish leaves it
+    # out (seen live on 2026-12-04, "After round 48": a draft whose order differed from the published one only by that name
+    # was refused as `EmptyDraft`, "no changes"), so it is no change, and the project's `rulesOrder: []` is as Roblox has it.
+    names-in: published:/conditionalRules/rules
     read: published:/conditionalRules/rulesOrder
     write: [create:/conditionalRules/rulesOrder, overwrite:/conditionalRules/rulesOrder]
   configVersion:

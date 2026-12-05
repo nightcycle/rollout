@@ -227,6 +227,7 @@ pub fn observe_scheduled(
         probe.omitted_when_unset = true;
         probe.omitted_at = None;
         probe.each = None;
+        probe.names_in = None;
         probe
     };
     let value = match observe_property(
@@ -335,6 +336,12 @@ fn observe_with(
             }
         }
     };
+    let lookup = match lookup {
+        Lookup::Known(Value::Array(items)) if property.names_in.is_some() => {
+            Lookup::Known(Value::Array(keep_named(property, items, sources)))
+        }
+        other => other,
+    };
     if !lookup.is_known() {
         warnings.extend(pending_warnings);
         *warned = pending_warned;
@@ -346,6 +353,31 @@ fn observe_with(
             Some(default) => (Observed::Known(default.clone()), true),
             None => (Observed::Absent, false),
         },
+    }
+}
+
+/// A list of names read from Roblox, less each name that names nothing in the same response ("A name with nothing behind
+/// it" in `docs/13`): the members of the object at the property's `names-in` pointer are what the names must be among,
+/// and a pointer that reaches nothing or `null` is an object with no members. An element that is not text is kept as it
+/// is. When the object cannot be read (its source failed, or what is there is not an object) the list is kept as Roblox
+/// gave it: that is the object's own property to warn of, and one damaged field makes only its own property unknown.
+fn keep_named(property: &PropertyDef, items: Vec<Value>, sources: &Sources) -> Vec<Value> {
+    let Some(reference) = &property.names_in else {
+        return items;
+    };
+    let (Some(root), Ok(pointer)) = (
+        sources.get(&reference.source),
+        sources.resolve(&reference.pointer),
+    ) else {
+        return items;
+    };
+    match root.pointer(&pointer) {
+        None | Some(Value::Null) => items.into_iter().filter(|v| !v.is_string()).collect(),
+        Some(Value::Object(map)) => items
+            .into_iter()
+            .filter(|item| item.as_str().is_none_or(|name| map.contains_key(name)))
+            .collect(),
+        Some(_) => items,
     }
 }
 

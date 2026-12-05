@@ -26,7 +26,7 @@ pub(crate) fn published(entries: Value) -> Value {
 
 fn rules_only(mut project: Value) -> Value {
     project["configs"]["InExperienceConfig"] = json!({
-        "conditionalRules": {"rules": {"r1": {"condition": "x"}}, "rulesOrder": ["r1"]}
+        "conditionalRules": {"rules": {"r1": {"tokens": [{"operand": "x"}]}}, "rulesOrder": ["r1"]}
     });
     project
 }
@@ -341,7 +341,7 @@ async fn r48_an_unjudged_experiment_does_not_hide_a_running_experiments_hold_on_
     let mut project = without_complete_with(completing_project("1"));
     project["configs"]["InExperienceConfig"] = json!({
         "entries": {"rolloutTest": "1", "probe": "a"},
-        "conditionalRules": {"rules": {"r1": {"condition": "x"}}, "rulesOrder": ["r1"]}
+        "conditionalRules": {"rules": {"r1": {"tokens": [{"operand": "x"}]}}, "rulesOrder": ["r1"]}
     });
     let one = run_plan(&env, project.clone(), &both_bound()).await;
     let config = planned(&one, ADDRESS);

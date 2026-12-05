@@ -640,6 +640,13 @@ pub struct PropertyDef {
     /// Roblox assigns" in `docs/13`), as paths within an item (`variantMeta/variantId`): when the project leaves one
     /// out of an item, what Roblox has for it, whatever it is, is no change.
     pub assigned: Vec<String>,
+    /// A `json` list of names whose elements are kept only while the same read still has what they name ("A name with
+    /// nothing behind it" in `docs/13`): an element that names no member of the object at this pointer (of a source the
+    /// property reads, so the same response) is left out of what is read, as Roblox's own publish leaves it out.
+    pub names_in: Option<ReadRef>,
+    /// What each member of this `json` map must have to be sent ("A rule with nothing in it" in `docs/13`): a project
+    /// value with a member that lacks it is not sent, and neither is any property it names.
+    pub members_need: Option<MembersNeed>,
     /// What the value must be before it is sent ("A rule a value must meet" in `docs/13`), judged
     /// for a value the plan would send (a create, or a value that differs from Roblox's), not for one equal to what Roblox has.
     pub check: Option<ValueRule>,
@@ -3791,6 +3798,10 @@ fn parse_property(
     let unset_is_value = o.raw("unset-is");
     let assigned_loc = o.at("assigned");
     let assigned_value = o.raw("assigned");
+    let members_need_loc = o.at("members-need");
+    let members_need_value = o.raw("members-need");
+    let names_in_loc = o.at("names-in");
+    let names_in_value = o.raw("names-in");
     let check_loc = o.at("check");
     let check_value = o.raw("check");
     let merge_loc = o.at("merge");
@@ -4153,6 +4164,52 @@ fn parse_property(
             parse_assigned(v, &assigned_loc)?
         }
     };
+    let names_in = match names_in_value {
+        None => None,
+        Some(v) => {
+            if !matches!(kind, PropertyKind::Json) {
+                return invalid(
+                    names_in_loc,
+                    "`names-in` is only allowed on a `json` property",
+                );
+            }
+            if merge || add_only {
+                return invalid(
+                    names_in_loc,
+                    "`names-in` is for a value compared whole: a property that is `merge` or `add-only` is compared another way",
+                );
+            }
+            let reference = read_ref_value(v, &names_in_loc, false)?;
+            if !read.iter().any(|r| r.source == reference.source) {
+                return invalid(
+                    names_in_loc,
+                    format!(
+                        "`names-in` is the object in the same read as the list, and `{}` is not a source this property reads",
+                        reference.source
+                    ),
+                );
+            }
+            Some(reference)
+        }
+    };
+    let members_need = match members_need_value {
+        None => None,
+        Some(v) => {
+            if !matches!(kind, PropertyKind::Json) {
+                return invalid(
+                    members_need_loc,
+                    "`members-need` is only allowed on a `json` property",
+                );
+            }
+            if write.is_empty() {
+                return invalid(
+                    members_need_loc,
+                    "`members-need` is about a value the project writes, and this property has no write",
+                );
+            }
+            Some(parse_members_need(v, &members_need_loc)?)
+        }
+    };
     let check = match check_value {
         None => None,
         Some(v) => {
@@ -4410,6 +4467,8 @@ fn parse_property(
         text_elements,
         unset_is,
         assigned,
+        names_in,
+        members_need,
         check,
         merge,
         scheduled,
@@ -5068,6 +5127,63 @@ fn parse_unset_is(value: &Value, loc: &str) -> Parsed<Vec<Value>> {
         }
     }
     Ok(items.clone())
+}
+
+/// What each member of a `json` map must have to be sent ("A rule with nothing in it" in `docs/13`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct MembersNeed {
+    /// Where in each member the value must be, a pointer: a missing, `null` or empty value there is nothing.
+    pub at: String,
+    /// Why Roblox drops such a member, in the words of whoever saw it: the reason of the skip.
+    pub text: String,
+    /// The other properties that are not sent while this one is not (the names that refer to the members).
+    pub with: Vec<String>,
+}
+
+fn parse_members_need(value: &Value, loc: &str) -> Parsed<MembersNeed> {
+    let mut o = Obj::new(value, loc)?;
+    let at_loc = o.at("at");
+    let at = o.required_pointer("at")?;
+    let text = o.required_string("text")?;
+    let with_loc = o.at("with");
+    let with_value = o.raw("with");
+    o.finish()?;
+    if at.is_empty() {
+        return invalid(
+            at_loc,
+            "`at` must name a field of each member, not the member itself",
+        );
+    }
+    let mut with = Vec::new();
+    match with_value {
+        None => {}
+        Some(Value::Array(items)) => {
+            for item in items {
+                match item {
+                    Value::String(name) if !name.is_empty() => with.push(name.clone()),
+                    other => {
+                        return invalid(
+                            with_loc,
+                            format!(
+                                "expected a property name as text; found {}",
+                                describe(other)
+                            ),
+                        );
+                    }
+                }
+            }
+        }
+        Some(other) => {
+            return invalid(
+                with_loc,
+                format!(
+                    "expected a list of property names; found {}",
+                    describe(other)
+                ),
+            );
+        }
+    }
+    Ok(MembersNeed { at, text, with })
 }
 
 /// The members of each item of a `json` list that Roblox assigns ("Members Roblox assigns" in `docs/13`): a list of

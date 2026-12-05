@@ -2203,7 +2203,7 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
                             &mut work,
                         ))
                         .await;
-                        let mut unread = unread_names(&rp.skipped);
+                        let mut unread = unread_names(definition, &rp.skipped, &rp.desired);
                         let mut live = match &guard {
                             Some((_, sources)) => {
                                 self.fresh_live(definition, rp, sources, &mut unread)
@@ -3398,10 +3398,11 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
         }
     }
 
-    /// What a whole call carries beside the entries, when the project leaves the entries out of what it manages (a
-    /// config managed for its rules only), is what Roblox has just before the call, read now: the plan's read may be old
-    /// (a completion in this apply has published into the map since). A read that cannot be made leaves the value
-    /// unread, which holds the call.
+    /// What a whole call carries beside what changes, when the project leaves it out of what it manages (the entries of a
+    /// config managed for its rules only, the rules of one managed for its entries only), is what Roblox has just before
+    /// the call, read now in one read: the plan's read may be old (a completion in this apply has published into the map
+    /// since, a person added a rule while the prompt waited). A property that cannot be read is left unread, which holds
+    /// the call.
     async fn carry_fresh(
         &mut self,
         definition: &Definition,
@@ -3415,24 +3416,47 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
         let Some(blocked) = crate::blocked::applies(definition, id) else {
             return;
         };
-        let property = &blocked.property;
-        let named = |list: &[(String, Value)]| list.iter().any(|(name, _)| name == property);
-        if named(values) || named(safe) || named(&rp.desired) {
+        let named = |list: &[(String, Value)], name: &str| list.iter().any(|(n, _)| n == name);
+        let mut carried: Vec<String> = Vec::new();
+        for (name, _) in values {
+            for companion in crate::companions::whole_companions(definition, name) {
+                let readable = definition.property(&companion).is_some_and(|property| {
+                    !property.read.is_empty() && !matches!(property.kind, PropertyKind::File { .. })
+                });
+                if readable
+                    && !carried.contains(&companion)
+                    && !named(values, &companion)
+                    && !named(safe, &companion)
+                    && !named(&rp.desired, &companion)
+                {
+                    carried.push(companion);
+                }
+            }
+        }
+        if carried.is_empty() {
             return;
         }
-        let carried = values.iter().any(|(name, _)| {
-            crate::companions::whole_companions(definition, name).contains(property)
-        });
-        if !carried {
-            return;
-        }
-        let now = Box::pin(self.entries_now(definition, (rp, id, ctx), property)).await;
-        live.retain(|(name, _)| name != property);
-        unread.retain(|name| name != property);
-        match now {
-            Some(Some(map)) => live.push((property.clone(), Value::Object(map))),
-            Some(None) => {}
-            None => unread.push(property.clone()),
+        let names: Vec<&str> = carried.iter().map(String::as_str).collect();
+        let sources = Box::pin(self.read_again(definition, id, ctx, &names)).await;
+        for name in &carried {
+            let observed = match definition.property(name) {
+                Some(property) => {
+                    observe_property(name, property, &sources, &rp.address, &mut self.warnings)
+                }
+                None => Observed::Unknown,
+            };
+            live.retain(|(have, _)| have != name);
+            unread.retain(|have| have != name);
+            match observed {
+                Observed::Known(Value::Null) | Observed::Absent => {}
+                // The map the guard keeps keys of must be a map.
+                Observed::Known(value)
+                    if *name != blocked.property || matches!(value, Value::Object(_)) =>
+                {
+                    live.push((name.clone(), value));
+                }
+                _ => unread.push(name.clone()),
+            }
         }
     }
 
@@ -3532,15 +3556,31 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
                     && made.property == blocked.property
             })
             .collect();
-        let mut protected = crate::blocked::protections((&blockers, &winners, &made), &fresh);
-        if let Some(why) = unknown {
-            for each in crate::blocked::everything_protected(&fresh, sent.as_ref(), &why) {
-                if !protected.iter().any(|have| have.key == each.key) {
-                    protected.push(each);
-                }
-            }
+        let protected = crate::blocked::protections((&blockers, &winners, &made), &fresh);
+        // The keys protected for a reason that is known come first: a body that breaks one of them fails the item.
+        let judged = crate::blocked::guard_entries(&protected, &fresh, (sent.as_ref(), whole), id);
+        if judged != crate::blocked::Guarded::Clear {
+            return judged;
         }
-        crate::blocked::guard_entries(&protected, &fresh, (sent.as_ref(), whole), id)
+        // The keys protected only because the guard's own survey failed or could not judge (every key, as the body must
+        // equal what Roblox has): a body that breaks one of those is held, as the judgement before the call holds, and not
+        // failed: Roblox did not answer, and nothing is wrong with the body that a later run will not settle.
+        let Some(why) = unknown else {
+            return crate::blocked::Guarded::Clear;
+        };
+        let extra: Vec<crate::blocked::Protection> =
+            crate::blocked::everything_protected(&fresh, sent.as_ref(), &why)
+                .into_iter()
+                .filter(|each| !protected.iter().any(|have| have.key == each.key))
+                .collect();
+        let broken = crate::blocked::broken_keys(&extra, &fresh, (sent.as_ref(), whole));
+        if broken.is_empty() {
+            return crate::blocked::Guarded::Clear;
+        }
+        crate::blocked::Guarded::Held(format!(
+            "held: {why}, so rollout cannot tell which keys it must leave as Roblox has them, and the write to {id} would have sent {}; nothing was sent for {id}; run again when Roblox answers.",
+            broken.join("; and ")
+        ))
     }
 
     /// A finished experiment's winner cannot be judged (`ids` and `why`): a change to the entries is held, with whatever
@@ -4339,7 +4379,12 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
                     work.blocked = true;
                     note_unmade(&mut unmade, &call.properties);
                 }
-                Sent::Failed(message, _, _) => {
+                Sent::Failed(message, _, fate) => {
+                    // A call that publishes an entry and was sent with an outcome that is not known may have
+                    // published it: the guard holds the config for this run until its read shows the winner.
+                    if matches!(fate, Fate::Unknown | Fate::Open) {
+                        self.record_possible(definition, &call, values, &known);
+                    }
                     fail(
                         result,
                         work,
@@ -4348,6 +4393,35 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
                     calls.stopped_at(at, &mut unmade, &unjudged, result, work);
                     return;
                 }
+            }
+        }
+    }
+
+    /// A call that was sent and whose outcome is not known (`Fate::Unknown` or `Fate::Open`) and that carries a value
+    /// that publishes an entry (`translate.publishes`) is recorded as a publication, as a call that was made is: Roblox
+    /// may have done it, and the guard keeps the key as Roblox has it until its read shows the winner's value. A call
+    /// that Roblox said failed for certain records nothing.
+    fn record_possible(
+        &mut self,
+        definition: &Definition,
+        call: &WriteCall,
+        values: &[(String, Value)],
+        known: &Known<'_>,
+    ) {
+        let desired: crate::plan::Desired = known.desired.to_vec();
+        for (name, to) in values {
+            if !call.properties.contains(name) {
+                continue;
+            }
+            for found in crate::plan::publications(definition, (name, to), (&desired, known.live)) {
+                self.published.push(crate::blocked::Made {
+                    kind: found.publishes.kind,
+                    label: found.publishes.label,
+                    property: found.publishes.property,
+                    key: found.key,
+                    value: found.value,
+                    by: known.address.to_owned(),
+                });
             }
         }
     }

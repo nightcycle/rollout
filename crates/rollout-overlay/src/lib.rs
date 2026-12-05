@@ -234,6 +234,10 @@ const BUILTIN: &[(&str, &str)] = &[
         include_str!("../../../overlays/config-revision-skip-does-not-page.yml"),
     ),
     (
+        "conditional-rule-empty-is-dropped.yml",
+        include_str!("../../../overlays/conditional-rule-empty-is-dropped.yml"),
+    ),
+    (
         "event-create-required.yml",
         include_str!("../../../overlays/event-create-required.yml"),
     ),

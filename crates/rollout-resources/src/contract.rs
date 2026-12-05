@@ -586,6 +586,8 @@ impl Checker<'_> {
             self.check_text_elements(name, property);
             self.check_unset_is(name, property);
             self.check_assigned(name, property);
+            self.check_names_in(name, property);
+            self.check_members_need(name, property);
             self.check_value_rule(name, property);
             self.check_recreate(name, property);
             self.check_sealed(name, property);
@@ -1211,6 +1213,82 @@ impl Checker<'_> {
                 &loc,
                 format!("`{path}` is not a path within an item (names joined by `/`, none empty)"),
             );
+        }
+    }
+
+    /// `names-in` is for a `json` list compared whole ("A name with nothing behind it" in `docs/13`), read from the
+    /// same response as the object it points into, and the pointer is in the response schema. Loading says the same
+    /// of the shape; this is for a definition built another way, and the only check of the pointer.
+    fn check_names_in(&mut self, name: &str, property: &crate::definition::PropertyDef) {
+        let Some(reference) = &property.names_in else {
+            return;
+        };
+        let loc = format!("properties.{name}.names-in");
+        if !matches!(property.kind, crate::definition::PropertyKind::Json) {
+            self.problem(
+                "bad-read",
+                &loc,
+                "`names-in` is only for a `json` property".to_owned(),
+            );
+        }
+        if property.merge || property.add_only {
+            self.problem(
+                "bad-read",
+                &loc,
+                "`names-in` is for a value compared whole, and this property is compared as a merge or as an add-only list".to_owned(),
+            );
+        }
+        if !property.read.iter().any(|r| r.source == reference.source) {
+            self.problem(
+                "bad-read",
+                &loc,
+                format!(
+                    "`names-in` is the object in the same read as the list, and `{}` is not a source this property reads",
+                    reference.source
+                ),
+            );
+        }
+        self.check_ref(reference, &loc, property.undocumented);
+    }
+
+    /// `members-need` is for a `json` map the project writes ("A rule with nothing in it" in `docs/13`), and each
+    /// property it names to hold back with it is another property of the kind. Loading says the same of the shape; this
+    /// is for a definition built another way, and the only check of the names.
+    fn check_members_need(&mut self, name: &str, property: &crate::definition::PropertyDef) {
+        let Some(need) = &property.members_need else {
+            return;
+        };
+        let loc = format!("properties.{name}.members-need");
+        if !matches!(property.kind, crate::definition::PropertyKind::Json) {
+            self.problem(
+                "bad-write",
+                &loc,
+                "`members-need` is only for a `json` property".to_owned(),
+            );
+        }
+        if property.write.is_empty() {
+            self.problem(
+                "bad-write",
+                &loc,
+                "`members-need` is about a value the project writes, and this property has no write"
+                    .to_owned(),
+            );
+        }
+        if need.at.is_empty() || need.text.trim().is_empty() {
+            self.problem(
+                "bad-write",
+                &loc,
+                "`members-need` names a field of each member and says why".to_owned(),
+            );
+        }
+        for other in &need.with {
+            if other == name || self.definition.property(other).is_none() {
+                self.problem(
+                    "bad-write",
+                    &format!("{loc}.with"),
+                    format!("`{other}` is not another property of the kind"),
+                );
+            }
         }
     }
 
