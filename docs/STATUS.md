@@ -51,7 +51,7 @@ The live results are in `docs/09-verification.md`.
 
 | Work | Implementer | Milestone | Started |
 |---|---|---|---|
-| Round 60: observed kinds read only when the project names them (`observed.on-request`, `observe:`); `where` applied before a row's ID is judged; rows 13 and 14 registered. Sent back at 13:52 for two changes: a row is left uncounted only when a filter positively leaves it out, and import lets go of a report the project stops asking for | Claude Sonnet | M8 | 12:45 |
+| Round 60: observed kinds read only when the project names them (`observed.on-request`, `observe:`); `where` applied before a row's ID is judged; rows 13 and 14 registered. Sent back after its report for two changes: a row is left uncounted only when a filter positively leaves it out, and import lets go of a report the project stops asking for | Claude Sonnet | M8 | 12:45 |
 
 ## Next
 
