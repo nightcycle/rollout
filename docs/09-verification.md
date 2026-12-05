@@ -1807,6 +1807,11 @@ It named limits, none of them blocking:
 
 **0.7.0** was prepared at 09:59 on 2026-12-05 from the forty-ninth reading's commit plus its documents: the version is 0.7.0 and `CHANGELOG.md` has its section.
 
+**`docs/14` order row 12 on the sandbox** (`03d91c6`, 2026-12-05 11:41, reads only, with the cookie, through `rollout check --kind experience --kind language` and `rollout api call`).
+- **Read correctly.** The automatic-translation quota and the eligibility report: both quotas' `remaining` and `capacity`, the monthly `nextRefreshDate` (RFC 3339, about a month ahead), `isAutomaticTranslationAllowed: true` and `isAutomaticTranslationSwitchesUIEnabled: true`.
+- **A live finding.** The monthly `previousRefreshDate` came back as `"0001-01-01T00:00:00"`, .NET's minimum date with no zone, where no refresh has happened. The spec types it `date-time`, so `check` reported it unreadable and exited 1. Round 59 records the disagreement as a patch file and reads the field as text.
+- **Not read.** The sandbox has no language beside its source, so the per-language allowed flag was not read.
+
 ## Tests
 
 ### Unit tests

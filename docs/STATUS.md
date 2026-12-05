@@ -1,6 +1,6 @@
 # Status
 
-Last updated: 2026-12-05 11:40
+Last updated: 2026-12-05 11:43
 
 ## Progress
 
@@ -51,7 +51,7 @@ The live results are in `docs/09-verification.md`.
 
 | Work | Implementer | Milestone | Started |
 |---|---|---|---|
-| `docs/14` order row 12 live on the sandbox (reads only) | Claude (director) | M8 | 11:40 |
+| Round 59: the quota's refresh date Roblox sends with no zone (a patch file); a loading rule so the config guard sees every config write; config restore recorded as not built | Claude Sonnet | M8 | 11:42 |
 
 ## Next
 
@@ -60,7 +60,7 @@ The live results are in `docs/09-verification.md`.
 
 ## Waiting on the project owner
 
-Nothing.
+**Asset rollback** (`docs/16` section 5, Q1 and Q2, asked 2026-12-05). Should rollout roll an asset back, instead of uploading again, when the project returns to a file it uploaded before? Building it needs a probe that writes versions to an asset. The spec documents content updates only for Models and Places, and the sandbox's only asset is a decal, so the probe would upload a test Model to the account, outside the sandbox experience, and archive it afterwards. Until the owner answers, asset rollback is not built. Nothing else waits on it.
 
 Answered on 2026-12-02: the owner merged pull request 1 at 00:06; live checks stay on the sandbox for now, so an ad account, a group and a Creator Store listing are not asked for ("just sandbox for now, we can do more testing in the future if we want", decision 32); and data that changes while a game runs is not built, since configs cover what a running game reads ("no need to do datastores / messaging service", decision 33, open question 8).
 
@@ -118,6 +118,7 @@ Newest first. One line per handoff.
 
 | Date | Agent | What changed | For the next agent |
 |---|---|---|---|
+| 2026-12-05 11:43 | Claude (director) | Row 12 read live: every value read except the monthly `previousRefreshDate`, which Roblox sends as `0001-01-01T00:00:00` with no zone. The design of rollback and restore was committed as `docs/16`: config restore is not built, and asset rollback waits on the owner. Round 59 started. | |
 | 2026-12-05 11:40 | Claude (director) | Row 12 committed after the gate (4,678 tests): the automatic-translation quota (monthly and bank, remaining and capacity, the monthly refresh dates), the eligibility report, and each language's allowed flag, all read-only properties. The quota and eligibility are cookie-only, because the overlay takes the key away; the allowed list is key-only with a scope no key is offered. | No command displays read-only values: `check` reads them and `import` leaves them out. |
 | 2026-12-05 11:05 | Claude (director) | Started `docs/14` order row 12 (read-only translation quota and eligibility) and, in parallel, a design proposal for explicit rollback and restore. A config restore stages a past revision for publishing past the guard, and an asset rollback changes content outside the file record, so neither is built before the design is settled. | |
 | 2026-12-05 11:03 | Claude (director) | **0.7.0 released.** Pull request 17 passed CI on three systems and was merged at 10:34. `v0.7.0` was tagged on `1a32446`, and the release workflow built five targets (10:34 to 11:02). The checksums were verified, the Windows `--version` read `rollout 0.7.0`, the notes were set from `CHANGELOG.md`, and the release was published as the latest at 11:02. Rokit installed `nightcycle/rollout@0.7.0` in a scratch project. `dev` was fast-forwarded to `main`. M8 moves to 92%; overall stays about 96%. | Next in `docs/14`'s order are explicit asset rollback and config restore, then rows 12 to 15. Left on Roblox from the live runs: life1 to life16, completed and unbound. |
