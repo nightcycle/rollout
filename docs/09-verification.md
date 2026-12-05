@@ -1609,6 +1609,17 @@ The "Not covered" lines now give these numbers:
 - two answers of a kind never seen (the key with another value) to roll a winner back;
 - eight to take a carried value away.
 
+**After round 53** (`9d74df4`, on the sandbox, 2026-12-05 02:48 to 02:49; config writes to `InExperienceConfig` only):
+
+| Step | What was seen |
+|---|---|
+| The base project, planned | No changes in 5 seconds |
+| A project adding an entry and naming `DataStoresConfig` (unpublished, not bound) | The `InExperienceConfig` change and `+ configs.DataStoresConfig (create)`, in 4 seconds: the config's 404 was checked against its revision list, which answered 404 too. Not applied |
+| The entries-only change applied | 15 seconds, `1 updated`, exit 0 (the ten-second confirmation of the empty carried rules) |
+| Back to the base project | 5 seconds, `1 updated`, exit 0; then no changes |
+
+Not run live: a 404 that the revision list contradicts, a create whose publish failed, an empty experiment answer; the offline tests cover them.
+
 ## Tests
 
 ### Unit tests

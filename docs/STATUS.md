@@ -1,6 +1,6 @@
 # Status
 
-Last updated: 2026-12-05 02:48
+Last updated: 2026-12-05 02:49
 
 ## Progress
 
@@ -51,7 +51,7 @@ The live results are in `docs/09-verification.md`.
 
 | Work | Implementer | Milestone | Started |
 |---|---|---|---|
-| Round 53 live on the sandbox | Claude (director) | M8 | 02:48 |
+| The forty-fourth reading, of round 53 before 0.7.0 (the same release bar) | Claude Opus | M8 | 02:49 |
 
 ## Next
 
@@ -118,6 +118,7 @@ Newest first. One line per handoff.
 
 | Date | Agent | What changed | For the next agent |
 |---|---|---|---|
+| 2026-12-05 02:49 | Claude (director) | Round 53 run on the sandbox: an unpublished, unbound config is still a create after its revision list answered 404; the entries-only apply 15 s, the base 5 s. The forty-fourth reading started. | |
 | 2026-12-05 02:48 | Claude (director) | Round 53 committed after the gate (4,603 tests): `absent-only-if` (a config's 404 checked against its revision list) replaces `never-gone`; the "already" read and the guard hold where a winner or the plan's members would be lost; empty experiment answers confirmed; the missing-key way out. | |
 | 2026-12-05 02:07 | Claude (director) | The forty-third reading, against a stated release bar: three blockers (round 52's `never-gone` holds a create whose publish failed for ever; two empty answers at the "already" read drop a change; two 404s overwrite an unbound config). Repros run by the director. Live: a never-published repository's revision list answers 404. Round 53 started. | |
 | 2026-12-05 01:02 | Claude (director) | Round 52 run on the sandbox: a normal plan 7 s and apply 8 s, an entries-only apply 18 s; an unbound unpublished config is still a create. The forty-third reading started, with a stated release bar. | |
