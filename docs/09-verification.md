@@ -1709,6 +1709,15 @@ Limits it named:
 - round 55's accepted limit needs the plan's and apply's reads both wrong, not one;
 - a value set by hand that equals a finished no-winner experiment's treatment holds with a false message, and its advice ends it.
 
+**Round 56** was committed at 07:22 on 2026-12-05 after the gate (4,643 tests). It fixes the rows above:
+- **A kept winner is judged under a running key.** `shape` now judges the kept winners of a key that a running experiment holds, beside the running hold. When the project would undo one, that experiment's forget is held, and the other entries are still written in part.
+- **The last read is compared with the read the call was shaped from.** The guard now surveys the experiments first and reads the config last. That last read, after every wait and retry, is compared with the read the call's carried values came from. Any difference holds the call: "changed on Roblox after rollout read it; run again". This replaces round 55's narrower check.
+- **Reads per call.** A whole config call now makes four reads of the config before the overwrite. Each empty-answer confirmation or retry adds one.
+
+Each new hold has a test showing that the next run, with every answer right, ends it and keeps the change a person published. Those tests model a change published during a wait by its place among the reads, not by time.
+
+The documents now name the window rollout cannot close. A change published in the instant between the last read and the overwrite is overwritten, because Roblox's overwrite takes no precondition on the published version.
+
 ## Tests
 
 ### Unit tests

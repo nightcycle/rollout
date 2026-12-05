@@ -131,6 +131,8 @@ mod round54_tests;
 #[cfg(test)]
 mod round55_tests;
 #[cfg(test)]
+mod round56_tests;
+#[cfg(test)]
 mod scheduled_tests;
 #[cfg(test)]
 mod second_environment_tests;

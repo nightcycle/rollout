@@ -20,15 +20,15 @@ use crate::round43_tests::{
 };
 use crate::round48_tests::config_writes;
 
-const IEC_ADDRESS: &str = "configs.InExperienceConfig";
-const EXPERIMENT_ADDRESS: &str = "experiments.greeting";
+pub(crate) const IEC_ADDRESS: &str = "configs.InExperienceConfig";
+pub(crate) const EXPERIMENT_ADDRESS: &str = "experiments.greeting";
 
-fn full(entries: Value, rules: Value, order: Value, version: u64) -> Value {
+pub(crate) fn full(entries: Value, rules: Value, order: Value, version: u64) -> Value {
     json!({"metadata": {"configVersion": version}, "entries": entries,
            "conditionalRules": {"rules": rules, "rulesOrder": order}})
 }
 
-fn real_rules() -> Value {
+pub(crate) fn real_rules() -> Value {
     json!({"r1": {"tokens": [{"operand": "x"}]}})
 }
 
@@ -36,15 +36,15 @@ fn changed_rules() -> Value {
     json!({"r1": {"tokens": [{"operand": "y"}]}})
 }
 
-fn a_revision() -> Value {
+pub(crate) fn a_revision() -> Value {
     json!({"revisions": [{"repository": "x", "revisionId": "77", "version": 3, "time": "2026-12-04T10:00:00Z"}]})
 }
 
-fn config_of(entries: Value) -> Value {
+pub(crate) fn config_of(entries: Value) -> Value {
     full(entries, real_rules(), json!(["r1"]), 30)
 }
 
-fn last_put(env: &Env) -> Option<Value> {
+pub(crate) fn last_put(env: &Env) -> Option<Value> {
     env.requests()
         .into_iter()
         .filter(|r| r.method == Method::Put && r.url.contains("InExperienceConfig/draft:overwrite"))
@@ -55,13 +55,13 @@ fn last_put(env: &Env) -> Option<Value> {
         })
 }
 
-fn published_to(env: &Env, repository: &str) -> bool {
+pub(crate) fn published_to(env: &Env, repository: &str) -> bool {
     env.writes()
         .iter()
         .any(|w| w.contains(&format!("{repository}/publish")))
 }
 
-fn overwrites(env: &Env) -> usize {
+pub(crate) fn overwrites(env: &Env) -> usize {
     env.writes()
         .iter()
         .filter(|w| w.contains("draft:overwrite"))
@@ -69,7 +69,7 @@ fn overwrites(env: &Env) -> usize {
 }
 
 /// The completed experiment `exp-1`, as Roblox lists and reads it.
-fn completed_routes(env: &Env, read: Value) {
+pub(crate) fn completed_routes(env: &Env, read: Value) {
     env.route(
         Method::Get,
         LIST,
@@ -99,7 +99,11 @@ fn three_variant_read() -> Value {
 }
 
 /// The CLI's flow: a plan, then `apply_plan` of that very plan, over one transport.
-async fn plan_then_apply(env: &Env, project: Value, st: State) -> (Plan, ApplyReport, State) {
+pub(crate) async fn plan_then_apply(
+    env: &Env,
+    project: Value,
+    st: State,
+) -> (Plan, ApplyReport, State) {
     let planned = run_plan(env, project.clone(), &st).await;
     let defs = defs();
     let sections = sections(project);
@@ -137,7 +141,7 @@ async fn plan_then_apply(env: &Env, project: Value, st: State) -> (Plan, ApplyRe
     (planned, report, state)
 }
 
-fn forget_note(plan: &Plan) -> Option<String> {
+pub(crate) fn forget_note(plan: &Plan) -> Option<String> {
     planned(plan, EXPERIMENT_ADDRESS)
         .notes
         .iter()
@@ -146,7 +150,12 @@ fn forget_note(plan: &Plan) -> Option<String> {
 }
 
 /// Route the reads of `path` in order: read `i` (1-based) answers `answer(i)`, and read `total + 1` on.
-fn answers_of(env: &Env, path: &str, answer: &dyn Fn(usize) -> (u16, Value), total: usize) {
+pub(crate) fn answers_of(
+    env: &Env,
+    path: &str,
+    answer: &dyn Fn(usize) -> (u16, Value),
+    total: usize,
+) {
     for i in 1..=total {
         let (status, body) = answer(i);
         env.transport
@@ -178,7 +187,7 @@ fn rules_only(rules: Value) -> Value {
     json!({"configs": {"InExperienceConfig": {"conditionalRules": {"rules": rules, "rulesOrder": ["r1"]}}}})
 }
 
-fn entries(value: &str) -> Value {
+pub(crate) fn entries(value: &str) -> Value {
     json!({"rolloutTest": value, "probe": "a", "old": "x"})
 }
 
@@ -458,7 +467,7 @@ fn rules_only_with_experiment() -> Value {
     p
 }
 
-fn config_reads_before_the_overwrite(env: &Env) -> usize {
+pub(crate) fn config_reads_before_the_overwrite(env: &Env) -> usize {
     let mut reads = 0;
     for request in env.requests() {
         if request.method == Method::Put
@@ -519,8 +528,9 @@ async fn r55_f2_an_entry_published_during_the_wait_holds_the_call_and_the_next_r
     assert!(!report.succeeded(), "the hold fails the run");
     let held = held_of(&report, IEC_ADDRESS);
     assert!(
-        held.iter()
-            .any(|(_, reason)| reason.contains("changed on Roblox during the wait; run again")),
+        held.iter().any(
+            |(_, reason)| reason.contains("changed on Roblox after rollout read it; run again")
+        ),
         "{held:?}"
     );
     // Run again, every answer right: the config reads as the person left it at every read.
@@ -591,7 +601,7 @@ fn wrong_answers() -> [(&'static str, (u16, Value)); 2] {
     ]
 }
 
-fn held_of<'a>(report: &'a ApplyReport, address: &str) -> Vec<(&'a str, &'a str)> {
+pub(crate) fn held_of<'a>(report: &'a ApplyReport, address: &str) -> Vec<(&'a str, &'a str)> {
     report
         .resources
         .iter()

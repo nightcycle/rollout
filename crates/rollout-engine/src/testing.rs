@@ -81,6 +81,17 @@ pub fn routed_client_with_clock() -> (RoutedClient, RoutedTransport, FakeClock) 
     (client, transport, clock)
 }
 
+/// Like [`routed_client_with_clock`], with the CLI's retry policy: a read answered 429 with no `Retry-After` waits, on the
+/// fake clock, and is tried again.
+pub fn routed_client_retrying() -> (RoutedClient, RoutedTransport, FakeClock) {
+    let transport = RoutedTransport::new();
+    let clock = FakeClock::new();
+    let sender = Sender::new(transport.clone(), clock.clone(), RetryPolicy::default());
+    let client =
+        Client::new(spec(), sender, both_credentials()).with_cookie_policy(CookiePolicy::Allow);
+    (client, transport, clock)
+}
+
 /// Like [`routed_client`], with a key and no cookie, or a key and a cookie the policy forbids.
 pub fn routed_client_without_cookie(
     with_cookie_but_key_only: bool,

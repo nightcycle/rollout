@@ -611,6 +611,7 @@ pub async fn apply_plan_with<T: Transport, C: Clock, S: StateStore>(
         published: Vec::new(),
         planned_members: BTreeMap::new(),
         asked_entries: BTreeMap::new(),
+        carried_from: BTreeMap::new(),
         changed: BTreeSet::new(),
         locked_at,
         lease_end: lease_end(
@@ -1134,6 +1135,9 @@ struct Applier<'a, 'i, T: Transport, C: Clock, S: StateStore> {
     /// The project's map of the blocked property of each config item, by address (`None` when it sets none): a whole call
     /// that would take a kept winner's key away is held unless the project leaves the key out.
     asked_entries: BTreeMap<String, Option<Map<String, Value>>>,
+    /// The read each whole config call's carried values were shaped from, by address (`carry_fresh`'s): the last read before
+    /// the call must equal it, or the call is held.
+    carried_from: BTreeMap<String, Sources>,
     /// The kinds that had an item created or taken off Roblox in this run.
     changed: BTreeSet<String>,
     /// The client's clock just before the lock was asked for: the lease is counted from here.
@@ -3541,6 +3545,7 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
         (values, safe, partial): (&[(String, Value)], &Live, bool),
         (live, unread): (&mut Live, &mut Vec<String>),
     ) -> Option<String> {
+        self.carried_from.remove(&rp.address);
         if partial {
             return None;
         }
@@ -3651,12 +3656,27 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
             }
             live.push((name.clone(), value));
         }
+        // The read the carried values were shaped from: the first, or the one made after the wait when there was one.
+        let mut basis = first.clone();
         // Nothing is sent when the call is held, so there is nothing to wait for.
         if hold.is_none() && !to_confirm.is_empty() {
             let seconds = blocked.confirm_empty_after;
             self.client.sleep(Duration::from_secs(seconds)).await;
             let names: Vec<&str> = to_confirm.iter().map(String::as_str).collect();
             let later = Box::pin(self.read_again(definition, id, ctx, &names)).await;
+            // What was carried from the earlier reads must not have changed during the wait.
+            let moved = changed_between(
+                definition,
+                &blocked.property,
+                (&first, &later),
+                (&rp.address, &to_confirm),
+            );
+            if !moved.is_empty() {
+                hold.get_or_insert_with(|| {
+                    crate::blocked::changed_since_read_reason(blocked, id, &moved)
+                });
+            }
+            basis = later.clone();
             for name in &to_confirm {
                 let observed = match definition.property(name) {
                     Some(property) => {
@@ -3683,6 +3703,9 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
                     }
                 }
             }
+        }
+        if hold.is_none() {
+            self.carried_from.insert(rp.address.clone(), basis);
         }
         hold
     }
@@ -3808,6 +3831,37 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
                 .update
                 .iter()
                 .any(|(name, target)| *name == call.target && target.whole);
+        // The experiments are surveyed first, so that every wait the survey makes falls before the read of the config below:
+        // the read that follows is the last one before the call.
+        // What uses and holds keys now.
+        let held = crate::blocked::held_ids(self.input.definitions, blocked, self.state);
+        let surveyed = crate::blocked::survey(
+            self.client,
+            self.input.definitions,
+            blocked,
+            (self.input.universe, &held),
+            &mut Warnings::new(),
+        )
+        .await;
+        let (blockers, winners, unknown) = match surveyed {
+            Ok(list) => {
+                let unknown = list.cannot_tell(&|_| None).map(|(ids, why)| {
+                    format!(
+                        "rollout could not tell whether {} rolled out a winner: {why}",
+                        ids.join(" and ")
+                    )
+                });
+                (list.blockers, list.kept, unknown)
+            }
+            Err(why) if !held.is_empty() => (
+                Vec::new(),
+                Vec::new(),
+                Some(format!(
+                    "the experiments could not be read ({why}), and rollout's state holds experiments whose winner may be on Roblox"
+                )),
+            ),
+            Err(_) => (Vec::new(), Vec::new(), None),
+        };
         // The map as Roblox has it now.
         let kept = std::mem::take(&mut self.warnings);
         let (sources, _, statuses) =
@@ -3858,35 +3912,23 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
                 ));
             }
         };
-        // What uses and holds keys now.
-        let held = crate::blocked::held_ids(self.input.definitions, blocked, self.state);
-        let surveyed = crate::blocked::survey(
-            self.client,
-            self.input.definitions,
-            blocked,
-            (self.input.universe, &held),
-            &mut Warnings::new(),
-        )
-        .await;
-        let (blockers, winners, unknown) = match surveyed {
-            Ok(list) => {
-                let unknown = list.cannot_tell(&|_| None).map(|(ids, why)| {
-                    format!(
-                        "rollout could not tell whether {} rolled out a winner: {why}",
-                        ids.join(" and ")
-                    )
-                });
-                (list.blockers, list.kept, unknown)
+        // The last read of the config before the call must equal the read the call's carried values were shaped from
+        // (`carry_fresh`'s): a change made on Roblox since (during the survey, a retry, a confirmation) is not in the
+        // body, and the overwrite would take it away ("The guard before every config write" in `docs/13`).
+        let basis = self.carried_from.get(address).cloned();
+        if !new_item && let Some(basis) = &basis {
+            let moved = changed_between(
+                definition,
+                &blocked.property,
+                (basis, &sources),
+                (address, &[]),
+            );
+            if !moved.is_empty() {
+                return crate::blocked::Guarded::Held(crate::blocked::changed_since_read_reason(
+                    blocked, id, &moved,
+                ));
             }
-            Err(why) if !held.is_empty() => (
-                Vec::new(),
-                Vec::new(),
-                Some(format!(
-                    "the experiments could not be read ({why}), and rollout's state holds experiments whose winner may be on Roblox"
-                )),
-            ),
-            Err(_) => (Vec::new(), Vec::new(), None),
-        };
+        }
         let made: Vec<&crate::blocked::Made> = self
             .published
             .iter()
@@ -4013,18 +4055,20 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
                             .join(" "),
                     );
                 }
-                // The body was shaped from the read before the wait. A change made on Roblox during the wait (another
-                // version, an entry added or changed, other rules) is not in it, and the overwrite would take it away: held,
-                // nothing is sent, and a later run sends the call from a read that agrees ("The guard before every config
-                // write" in `docs/13`).
-                let moved =
-                    changed_between(definition, &blocked.property, (&sources, &later), address);
+                // The wait made this read the last one: it must equal the read the body was shaped from (`carry_fresh`'s,
+                // or, for a body with nothing carried, the read made before the wait). A change made on Roblox since is
+                // not in the body, and the overwrite would take it away: held, nothing is sent, and a later run sends the
+                // call from reads that agree.
+                let moved = changed_between(
+                    definition,
+                    &blocked.property,
+                    (basis.as_ref().unwrap_or(&sources), &later),
+                    (address, &[]),
+                );
                 if !moved.is_empty() {
-                    return crate::blocked::Guarded::Held(crate::blocked::changed_in_wait_reason(
-                        blocked,
-                        (id, seconds),
-                        &moved,
-                    ));
+                    return crate::blocked::Guarded::Held(
+                        crate::blocked::changed_since_read_reason(blocked, id, &moved),
+                    );
                 }
             }
         }
@@ -7009,13 +7053,13 @@ fn hold_removal(rp: &ResourcePlan, result: &mut ResourceResult, work: &mut Work,
 }
 
 /// The properties of the item that are read from the same source as `property`, and read differently in the two reads: the
-/// read a call was shaped from and the one made after a wait. A property that one read gives and the other does not counts as
-/// different, and so does a version that moved.
+/// read a call was shaped from and a later one. A property that one read gives and the other does not counts as different,
+/// and so does a version that moved. The properties in `except` are not compared.
 fn changed_between(
     definition: &Definition,
     property: &str,
     (before, after): (&Sources, &Sources),
-    address: &str,
+    (address, except): (&str, &[String]),
 ) -> Vec<String> {
     let Some(source) = definition
         .property(property)
@@ -7027,7 +7071,9 @@ fn changed_between(
     definition
         .properties
         .iter()
-        .filter(|(_, def)| def.read.first().is_some_and(|read| read.source == source))
+        .filter(|(name, def)| {
+            !except.contains(name) && def.read.first().is_some_and(|read| read.source == source)
+        })
         .filter(|(name, def)| {
             let seen = |sources: &Sources| {
                 observe_property(name, def, sources, address, &mut Warnings::new())

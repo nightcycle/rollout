@@ -517,6 +517,11 @@ pub(crate) fn shape(
                 unseen.push((key.clone(), missing, value));
             }
         } else {
+            // A running experiment holds the key, and a kept winner is judged all the same: the project's value would
+            // undo it once the running experiment ends, so its experiment's forget is held beside the key's hold.
+            if !undone.is_empty() {
+                kept_held.push((key.clone(), undone, value));
+            }
             held.push((key.clone(), users));
         }
     }
@@ -668,17 +673,13 @@ pub(crate) fn lost_key_reason(
     )
 }
 
-/// Why a whole call is held because the read made after the ten-second wait (`blocked-by.confirm-empty-after`) differs from
-/// the read the call was shaped from, in the properties `moved` names: the config changed on Roblox during the wait, and the
-/// overwrite, built from the earlier read, would take the change away.
-pub(crate) fn changed_in_wait_reason(
-    blocked: &BlockedBy,
-    (id, seconds): (&str, u64),
-    moved: &[String],
-) -> String {
+/// Why a whole call is held because the last read of the config before it differs from the read the call's carried values
+/// were shaped from, in the properties `moved` names: the config changed on Roblox after rollout read it (during a survey, a
+/// retry or a confirmation), and the overwrite, built from the earlier read, would take the change away.
+pub(crate) fn changed_since_read_reason(blocked: &BlockedBy, id: &str, moved: &[String]) -> String {
     let text = blocked.kept.as_ref().map_or("", |kept| kept.text.as_str());
     format!(
-        "held: the config {id} changed on Roblox during the wait; run again. The key a finished experiment's winner was published at was missing from the read that shaped the call, so rollout read the config again {seconds} seconds later, and that read differs from it in {}: the overwrite, built from the earlier read, would take away what changed. Nothing was sent. {text}",
+        "held: the config {id} changed on Roblox after rollout read it; run again. The last read before the call differs from the read the call was shaped from in {}: the overwrite, built from the earlier read, would take away what changed. Nothing was sent. {text}",
         name_list(moved)
     )
 }
