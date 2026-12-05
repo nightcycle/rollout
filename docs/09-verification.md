@@ -1560,6 +1560,18 @@ Not run live: an empty answer, a hold at apply and its exit 1, a 429 with no `Re
 | F5 | The thirteenth patch file says a refused repository is refused at plan time; no command checks it | Misleading | The reason corrected |
 | — | A write retried after a 429 waits up to 35 seconds after the reads that shaped it | A Creator Hub edit in that gap overwritten | The long waits for reads only |
 
+Round 52, committed at 01:00 on 2026-12-05 after the gate (4,582 tests, ten minutes), fixes the rows above:
+- **An empty read is confirmed.** A read of the config's published source with no entries and no rules waits `confirm-empty.after` (10 seconds) and reads again, at every read: the plan's, the judgement's, the guard's, the "already" read, the carried reads, the create's own read and import. The later read is used; a later read that fails or goes backwards is unreadable.
+- **A missing winner key is held.** A kept winner's key missing from a read holds the item.
+- **A bound config is never created.** `never-gone: true` on configs: a bound config that answers 404 is a held write in the plan, not a create, and a create of any repository is sent only when its own read just before the call answers 404 too.
+- **The patch file's reason is corrected,** and a refused repository warns once.
+- **Writes keep the short backoff** after a 429.
+
+`docs/13` now says in numbers what is not covered:
+- eight empty answers in a row over at least 40 seconds take a carried value away;
+- a kept winner is rolled back only by two answers of a kind never seen (the key present with another value);
+- an unbound config that exists is overwritten only after two wrong 404s (three in `InExperienceConfig`).
+
 ## Tests
 
 ### Unit tests

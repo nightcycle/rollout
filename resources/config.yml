@@ -9,6 +9,11 @@ section: configs
 parent: experience
 id: label
 
+# A config cannot be unpublished (`remove: none`, no repository delete exists), so one rollout has published is never gone: a
+# read that answers 404 for a repository the state binds is not believed, and the plan offers nothing for it; and a create
+# is sent only when a read made just before it answers 404 too ("An item that is never gone" in `docs/13`).
+never-gone: true
+
 # No list or label rule: the spec cannot enumerate repositories; the project supplies their names.
 read:
   published:
@@ -20,6 +25,13 @@ read:
     # `docs/13`). A read that shows none, when the run has seen none, is read as it is: the field has been seen only on
     # `InExperienceConfig`.
     version-at: /metadata/configVersion
+    # One answer of this kind was seen live on 2026-12-04 at 21:13:44: a 200 with `entries: {}` and `conditionalRules: null`,
+    # once, not reproduced. A read that has nothing at both is read once more 10 seconds later whichever read it is (the
+    # plan's, a judgement's, the guard's, a carried value's, the confirmation after a write), and the later read is the one
+    # used; a later read that cannot be read, or whose version went backwards, makes the read unreadable. A read with any
+    # member is not delayed. A config really emptied on Roblox reads empty at both reads and is read as empty ("A read that
+    # answers empty" in `docs/13`).
+    confirm-empty: { at: [/entries, /conditionalRules/rules], after: 10 }
 
   # The draft, read only for a write made in part (`blocked-by` below): whether it differs from the published config, and
   # the hash a partial update must quote. Not read for the properties, and not read when nothing blocks the overwrite.

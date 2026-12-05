@@ -1177,7 +1177,9 @@ async fn import_reads_a_bound_config_by_its_label_whatever_state_holds() {
 // ------------------------------------------------------------------ a bound item Roblox no longer has
 
 #[tokio::test]
-async fn a_bound_config_that_answers_404_is_planned_as_a_create_with_no_warning() {
+async fn a_bound_config_that_answers_404_is_held_and_never_planned_as_a_create() {
+    // Round 52: a config cannot be unpublished, so a 404 for one rollout has published is not believed. Nothing is
+    // offered, and the plan says so as a held write, with no warning.
     let env = Env::new("bound-404");
     env.route(Method::Get, PUBLISHED, 404, json!({"errors": []}));
     let planned = run_plan(
@@ -1188,12 +1190,24 @@ async fn a_bound_config_that_answers_404_is_planned_as_a_create_with_no_warning(
     )
     .await;
     let main = resource(&planned, "configs.Main");
-    assert_eq!(main.action, Action::Create, "{main:?}");
+    assert_eq!(main.action, Action::None, "{main:?}");
+    assert!(main.changes.is_empty(), "{main:?}");
     assert_eq!(main.id.as_deref(), Some("Main"));
+    let sentence = "Roblox answered 404 for configs.Main, which rollout has published and which cannot be removed; run again";
+    assert!(
+        main.skipped.iter().any(|s| s.reason == sentence),
+        "{main:?}"
+    );
+    assert!(
+        main.notes
+            .iter()
+            .any(|n| n.name == crate::plan::HELD_WRITE_NOTE && n.text.starts_with(sentence)),
+        "{main:?}"
+    );
     assert!(planned.warnings.is_empty(), "{:?}", planned.warnings);
     assert!(env.writes().is_empty());
 
-    // Unbound, the same read gives the same plan.
+    // Unbound, the same read is a create: nothing says a config was ever there.
     let env = Env::new("unbound-404-same");
     env.route(Method::Get, PUBLISHED, 404, json!({"errors": []}));
     let unbound = run_plan(

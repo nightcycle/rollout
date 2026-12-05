@@ -389,6 +389,10 @@ pub(crate) struct Shaped {
     /// A changed key that would undo the winner of a finished experiment, with the winners it would undo and what the
     /// project asks for the key (`null` for a key the project leaves out).
     pub kept_held: Vec<(String, Vec<Kept>, Value)>,
+    /// A key the project sets that a finished experiment's winner was published at, which the read does not have at all:
+    /// the key is not judged as free (Roblox requires a key to be published before an experiment uses it, so its absence
+    /// is not evidence that the winner was undone), and is held, with the winners and what the project asks for the key.
+    pub unseen: Vec<(String, Vec<Kept>, Value)>,
     /// The project's whole map with each key of `kept_held` as Roblox has it: what a whole call sends.
     pub whole: Map<String, Value>,
 }
@@ -418,6 +422,7 @@ pub(crate) fn shape(
     let mut whole = whole_map(desired);
     let mut held: Vec<(String, Vec<String>)> = Vec::new();
     let mut kept_held: Vec<(String, Vec<Kept>, Value)> = Vec::new();
+    let mut unseen: Vec<(String, Vec<Kept>, Value)> = Vec::new();
     let mut changes: Vec<(&String, Option<&Value>, Value)> = Vec::new();
     for (key, value) in desired {
         let had = live.and_then(|map| map.get(key));
@@ -450,7 +455,18 @@ pub(crate) fn shape(
             })
             .cloned()
             .collect();
-        if users.is_empty() && undone.is_empty() {
+        // A key the read lacks that a winner was published at, and the project sets: not free, and not judged.
+        let missing: Vec<Kept> =
+            if users.is_empty() && had.is_none_or(Value::is_null) && !value.is_null() {
+                winners
+                    .iter()
+                    .filter(|winner| winner.key == *key)
+                    .cloned()
+                    .collect()
+            } else {
+                Vec::new()
+            };
+        if users.is_empty() && undone.is_empty() && missing.is_empty() {
             if let Some(had) = had {
                 from.insert(key.clone(), had.clone());
             }
@@ -469,10 +485,20 @@ pub(crate) fn shape(
             }
         }
         if users.is_empty() {
-            if let Some(had) = had {
-                whole.insert(key.clone(), had.clone());
+            match had {
+                Some(had) if !had.is_null() => {
+                    whole.insert(key.clone(), had.clone());
+                }
+                // The whole call keeps the key as Roblox has it: not there.
+                _ => {
+                    whole.remove(key);
+                }
             }
-            kept_held.push((key.clone(), undone, value));
+            if missing.is_empty() {
+                kept_held.push((key.clone(), undone, value));
+            } else {
+                unseen.push((key.clone(), missing, value));
+            }
         } else {
             held.push((key.clone(), users));
         }
@@ -483,6 +509,7 @@ pub(crate) fn shape(
         expected: Value::Object(expected),
         held,
         kept_held,
+        unseen,
         whole,
     }
 }
@@ -588,6 +615,22 @@ pub(crate) fn kept_forget_reason(blocked: &BlockedBy, winner: &Kept, asked: &Val
         winner.key,
         winner.key,
         winner.key
+    )
+}
+
+/// Why a key the project sets is held because the read lacks it and a finished experiment's winner was published there
+/// ("A winner a completion rolled out" in `docs/13`): a key is published before an experiment can use it, so its absence is
+/// not evidence that the winner was undone, and the project's value would go over it whatever Roblox has.
+pub(crate) fn unseen_key_reason(
+    blocked: &BlockedBy,
+    property: &str,
+    (key, winners, asked): (&str, &[Kept], &Value),
+) -> String {
+    let (who, _) = winners_text(winners);
+    let text = blocked.kept.as_ref().map_or("", |kept| kept.text.as_str());
+    format!(
+        "held: {property}.{key} is not in the config Roblox answered with, though the completion of experiment {who} published its winner there, and the project has {}: Roblox requires a key to be published before an experiment uses it, so its absence is not evidence that the winner was undone, and rollout cannot tell whether setting {key} would roll the winner back for every player. Nothing is sent for {key}. To change {key}, first take the experiment out of the project (it is forgotten, and rollout no longer holds anything for it), then change {key}; run again when Roblox answers with the key. {text}",
+        asked_text(asked)
     )
 }
 
@@ -1283,10 +1326,18 @@ async fn plan_in_part<T: Transport, C: Clock>(
                 }
             }
         }
+        // A key the read lacks that a winner was published at: not judged as free, held, and the experiment's forget is
+        // not (the project takes the experiment out to change the key).
+        for (key, winners_here, asked) in &shaped.unseen {
+            holds.push((
+                blocked.property.clone(),
+                unseen_key_reason(blocked, &blocked.property, (key, winners_here, asked)),
+            ));
+        }
         if !partial {
             // Nothing runs: the whole call goes with every key the project asks for, except that a key that would undo
             // a winner stays as Roblox has it. Whatever else goes in that call takes the same map.
-            let key_held = !shaped.kept_held.is_empty();
+            let key_held = !shaped.kept_held.is_empty() || !shaped.unseen.is_empty();
             if key_held {
                 safe.push((
                     blocked.property.clone(),
@@ -1298,7 +1349,7 @@ async fn plan_in_part<T: Transport, C: Clock>(
                     name: change.name,
                     from: change.from,
                     to: Value::Object(shaped.whole),
-                    note: key_held.then(|| {
+                    note: (!shaped.kept_held.is_empty()).then(|| {
                         "sent whole, with the winner's value kept for the key held below".to_owned()
                     }),
                 });
@@ -1553,6 +1604,33 @@ pub(crate) fn guard_entries(
         "the write to {id} would have sent {}; nothing was sent. Roblox's value stands for a key a running experiment uses or a winner a completion rolled out; run plan again to see what the project holds.",
         broken.join("; and ")
     ))
+}
+
+/// The keys a finished experiment's winner was published at that the fresh read lacks and the body would send with a value:
+/// each is not judged as free (round 52), so the write is held. A partial call that does not name the key, or names it
+/// `null`, sends nothing for it. Each is the key, the winners published there, and what the body sends for it.
+pub(crate) fn unseen_winner_keys(
+    winners: &[Kept],
+    fresh: &Map<String, Value>,
+    sent: Option<&Value>,
+) -> Vec<(String, Vec<Kept>, Value)> {
+    let Some(sent_map) = sent.and_then(Value::as_object) else {
+        return Vec::new();
+    };
+    let mut out: Vec<(String, Vec<Kept>, Value)> = Vec::new();
+    for winner in winners {
+        if fresh.get(&winner.key).is_some_and(|have| !have.is_null()) {
+            continue;
+        }
+        let Some(asked) = sent_map.get(&winner.key).filter(|value| !value.is_null()) else {
+            continue;
+        };
+        match out.iter_mut().find(|(key, _, _)| *key == winner.key) {
+            Some((_, found, _)) => found.push(winner.clone()),
+            None => out.push((winner.key.clone(), vec![winner.clone()], asked.clone())),
+        }
+    }
+    out
 }
 
 /// Each protected key the body would send with another value than `fresh` holds, as a clause saying so (`key (why) as

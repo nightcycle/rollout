@@ -2034,11 +2034,12 @@ fn revisions_body() -> Value {
     ]})
 }
 
-/// The answer to the read of the config itself, which the plan makes before it lists the revisions.
+/// The answer to the read of the config itself, which the plan makes before it lists the revisions. It has an entry: a
+/// config with nothing at its entries and rules is read again after a wait (round 52), which this queue has no answer for.
 fn push_published(transport: &FakeTransport) {
     transport.push_json(
         200,
-        json!({"entries": {}, "metadata": {"configVersion": 3}}),
+        json!({"entries": {"a": "1"}, "metadata": {"configVersion": 3}}),
     );
 }
 

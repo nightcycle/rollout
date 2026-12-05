@@ -296,7 +296,7 @@ async fn post_retried_on_429_honouring_retry_after_and_cap() {
         vec![
             Duration::from_secs(7),
             Duration::from_secs(60), // capped at max_retry_after
-            Duration::from_secs(20), // a 429 with no usable Retry-After, retry index 2: 5 s * 2^2
+            Duration::from_secs(2), // a write after a 429 with no usable Retry-After: the short backoff, 500 ms * 2^2
         ]
     );
 }
@@ -326,6 +326,53 @@ async fn a_429_with_no_retry_after_waits_5_10_and_20_seconds() {
             Duration::from_secs(20)
         ]
     );
+}
+
+/// Round 52: the long waits after a 429 with no `Retry-After` are for a read. A write is retried with the short backoff,
+/// so it is not sent long after the reads that shaped it (a write retried 35 seconds after the guard's read was seen).
+#[tokio::test]
+async fn a_write_after_a_429_with_no_retry_after_keeps_the_short_backoff() {
+    for method in [Method::Post, Method::Put, Method::Patch, Method::Delete] {
+        let transport = FakeTransport::new();
+        let clock = FakeClock::new();
+        for _ in 0..3 {
+            transport.push_response(429, vec![], "{\"errors\":[{\"code\":0,\"message\":\"\"}]}");
+        }
+        transport.push_response(200, vec![], "ok");
+        let sender = Sender::new(transport.clone(), clock.clone(), RetryPolicy::default());
+        let mut request = HttpRequest::new(method, "https://example.test/write");
+        request.idempotent = true;
+        let resp = sender.send(request, SendOptions::default()).await.unwrap();
+        assert_eq!(resp.status, 200, "{method}");
+        assert_eq!(
+            clock.sleeps(),
+            vec![
+                Duration::from_millis(500),
+                Duration::from_secs(1),
+                Duration::from_secs(2)
+            ],
+            "{method}"
+        );
+    }
+}
+
+/// A `Retry-After` the answer gives is waited for by a write too, up to the cap: it is Roblox's own word.
+#[tokio::test]
+async fn a_write_after_a_429_with_a_retry_after_waits_for_it() {
+    let transport = FakeTransport::new();
+    let clock = FakeClock::new();
+    transport.push_response(429, vec![("retry-after".to_owned(), "7".to_owned())], "");
+    transport.push_response(200, vec![], "ok");
+    let sender = Sender::new(transport.clone(), clock.clone(), RetryPolicy::default());
+    let resp = sender
+        .send(
+            post_request("https://example.test/write"),
+            SendOptions::default(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status, 200);
+    assert_eq!(clock.sleeps(), vec![Duration::from_secs(7)]);
 }
 
 #[tokio::test]
@@ -1245,7 +1292,7 @@ async fn a_retry_after_a_wait_that_moved_the_wall_clock_past_its_limit_is_not_se
             429u16,
             post_request("https://example.test/w"),
             false,
-            Duration::from_secs(5),
+            Duration::from_millis(500),
         ),
         (
             503,
@@ -1264,7 +1311,7 @@ async fn a_retry_after_a_wait_that_moved_the_wall_clock_past_its_limit_is_not_se
             wall_after_sleep: 2000,
         };
         let sender = Sender::new(transport.clone(), clock, RetryPolicy::default());
-        // The monotonic clock moves by the wait (5 s for a 429 with no Retry-After, else 500 ms) and stays far from its
+        // The monotonic clock moves by the wait (500 ms for a write after a 429 with no Retry-After, as for a 5xx) and stays far from its
         // limit; the wall clock reaches
         // 2000 during the wait, past the limit of 1599.
         let error = sender.send(request, wall_by(1599)).await.unwrap_err();

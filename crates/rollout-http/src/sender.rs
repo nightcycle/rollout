@@ -41,10 +41,11 @@ impl RetryPolicy {
         duration_from_nanos_clamped(delay_ns.min(max_ns))
     }
 
-    /// The wait before a retry of a request Roblox answered 429 with no usable `Retry-After`: ten times the base the
-    /// other retries start from, doubled for each retry (5, 10 and 20 seconds with the default policy). Roblox's rate
-    /// limit was seen live on 2026-12-04 to last about 25 seconds, so the half-second backoff the other retries use
-    /// ran out of attempts inside it. A zero base waits not at all, so a test that sets one does not sleep.
+    /// The wait before a retry of a read (a `GET`) that Roblox answered 429 with no usable `Retry-After`: ten times the
+    /// base the other retries start from, doubled for each retry (5, 10 and 20 seconds with the default policy).
+    /// Roblox's rate limit was seen live on 2026-12-04 to last about 25 seconds, so the half-second backoff the other
+    /// retries use ran out of attempts inside it. A write keeps the short backoff (round 52), so it is not sent long
+    /// after the reads that shaped it. A zero base waits not at all, so a test that sets one does not sleep.
     fn rate_limited_delay(&self, retry_index: u32) -> Duration {
         if self.base_delay.is_zero() {
             return Duration::ZERO;
@@ -311,7 +312,13 @@ impl<T: Transport, C: Clock> Sender<T, C> {
                             let delay = parse_retry_after(&response)
                                 .map(|d| d.min(self.inner.policy.max_retry_after))
                                 .unwrap_or_else(|| {
-                                    self.inner.policy.rate_limited_delay(attempt - 1)
+                                    // The long wait is for a read. A write waits the short backoff, so it is not
+                                    // sent long after the reads that shaped it (round 52).
+                                    if request.method == crate::types::Method::Get {
+                                        self.inner.policy.rate_limited_delay(attempt - 1)
+                                    } else {
+                                        self.inner.policy.backoff_delay(attempt - 1)
+                                    }
                                 });
                             if self.late(&options, delay) {
                                 return Err(too_late(dispatched, unsure));

@@ -2124,6 +2124,47 @@ fn gone_resource(
     gone
 }
 
+/// What a read that answered 404 for an item that cannot be gone (`never-gone`) and that the state binds says: the answer
+/// is not believed ("An item that is never gone" in `docs/13`). Each value the project sets is skipped, nothing is
+/// offered, and a note says to run again, so that a job that applies unattended stops.
+fn never_gone_resource(
+    definition: &Definition,
+    address: &str,
+    id: &str,
+    desired: &Desired,
+) -> ResourcePlan {
+    let reason = never_gone_reason(address);
+    let skipped = if desired.is_empty() {
+        vec![Skipped {
+            name: "(read)".to_owned(),
+            reason: reason.clone(),
+        }]
+    } else {
+        desired
+            .iter()
+            .map(|(name, _)| Skipped {
+                name: name.clone(),
+                reason: reason.clone(),
+            })
+            .collect()
+    };
+    let mut resource = skipped_resource(definition, address, Some(id), desired, skipped);
+    resource.notes.push(Note {
+        name: HELD_WRITE_NOTE.to_owned(),
+        text: format!(
+            "{reason}. Nothing is offered for it: a create would publish the project's values over whatever Roblox has. If Roblox answers 404 again, look at {address} in the Creator Hub"
+        ),
+    });
+    resource
+}
+
+/// The sentence a bound config that reads 404 is held with, in the plan.
+pub(crate) fn never_gone_reason(address: &str) -> String {
+    format!(
+        "Roblox answered 404 for {address}, which rollout has published and which cannot be removed; run again"
+    )
+}
+
 /// Plan the creation of an item. `id` is its ID when that is known before it exists: the label of
 /// an item named by the project.
 fn plan_create<T: Transport, C: Clock>(
@@ -3891,6 +3932,7 @@ async fn plan_checked<T: Transport, C: Clock>(
                 // A kind that names its items: the label is the ID and Roblox says whether the item
                 // exists, whatever state says (see `plan_named`).
                 _ if definition.id_is_label() => {
+                    let before = warnings.len();
                     let named = plan_named(
                         client,
                         definition,
@@ -3912,6 +3954,8 @@ async fn plan_checked<T: Transport, C: Clock>(
                         )
                         .await,
                     );
+                    // A source that failed is told once for the item, however many of its properties read it.
+                    warnings.dedup_from(before);
                 }
                 None => {
                     let created =
@@ -4778,6 +4822,12 @@ async fn plan_named<T: Transport, C: Clock>(
             }
         }
         return Ok(plan);
+    }
+    // An item of a kind that is never gone, which the state binds (rollout published it), is not made again from a read
+    // that answers 404: no call takes it away, so the answer is wrong, or Roblox could not tell, and a create would
+    // publish the project's values over what is there ("An item that is never gone" in `docs/13`).
+    if definition.never_gone && !absent_from_list && input.state.resource(address).is_some() {
+        return Ok(never_gone_resource(definition, address, id, desired));
     }
     seals.refuse_new_item(address)?;
     if definition.create.is_some() {

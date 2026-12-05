@@ -2720,6 +2720,21 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
         // runs" in `docs/13`).
         #[cfg(test)]
         seam::tamper(&mut call);
+        // A create of a kind that is never gone (a config) is sent only when a read just before it answers 404 too: the
+        // plan's 404 may have been wrong, and the create's whole overwrite would publish the project's values over what
+        // is there ("An item that is never gone" in `docs/13`).
+        if definition.never_gone
+            && let Some(label) = named_id
+            && let Some(reason) =
+                Box::pin(self.unconfirmed_absence(definition, (label, &rp.address), ctx)).await
+        {
+            result.held.push(Skipped {
+                name: RESOURCE_CREATE.to_owned(),
+                reason: reason.clone(),
+            });
+            hold(result, work, RESOURCE_CREATE, reason);
+            return Ok(());
+        }
         if let Some(label) = named_id {
             match Box::pin(self.guard_write(definition, (label, &rp.address), ctx, (&call, true)))
                 .await
@@ -3620,6 +3635,46 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
         hold
     }
 
+    /// A read just before the create of an item of a kind that is never gone: `None` when it answers 404 (Roblox does not
+    /// have the item, so the create goes), else the reason the create is held. A read that shows the item says Roblox has
+    /// it now; one that cannot be read says rollout cannot tell.
+    async fn unconfirmed_absence(
+        &mut self,
+        definition: &Definition,
+        (id, address): (&str, &str),
+        ctx: &ContextRead,
+    ) -> Option<String> {
+        let source = crate::plan::identifying_source(definition)?;
+        let Some(property) = definition
+            .properties
+            .iter()
+            .find(|(_, property)| property.read.iter().any(|read| read.source == source))
+            .map(|(name, _)| name.as_str())
+        else {
+            return Some(format!(
+                "held: {address} could not be read just before its create, so rollout cannot tell whether Roblox has it; nothing was sent for it; run again."
+            ));
+        };
+        let kept = std::mem::take(&mut self.warnings);
+        let (sources, _, statuses) =
+            Box::pin(self.read_again_status(definition, id, ctx, &[property])).await;
+        self.warnings = kept;
+        if statuses
+            .iter()
+            .any(|(name, status)| name == source && *status == 404)
+        {
+            return None;
+        }
+        Some(if sources.get(source).is_some() {
+            roblox_has_now(address)
+        } else {
+            format!(
+                "held: {address} could not be read just before its create ({}), so rollout cannot tell whether Roblox has it; nothing was sent for it; run again.",
+                sources.failure(source).unwrap_or("the read gave no answer")
+            )
+        })
+    }
+
     /// The guard every write of the config passes, just before it is sent and after every other judgement ("A write that is
     /// refused while another item runs" in `docs/13`): one fresh read of the map, the experiments surveyed again, and for
     /// each key a running experiment uses, a kept winner holds or a completion made in this run published, the value the
@@ -3667,6 +3722,13 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
             None => Observed::Unknown,
         };
         self.warnings = kept;
+        // A create's read that shows the config is there (the read before the create answered 404): Roblox has it now.
+        if new_item
+            && !statuses.iter().any(|(_, status)| *status == 404)
+            && !matches!(observed, Observed::Unknown)
+        {
+            return Guarded::Held(roblox_has_now(address));
+        }
         // A read that answers empty where the plan read members is not trusted to protect or to judge (one such answer was
         // seen live): nothing is sent, and a later run, whose plan reads it as it is, goes on.
         let planned = self.planned_members.get(address).copied().unwrap_or(0);
@@ -3737,6 +3799,24 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
         let judged = crate::blocked::guard_entries(&protected, &fresh, (sent.as_ref(), whole), id);
         if judged != crate::blocked::Guarded::Clear {
             return judged;
+        }
+        // A key a finished experiment's winner was published at that this read lacks, and the body sets: not judged as
+        // free (round 52). Nothing is sent, and a later run whose read has the key goes on.
+        let unseen = crate::blocked::unseen_winner_keys(&winners, &fresh, sent.as_ref());
+        if !unseen.is_empty() {
+            return crate::blocked::Guarded::Held(
+                unseen
+                    .iter()
+                    .map(|(key, here, asked)| {
+                        crate::blocked::unseen_key_reason(
+                            blocked,
+                            &blocked.property,
+                            (key, here, asked),
+                        )
+                    })
+                    .collect::<Vec<_>>()
+                    .join(" "),
+            );
         }
         // The keys protected only because the guard's own survey failed or could not judge (every key, as the body must
         // equal what Roblox has): a body that breaks one of those is held, as the judgement before the call holds, and not
@@ -3989,7 +4069,7 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
                     return;
                 };
                 let shaped = crate::blocked::shape(desired, live.as_ref(), (&[], &winners));
-                kept_held = !shaped.kept_held.is_empty();
+                kept_held = !shaped.kept_held.is_empty() || !shaped.unseen.is_empty();
                 for (key, undoing, asked) in &shaped.kept_held {
                     let reason = crate::blocked::kept_key_reason(
                         blocked,
@@ -4003,6 +4083,16 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
                             crate::blocked::kept_forget_reason(blocked, winner, asked),
                         ));
                     }
+                }
+                // A key the read lacks that a winner was published at is not judged as free: held, and the forget of the
+                // experiment is not.
+                for (key, here, asked) in &shaped.unseen {
+                    let reason = crate::blocked::unseen_key_reason(
+                        blocked,
+                        &blocked.property,
+                        (key, here, asked),
+                    );
+                    hold(result, work, &blocked.property, reason);
                 }
                 if kept_held {
                     // Whatever else goes in the whole call takes this map too, never the project's.
@@ -4134,6 +4224,14 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
                         ));
                     }
                 }
+                for (key, here, asked) in &shaped.unseen {
+                    let reason = crate::blocked::unseen_key_reason(
+                        blocked,
+                        &blocked.property,
+                        (key, here, asked),
+                    );
+                    hold(result, work, &blocked.property, reason);
+                }
                 if !shaped.sets.is_empty() {
                     result.notes.push(Note {
                         name: blocked.property.clone(),
@@ -4142,7 +4240,10 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
                     work.values
                         .push((blocked.property.clone(), shaped.expected));
                     values.push((blocked.property.clone(), Value::Object(shaped.sets)));
-                } else if shaped.held.is_empty() && shaped.kept_held.is_empty() && values.is_empty()
+                } else if shaped.held.is_empty()
+                    && shaped.kept_held.is_empty()
+                    && shaped.unseen.is_empty()
+                    && values.is_empty()
                 {
                     // Nothing differs from what Roblox has now.
                     work.already = true;
@@ -6582,6 +6683,14 @@ fn planned_members(rp: &ResourcePlan, name: &str) -> usize {
         .and_then(|change| change.from.as_ref())
         .or_else(|| rp.live.iter().find(|(n, _)| n == name).map(|(_, v)| v))
         .map_or(0, count)
+}
+
+/// The hold for a create whose read just before it shows the item: the plan read 404, so Roblox has it since, or the
+/// plan's answer was wrong ("An item that is never gone" in `docs/13`).
+fn roblox_has_now(address: &str) -> String {
+    format!(
+        "held: Roblox has {address} now, though the plan read 404 for it; nothing was sent for it, as a create would publish the project's values over what is there; run rollout plan again."
+    )
 }
 
 /// The hold for a read just before a call that answered empty where the plan read members.

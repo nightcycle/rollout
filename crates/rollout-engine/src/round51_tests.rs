@@ -141,7 +141,8 @@ async fn r51_three_empty_answers_from_the_plans_read_then_a_whole_one_send_the_w
     );
     assert_eq!(body.pointer("/entries"), Some(&json!({"k": "b"})));
     assert!(published_to(&env, "DataStoresConfig"));
-    assert_eq!(ten_seconds(&env), 1, "{:?}", env.clock.sleeps());
+    // The plan's empty read is confirmed after ten seconds (round 52), and the carried reads that came next are confirmed too.
+    assert_eq!(ten_seconds(&env), 2, "{:?}", env.clock.sleeps());
     assert!(applied.report.succeeded());
 }
 
@@ -171,7 +172,8 @@ async fn r51_three_empty_answers_from_the_plans_read_then_a_whole_one_send_the_w
         "{body}"
     );
     assert!(published_to(&env, "DataStoresConfig"));
-    assert_eq!(ten_seconds(&env), 1, "{:?}", env.clock.sleeps());
+    // The plan's empty read is confirmed after ten seconds (round 52), and the carried reads that came next are confirmed too.
+    assert_eq!(ten_seconds(&env), 2, "{:?}", env.clock.sleeps());
     assert!(applied.report.succeeded());
 }
 
@@ -216,11 +218,15 @@ async fn r51_an_empty_value_the_later_read_does_not_confirm_is_held() {
         let r = result(&applied, DS_ADDRESS);
         assert!(put_to(&env, "DataStoresConfig").is_none(), "{label}");
         assert!(!published_to(&env, "DataStoresConfig"), "{label}");
+        // The read that answers empty is read again by the read itself (round 52), and a later read that is not readable
+        // makes it unreadable: the carried value could not be read, so nothing is sent. A later read the read itself
+        // accepted (a mistyped field it cannot tell) is the carried confirmation's to hold.
         assert!(
             r.skipped
                 .iter()
-                .any(|s| s.reason.contains("was not confirmed 10 seconds later")
-                    && s.reason.contains("run again")),
+                .any(|s| (s.reason.contains("was not confirmed 10 seconds later")
+                    && s.reason.contains("run again"))
+                    || s.reason.contains("its live value could not be read")),
             "{label}: {:?}",
             r.skipped
         );
@@ -483,7 +489,13 @@ async fn r51_an_empty_answer_at_the_judgements_read_is_a_hold_not_a_failure() {
         reads_of(
             &env,
             CONFIG,
-            &move |i| if i == k { empty_answer() } else { n.clone() },
+            &move |i| {
+                if i == k || i == k + 1 {
+                    empty_answer()
+                } else {
+                    n.clone()
+                }
+            },
             10,
         );
         let applied = run_apply(&env, project.clone(), state()).await;

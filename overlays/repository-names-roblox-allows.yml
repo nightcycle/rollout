@@ -4,7 +4,8 @@ rollout-patch:
     'AntiCheatConfig' is not allowed. Allowed: InExperienceConfig, DataStoresConfig, RecommendationServicesConfig,
     ExtendedServicesConfig, LeaderboardsConfig, JourneysConfig", and `DataCaptureConfig` and `ExperienceUserConfig`
     got the same answer. The document's `Repository` enum lists all nine names. It is narrowed here to the six names
-    Roblox allows, so that a project naming another repository is refused at plan time with that reason.
+    Roblox allows with an API key. rollout checks no label against these names: a project that names another
+    repository meets Roblox's own HTTP 400 at the plan's read of it, which the plan reports as that item's skip.
   verified: 2026-12-04
 
 spec:

@@ -551,6 +551,18 @@ impl Checker<'_> {
             if let Some(pointer) = &source.version_at {
                 self.check_version_at(&source.op, pointer, &format!("{loc}.version-at"));
             }
+            // A pointer of `confirm-empty` is a field of the response ("A read that answers empty" in `docs/13`).
+            if let Some(confirm) = &source.confirm_empty {
+                for pointer in &confirm.at {
+                    self.check_pointer(
+                        &source.op,
+                        "",
+                        pointer,
+                        &format!("{loc}.confirm-empty.at"),
+                        false,
+                    );
+                }
+            }
         }
         self.check_context();
         if let Some(label) = &definition.label {

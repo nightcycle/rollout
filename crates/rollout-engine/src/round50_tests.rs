@@ -722,7 +722,13 @@ async fn r50_an_empty_read_by_the_guard_or_the_judgement_never_drops_a_kept_winn
         let n = normal.clone();
         published_reads(
             &env,
-            &move |i| if i == k { empty_answer() } else { n.clone() },
+            &move |i| {
+                if i == k || i == k + 1 {
+                    empty_answer()
+                } else {
+                    n.clone()
+                }
+            },
             12,
         );
         env.route(
@@ -782,7 +788,13 @@ async fn r50_an_empty_read_by_the_judgement_while_an_experiment_runs_is_held() {
         let n = normal.clone();
         published_reads(
             &env,
-            &move |i| if i == k { empty_answer() } else { n.clone() },
+            &move |i| {
+                if i == k || i == k + 1 {
+                    empty_answer()
+                } else {
+                    n.clone()
+                }
+            },
             12,
         );
         crate::round43_tests::running_experiment(&env);

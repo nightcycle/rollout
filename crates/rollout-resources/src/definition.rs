@@ -59,6 +59,10 @@ pub struct Definition {
     /// What Roblox refuses a whole write of this kind while it holds, and how the kind is changed in part meanwhile
     /// ("A write that is refused while another item runs" in `docs/13`).
     pub blocked_by: Option<BlockedBy>,
+    /// An item of this kind, once there, is never gone: Roblox has no call that takes it away (`never-gone`, "An item
+    /// that is never gone" in `docs/13`). A read that answers 404 for an item rollout has published is not believed, and a
+    /// create is sent only when a read made just before it answers 404 too.
+    pub never_gone: bool,
 }
 
 /// One thing the draft is compared with the published config by: the draft holds it as `draft` says, the published
@@ -276,6 +280,32 @@ pub struct SourceDef {
     /// `docs/13`): a whole number that never goes down. A response with none there, or a lower one than the run has
     /// already seen for the same item, is not read.
     pub version_at: Option<String>,
+    /// A response that answers with nothing at every one of these pointers is read once more after a wait, and the later
+    /// read is the one used (`confirm-empty`, "A read that answers empty" in `docs/13`).
+    pub confirm_empty: Option<ConfirmEmpty>,
+}
+
+/// `read.<source>.confirm-empty`: `{ at: [pointers], after: seconds }`. A response is *empty* when the value at every
+/// pointer is absent, `null`, an empty map or an empty list. One answer of that kind was seen live on 2026-12-04 (a 200
+/// with `entries: {}` and `conditionalRules: null`), so rollout never uses it before it has read again.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConfirmEmpty {
+    pub at: Vec<String>,
+    pub after: u64,
+}
+
+impl ConfirmEmpty {
+    /// Whether `response` has nothing at any of the pointers: absent, `null`, `{}` or `[]`.
+    pub fn is_empty(&self, response: &Value) -> bool {
+        self.at
+            .iter()
+            .all(|pointer| match response.pointer(pointer) {
+                None | Some(Value::Null) => true,
+                Some(Value::Object(map)) => map.is_empty(),
+                Some(Value::Array(list)) => list.is_empty(),
+                Some(_) => false,
+            })
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -1789,6 +1819,7 @@ fn parse_definition(value: &Value) -> Parsed<Definition> {
     let gone_when_value = o.raw("gone-when");
     let forget_when_value = o.raw("forget-when");
     let blocked_by_value = o.raw("blocked-by");
+    let never_gone = o.boolean("never-gone")?.unwrap_or(false);
     let example_label = match o.raw("example-label") {
         None => None,
         Some(Value::String(text)) => Some(text.clone()),
@@ -1950,7 +1981,18 @@ fn parse_definition(value: &Value) -> Parsed<Definition> {
         gone_when,
         forget_when,
         blocked_by,
+        never_gone,
     };
+    if definition.never_gone
+        && (definition.create.is_none()
+            || definition.singleton
+            || !definition.read.iter().any(|(_, source)| !source.optional))
+    {
+        return invalid(
+            "never-gone",
+            "is for a kind whose items are made by a `create`, found by a read that is not `optional`, and not a singleton: it says a 404 for an item rollout made is not believed, and a create is sent only after a read answers 404",
+        );
+    }
     if let Some(problem) = write_guard_problems(&definition).into_iter().next() {
         return invalid(problem.location, problem.message);
     }
@@ -3674,6 +3716,68 @@ pub fn unlisted_values(
     Ok(out)
 }
 
+/// `read.<source>.confirm-empty`: `{ at: [pointer, ...], after: seconds }` ("A read that answers empty" in `docs/13`).
+fn parse_confirm_empty(value: &Value, loc: &str) -> Parsed<ConfirmEmpty> {
+    let mut o = Obj::new(value, loc)?;
+    let at_loc = o.at("at");
+    let at_value = o.raw("at");
+    let after_loc = o.at("after");
+    let after_value = o.raw("after");
+    o.finish()?;
+    let items: Vec<&Value> = match at_value {
+        None => return invalid(at_loc, "required key is missing"),
+        Some(Value::Array(items)) => items.iter().collect(),
+        Some(single) => vec![single],
+    };
+    if items.is_empty() {
+        return invalid(at_loc, "needs a pointer, and the list is empty");
+    }
+    let mut at = Vec::new();
+    for item in items {
+        match item {
+            Value::String(pointer) => {
+                if let Some(message) = pointer_problem(pointer, false) {
+                    return invalid(at_loc, message);
+                }
+                if pointer.is_empty() {
+                    return invalid(at_loc, "a pointer here must name a field of the response");
+                }
+                at.push(pointer.clone());
+            }
+            other => {
+                return invalid(
+                    at_loc,
+                    format!(
+                        "expected a JSON pointer such as /entries, found {}",
+                        describe(other)
+                    ),
+                );
+            }
+        }
+    }
+    let after = match after_value {
+        Some(Value::Number(number)) => match number.as_u64() {
+            Some(n) if (1..=MAX_CONFIRM_EMPTY_AFTER).contains(&n) => n,
+            _ => {
+                return invalid(
+                    after_loc,
+                    format!(
+                        "expected a whole number of seconds from 1 to {MAX_CONFIRM_EMPTY_AFTER}"
+                    ),
+                );
+            }
+        },
+        Some(other) => {
+            return invalid(
+                after_loc,
+                format!("expected a whole number, found {}", describe(other)),
+            );
+        }
+        None => return invalid(after_loc, "required key is missing"),
+    };
+    Ok(ConfirmEmpty { at, after })
+}
+
 fn parse_sources(value: &Value) -> Parsed<Vec<(String, SourceDef)>> {
     let Value::Object(map) = value else {
         return invalid(
@@ -3699,6 +3803,11 @@ fn parse_sources(value: &Value) -> Parsed<Vec<(String, SourceDef)>> {
                 "a pointer here must name a field of the response",
             );
         }
+        let confirm_loc = o.at("confirm-empty");
+        let confirm_empty = o
+            .raw("confirm-empty")
+            .map(|value| parse_confirm_empty(value, &confirm_loc))
+            .transpose()?;
         o.finish()?;
         out.push((
             name.clone(),
@@ -3708,6 +3817,7 @@ fn parse_sources(value: &Value) -> Parsed<Vec<(String, SourceDef)>> {
                 anonymous,
                 optional,
                 version_at,
+                confirm_empty,
             },
         ));
     }

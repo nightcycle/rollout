@@ -5,6 +5,7 @@
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
 
 use rollout_client::{AuthOverride, CallBody, CallOptions, Client, ClientError};
 use rollout_http::{Clock, Transport};
@@ -1698,16 +1699,50 @@ pub async fn read_sources_status<T: Transport, C: Clock>(
             sources.mark_shared(name);
             continue;
         }
-        let status = call_source(
+        let mut first = Warnings::new();
+        let mut status = call_source(
             client,
             definition,
             name,
             &param_context,
             &mut sources,
-            warnings,
+            &mut first,
         )
         .await;
-        judge_version(definition, name, id, &ctx.versions, &mut sources, warnings);
+        judge_version(
+            definition,
+            name,
+            id,
+            &ctx.versions,
+            &mut sources,
+            &mut first,
+        );
+        // A response with nothing at every pointer of `confirm-empty` is read once more after the wait, whichever read it
+        // is, and the later read replaces it: one answer of that kind was seen live, once, and a read of any other kind
+        // (a failure, a 404, one with a member) is as it is. What the first read warned of is dropped with it.
+        let confirm = definition
+            .source(name)
+            .and_then(|source| source.confirm_empty.as_ref())
+            .filter(|confirm| {
+                sources
+                    .get(name)
+                    .is_some_and(|response| confirm.is_empty(response))
+            });
+        if let Some(confirm) = confirm {
+            client.sleep(Duration::from_secs(confirm.after)).await;
+            status = call_source(
+                client,
+                definition,
+                name,
+                &param_context,
+                &mut sources,
+                warnings,
+            )
+            .await;
+            judge_version(definition, name, id, &ctx.versions, &mut sources, warnings);
+        } else {
+            warnings.extend(first);
+        }
         if shared {
             ctx.shared.store(name, &sources, status);
             sources.mark_shared(name);

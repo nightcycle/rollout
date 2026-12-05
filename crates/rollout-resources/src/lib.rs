@@ -21,12 +21,12 @@ mod writes;
 pub use builtin::{builtin, builtin_definition, builtin_with_patches};
 pub use contract::{ContractProblem, validate, validate_blocked_by};
 pub use definition::{
-    AsList, BlockedBy, CharClass, DEFAULT_OBSERVED_PAGES, Definition, DefinitionError,
-    DraftCompare, EnumValue, FixedLabel, GoneWhen, Grade, IdPart, ImportSource, KeptWinner,
-    LabelRule, ListDef, ListId, MembersNeed, Money, ObservedDef, OffsetPage, OnePage, PageDef,
-    ParamValue, PropertyDef, PropertyKind, Publishes, ReadRef, ScopeDef, SourceDef, Translate,
-    Unlisted, ValueRule, Verified, WriteGuard, filtered_by_list, filters_the_project_sets,
-    list_filters_resolve, list_item_matches, unlisted_values,
+    AsList, BlockedBy, CharClass, ConfirmEmpty, DEFAULT_OBSERVED_PAGES, Definition,
+    DefinitionError, DraftCompare, EnumValue, FixedLabel, GoneWhen, Grade, IdPart, ImportSource,
+    KeptWinner, LabelRule, ListDef, ListId, MembersNeed, Money, ObservedDef, OffsetPage, OnePage,
+    PageDef, ParamValue, PropertyDef, PropertyKind, Publishes, ReadRef, ScopeDef, SourceDef,
+    Translate, Unlisted, ValueRule, Verified, WriteGuard, filtered_by_list,
+    filters_the_project_sets, list_filters_resolve, list_item_matches, unlisted_values,
 };
 pub use desired::{
     Difference, add_only_extra, canonical_uuid, check_desired, compare, hollow_members,
@@ -130,6 +130,8 @@ mod required_tests;
 mod round49_tests;
 #[cfg(test)]
 mod round50_tests;
+#[cfg(test)]
+mod round52_tests;
 #[cfg(test)]
 mod scheduled_tests;
 #[cfg(test)]
