@@ -480,9 +480,16 @@ pub(crate) fn print_summary(report: &ApplyReport, out: &mut dyn Write) {
     } else {
         format!("{removed} removed")
     };
+    // A change the plan offered that apply held, and so did not write, is counted only when there is one: it fails the run.
+    let held_count: usize = report.resources.iter().map(|r| r.held.len()).sum();
+    let held = if held_count > 0 {
+        format!(", {held_count} held")
+    } else {
+        String::new()
+    };
     let _ = writeln!(
         out,
-        "Apply complete: {} created, {} replaced, {} updated, {}, {} skipped, {} failed.",
+        "Apply complete: {} created, {} replaced, {} updated, {}, {} skipped, {} failed{held}.",
         count(Outcome::Created),
         count(Outcome::Replaced),
         count(Outcome::Updated),
@@ -499,6 +506,13 @@ pub(crate) fn print_summary(report: &ApplyReport, out: &mut dyn Write) {
         let _ = writeln!(
             out,
             "Some values could not be confirmed. Run rollout plan to see what differs."
+        );
+    }
+    // The last line: how many changes were held, and what to do.
+    if held_count > 0 {
+        let _ = writeln!(
+            out,
+            "{held_count} change(s) the plan offered were held when apply read Roblox again, and nothing was sent for them: see above. The run fails; run rollout apply again."
         );
     }
 }

@@ -40,7 +40,30 @@ impl RetryPolicy {
         let max_ns = self.max_delay.as_nanos();
         duration_from_nanos_clamped(delay_ns.min(max_ns))
     }
+
+    /// The wait before a retry of a request Roblox answered 429 with no usable `Retry-After`: ten times the base the
+    /// other retries start from, doubled for each retry (5, 10 and 20 seconds with the default policy). Roblox's rate
+    /// limit was seen live on 2026-12-04 to last about 25 seconds, so the half-second backoff the other retries use
+    /// ran out of attempts inside it. A zero base waits not at all, so a test that sets one does not sleep.
+    fn rate_limited_delay(&self, retry_index: u32) -> Duration {
+        if self.base_delay.is_zero() {
+            return Duration::ZERO;
+        }
+        let Some(factor) = 1u128.checked_shl(retry_index) else {
+            return self.max_delay;
+        };
+        let delay_ns = self
+            .base_delay
+            .as_nanos()
+            .saturating_mul(RATE_LIMITED_FACTOR)
+            .saturating_mul(factor);
+        let max_ns = self.max_delay.as_nanos();
+        duration_from_nanos_clamped(delay_ns.min(max_ns))
+    }
 }
+
+/// How many times the base delay a 429 with no `Retry-After` waits for its first retry.
+const RATE_LIMITED_FACTOR: u128 = 10;
 
 /// Per-request options for [`Sender::send`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -287,7 +310,9 @@ impl<T: Transport, C: Clock> Sender<T, C> {
                         if attempt < max_attempts {
                             let delay = parse_retry_after(&response)
                                 .map(|d| d.min(self.inner.policy.max_retry_after))
-                                .unwrap_or_else(|| self.inner.policy.backoff_delay(attempt - 1));
+                                .unwrap_or_else(|| {
+                                    self.inner.policy.rate_limited_delay(attempt - 1)
+                                });
                             if self.late(&options, delay) {
                                 return Err(too_late(dispatched, unsure));
                             }

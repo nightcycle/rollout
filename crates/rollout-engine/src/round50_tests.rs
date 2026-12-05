@@ -444,9 +444,10 @@ async fn r50_another_repository_holds_an_empty_answer_just_before_the_call() {
 
 // ---- decision 4: a read whose version is missing, or goes backwards, is unreadable
 
-/// The plan's read with no version: every property it gives is unknown, with a warning.
+/// The plan's read with no version, when the run has seen none, is read as it is (round 51 changed round 50's rule that it
+/// is unreadable: `version-at` was seen only on `InExperienceConfig`); the later cases are in `round51_tests`.
 #[tokio::test]
-async fn r50_a_plan_read_with_no_version_is_unreadable() {
+async fn r50_a_plan_read_with_no_version_is_read_as_it_is_until_a_version_was_seen() {
     let env = Env::new("r50-version-missing");
     config_writes(&env);
     no_experiment(&env);
@@ -459,19 +460,8 @@ async fn r50_a_plan_read_with_no_version_is_unreadable() {
     );
     let plan = run_plan(&env, entries_project(), &state()).await;
     let config = planned(&plan, ADDRESS);
-    assert!(config.changes.is_empty(), "{:?}", config.changes);
-    assert!(
-        config.skipped.iter().any(|s| s.name == "entries"),
-        "{:?}",
-        config.skipped
-    );
-    assert!(
-        plan.warnings
-            .iter()
-            .any(|w| format!("{w:?}").contains("version")),
-        "{:?}",
-        plan.warnings
-    );
+    assert!(!config.changes.is_empty(), "{:?}", config.changes);
+    assert!(config.skipped.is_empty(), "{:?}", config.skipped);
 }
 
 /// A read just before the call whose version is lower than the plan's, poisoned so that its values show if sent: at every
@@ -676,7 +666,8 @@ async fn r50_the_guards_read_that_went_backwards_holds_the_write() {
 // ---- the log of versions
 
 #[test]
-fn the_log_accepts_the_same_or_a_higher_version_and_refuses_a_lower_or_missing_one() {
+fn the_log_accepts_the_same_or_a_higher_version_and_refuses_a_lower_or_missing_one_after_one_was_seen()
+ {
     use crate::reader::VersionLog;
     let log = VersionLog::new();
     let key = VersionLog::key("config", "A", "published");

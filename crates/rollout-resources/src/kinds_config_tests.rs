@@ -545,7 +545,8 @@ fn nullable_and_missing_fields_remain_distinct_without_omission_assumptions() {
     assert_eq!(
         observed(&definition, &sources),
         [
-            ("entries".to_owned(), Observed::Absent),
+            // `entries` has the default `{}`: a read of `null` is the empty map (round 51).
+            ("entries".to_owned(), Observed::Known(json!({}))),
             (
                 "conditionalRules.rules".to_owned(),
                 Observed::Known(json!({}))

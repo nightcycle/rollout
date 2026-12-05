@@ -660,7 +660,7 @@ Seen live on 2026-12-01: Roblox accepted a sealed test value, rewrite and deleti
 | `GET apis/creator-configs-public-api/v1/configs/universes/{universeId}/repositories/{repository}/revisions` | list: revisions; `history` | key, cookie | `universe:read` | BETA | 100/Minute |
 | `POST apis/creator-configs-public-api/v1/configs/universes/{universeId}/repositories/{repository}/revisions/{revisionId}/restore` | other: stage rollback; `restore` | key, cookie | `universe:write` | BETA | 10/Minute |
 
-**Shape.** Universe and repository in path. Repository enum: InExperienceConfig, RecommendationServicesConfig, DataStoresConfig, ExtendedServicesConfig, LeaderboardsConfig, ExperienceUserConfig, JourneysConfig, AntiCheatConfig, DataCaptureConfig. Entries are a key→value object at `/entries`, not an item array; inference: each key is ID and label under repository context. History `/revisions` has `/revisionId`; MaxPageSize+Skip offset paging, no next cursor or total field.
+**Shape.** Universe and repository in path. Repository enum: InExperienceConfig, RecommendationServicesConfig, DataStoresConfig, ExtendedServicesConfig, LeaderboardsConfig, ExperienceUserConfig, JourneysConfig, AntiCheatConfig, DataCaptureConfig (the document's enum; Roblox allows only six of them with an API key, not `ExperienceUserConfig`, `AntiCheatConfig` or `DataCaptureConfig`, seen live on 2026-12-04, and a built-in patch narrows the enum to the six). Entries are a key→value object at `/entries`, not an item array; inference: each key is ID and label under repository context. History `/revisions` has `/revisionId`; MaxPageSize+Skip offset paging, no next cursor or total field.
 
 **Properties**
 

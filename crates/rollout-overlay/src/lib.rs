@@ -269,6 +269,10 @@ const BUILTIN: &[(&str, &str)] = &[
         "public-reads.yml",
         include_str!("../../../overlays/public-reads.yml"),
     ),
+    (
+        "repository-names-roblox-allows.yml",
+        include_str!("../../../overlays/repository-names-roblox-allows.yml"),
+    ),
 ];
 
 /// The overlays compiled into the binary, in file-name order.

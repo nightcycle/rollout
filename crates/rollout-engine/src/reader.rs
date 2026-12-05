@@ -135,14 +135,19 @@ impl VersionLog {
     }
 
     /// Judge a response: `Ok` when it shows a version no lower than the highest one held for `key` (which it then
-    /// raises), `Err` with the reason when it shows none or a lower one.
+    /// raises), or shows none while the log holds none for `key`; `Err` with the reason when it shows a lower one, or none
+    /// after the log has held one. A version has been seen only on `InExperienceConfig`, so a read that shows none is read
+    /// as it is until the run has seen one for the same item and source.
     pub(crate) fn judge(&self, key: &str, found: Option<i64>, pointer: &str) -> Result<(), String> {
-        let Some(version) = found else {
-            return Err(format!(
-                "the response has no version at `{pointer}`, so it cannot be told from an old one"
-            ));
-        };
         let mut entries = self.entries();
+        let Some(version) = found else {
+            return match entries.get(key) {
+                None => Ok(()),
+                Some(held) => Err(format!(
+                    "the response has no version at `{pointer}`, and a read earlier in this run showed version {held}, so it cannot be told from an old one"
+                )),
+            };
+        };
         match entries.get(key) {
             Some(held) if *held > version => Err(format!(
                 "the response is version {version} at `{pointer}`, and a read earlier in this run showed version {held}: it is an old answer"
@@ -1714,8 +1719,9 @@ pub async fn read_sources_status<T: Transport, C: Clock>(
     (sources, statuses)
 }
 
-/// A response from a source with a `version-at` is read only if its version is there and no lower than one the run has
-/// seen for the item: otherwise it is recorded as a failure, so that every property it gives is unknown, with a warning.
+/// A response from a source with a `version-at` is read only if its version is no lower than one the run has seen for the
+/// item, and is there once the run has seen one (a read that shows none, when the run has seen none, is read as it is):
+/// otherwise it is recorded as a failure, so that every property it gives is unknown, with a warning.
 fn judge_version(
     definition: &Definition,
     name: &str,

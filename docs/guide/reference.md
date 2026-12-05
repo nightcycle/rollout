@@ -700,7 +700,7 @@ rollout never creates, changes or removes one.
 
 A named config repository whose published runtime settings are replaced through a draft.
 
-The label **is** the item's name or ID on Roblox, exactly as written in the project, such as `InExperienceConfig`. Valid names: `InExperienceConfig`, `RecommendationServicesConfig`, `DataStoresConfig`, `ExtendedServicesConfig`, `LeaderboardsConfig`, `ExperienceUserConfig`, `JourneysConfig`, `AntiCheatConfig`, `DataCaptureConfig`.
+The label **is** the item's name or ID on Roblox, exactly as written in the project, such as `InExperienceConfig`. Valid names: `InExperienceConfig`, `DataStoresConfig`, `RecommendationServicesConfig`, `ExtendedServicesConfig`, `LeaderboardsConfig`, `JourneysConfig`.
 
 `rollout import` cannot discover items of this kind.
 rollout can create one.
@@ -718,7 +718,7 @@ configs:
 
 | Property | Type | Values | Default | Notes |
 |---|---|---|---|---|
-| `entries` | json |  |  | written together with `conditionalRules.rules`, `conditionalRules.rulesOrder`; a member you leave out is the same as one Roblox gives as `null`; a whole value: lists and maps are compared and written as one piece |
+| `entries` | json |  | `{}` | written together with `conditionalRules.rules`, `conditionalRules.rulesOrder`; a member you leave out is the same as one Roblox gives as `null`; a whole value: lists and maps are compared and written as one piece |
 | `conditionalRules.rules` | json |  | `{}` | written together with `entries`, `conditionalRules.rulesOrder`; a whole value: lists and maps are compared and written as one piece |
 | `conditionalRules.rulesOrder` | json |  | `[]` | written together with `entries`, `conditionalRules.rules`; a whole value: lists and maps are compared and written as one piece |
 | `configVersion` | integer |  |  | read-only |

@@ -1529,6 +1529,15 @@ Not run live: an empty answer (none came in 204 whole reads at 21:37), two reads
 
 **The repositories, read live** (2026-12-04 22:53, one read of each, API key): `AntiCheatConfig`, `DataCaptureConfig` and `ExperienceUserConfig` answer **400 `"Repository 'AntiCheatConfig' is not allowed. Allowed: InExperienceConfig, DataStoresConfig, RecommendationServicesConfig, ExtendedServicesConfig, LeaderboardsConfig, JourneysConfig"`**, though the spec's `Repository` enum lists all nine; `DataStoresConfig`, `ExtendedServicesConfig`, `JourneysConfig`, `LeaderboardsConfig` and `RecommendationServicesConfig` answer 404 "has no published … config"; `InExperienceConfig` answers 200 with `metadata.configVersion` 34. Round 51 records the six in a patch file.
 
+Round 51, committed at 23:32 on 2026-12-04 after the gate (4,551 tests), fixes the five rows above:
+- **An empty carried value is confirmed later.** A carried value with no members, whatever the plan read, waits `blocked-by.confirm-empty-after` (10 seconds for configs) and is read once more. That read is what is carried: a value with members never takes anything away. An unreadable later read, or one whose version went backwards, holds the item.
+- **A change held at apply fails the run** (configs only). It counts as `held`: a hold the plan did not show makes `succeeded` false and exit 1.
+- **`entries` read as `null` is `{}`.** This is `default: {}`, not seen live.
+- **A read with no version is accepted** until the run has seen a version for that item.
+- **Holds come from where they were made**, not from their text (`is_hold_of` is gone). An item whose map the judgement could not judge sends nothing and is not compared with the plan.
+- **A 429 with no `Retry-After`** waits 5, 10 and 20 seconds.
+- **`overlays/repository-names-roblox-allows.yml`** is the thirteenth patch file. rollout checks no config label against the enum, so a project naming a refused repository meets Roblox's 400 at the plan's read.
+
 ## Tests
 
 ### Unit tests

@@ -553,6 +553,7 @@ fn json_is_only_the_engine_report_plus_environment_universe_overlays_and_health(
             {"name": "log-rule-list-status", "origin": "built-in", "active": true},
             {"name": "place-list-items", "origin": "built-in", "active": true},
             {"name": "public-reads", "origin": "built-in", "active": true},
+            {"name": "repository-names-roblox-allows", "origin": "built-in", "active": true},
             {"name": "stale", "origin": "project", "active": false},
         ])
     );

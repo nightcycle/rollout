@@ -4171,8 +4171,8 @@ async fn a_429_retry_after_the_wall_clock_passed_the_lease_is_not_dispatched() {
         .filter(|r| r.method == Method::Post)
         .count();
     assert_eq!(posts, 1, "{:?}", env.writes());
-    // The monotonic clock barely moved, so only the wall clock can have stopped it.
-    assert!(clock.now() < Duration::from_secs(5), "{:?}", clock.now());
+    // The monotonic clock moved only by the wait (5 s for a 429 with no Retry-After), so only the wall clock can have stopped it.
+    assert!(clock.now() <= Duration::from_secs(5), "{:?}", clock.now());
     assert_ne!(report.resources[0].outcome, Outcome::Created, "{report:?}");
     assert_eq!(report.resources[0].outcome, Outcome::Failed, "{report:?}");
     assert!(state.resource("passes.vip").is_none());
@@ -4194,7 +4194,7 @@ async fn a_retry_that_the_wall_clock_places_inside_the_margin_is_not_sent() {
         .filter(|r| r.method == Method::Post)
         .count();
     assert_eq!(posts, 1, "the retry was sent: {:?}", env.writes());
-    assert!(clock.now() < Duration::from_secs(5), "{:?}", clock.now());
+    assert!(clock.now() <= Duration::from_secs(5), "{:?}", clock.now());
     assert_eq!(report.resources[0].outcome, Outcome::Failed, "{report:?}");
     assert!(state.resource("passes.vip").is_none());
     assert!(!state.is_pending("passes.vip"), "nothing was made");

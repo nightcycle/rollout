@@ -222,6 +222,9 @@ pub struct ResourceResult {
     pub unconfirmed: Vec<Skipped>,
     /// Not attempted, with the reason.
     pub skipped: Vec<Skipped>,
+    /// Changes the plan offered that apply did not write because of a hold it found itself, one the plan had not shown
+    /// ("A change held at apply fails the run" in `docs/13`). Each is also in `skipped`. Any of them fails the run.
+    pub held: Vec<Skipped>,
     /// Written, and said to be so by something other than the value read back: a change that
     /// Roblox applies later, whose pending value is what was written.
     pub notes: Vec<Note>,
@@ -294,10 +297,12 @@ pub struct ApplyReport {
 }
 
 impl ApplyReport {
-    /// True when no resource failed and no order write failed. Skips and unconfirmed values do
-    /// not make it false.
+    /// True when no resource failed, no order write failed, and no change the plan offered was held by apply
+    /// ([`ResourceResult::held`]). Other skips and unconfirmed values do not make it false.
     pub fn succeeded(&self) -> bool {
-        self.resources.iter().all(|r| r.outcome != Outcome::Failed)
+        self.resources
+            .iter()
+            .all(|r| r.outcome != Outcome::Failed && r.held.is_empty())
             && self
                 .orders
                 .iter()
@@ -324,6 +329,7 @@ impl ApplyReport {
                     "written": r.written,
                     "unconfirmed": reasons(&r.unconfirmed),
                     "skipped": reasons(&r.skipped),
+                    "held": reasons(&r.held),
                     "notes": r.notes.iter().map(|n| json!({"name": n.name, "text": n.text})).collect::<Vec<_>>(),
                     "error": r.error,
                 })
@@ -361,6 +367,7 @@ fn unchanged(rp: &ResourcePlan) -> ResourceResult {
         written: Vec::new(),
         unconfirmed: Vec::new(),
         skipped: rp.skipped.clone(),
+        held: Vec::new(),
         notes: Vec::new(),
         error: None,
     }
@@ -997,6 +1004,12 @@ enum SaveStop {
 /// Bookkeeping for one resource while its calls run.
 #[derive(Default)]
 struct Work {
+    /// Every hold apply found itself for a change, as a hold ([`hold`]): the property it holds and the reason. A hold is
+    /// told from another skip by being recorded here, not by what its message says.
+    holds: Vec<(String, String)>,
+    /// A hold of the whole property the judgement just before the call is about: nothing of it is sent, whatever the plan
+    /// held of its keys.
+    whole_held: bool,
     /// The values the resource's writes were asked to make.
     values: Vec<(String, Value)>,
     /// Every value the project sets for the resource, so a file the call did not carry can still
@@ -1912,6 +1925,7 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
             written: Vec::new(),
             unconfirmed: Vec::new(),
             skipped: Vec::new(),
+            held: Vec::new(),
             notes: Vec::new(),
             error: None,
         };
@@ -2217,6 +2231,7 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
                             .collect();
                         // A kind that Roblox refuses to overwrite while another item runs is judged again just before
                         // the call, from a fresh read: the whole call, or the partial one with its holds.
+                        let holds_from = work.holds.len();
                         if let Some(blocked) = definition.blocked_by.as_ref() {
                             self.planned_members
                                 .insert(rp.address.clone(), planned_members(rp, &blocked.property));
@@ -2249,7 +2264,7 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
                         // members, holds the whole call: nothing is sent for the item.
                         if let Some(reason) = &carry_held {
                             for (name, _) in &values {
-                                skip(&mut result, &mut work, name, reason.clone());
+                                hold(&mut result, &mut work, name, reason.clone());
                             }
                         }
                         let held: Vec<(String, Value)> = rp
@@ -2280,6 +2295,11 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
                             .await;
                         }
                         self.record_publications(definition, rp, &result);
+                        // A change of a config kind that a hold found now kept from being written fails the run ("A
+                        // change held at apply fails the run" in `docs/13`).
+                        if definition.blocked_by.is_some() {
+                            record_held(rp, &work, holds_from, &mut result);
+                        }
                         // An item named by the project is bound once a write for it has
                         // succeeded, so that taking it out of the project is noticed later. One
                         // that no call reached is not rollout's yet.
@@ -2706,7 +2726,12 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
             {
                 crate::blocked::Guarded::Clear => {}
                 crate::blocked::Guarded::Held(reason) => {
-                    skip(result, work, RESOURCE_CREATE, reason);
+                    // The plan offered this create, and the guard holds it now: the run fails.
+                    result.held.push(Skipped {
+                        name: RESOURCE_CREATE.to_owned(),
+                        reason: reason.clone(),
+                    });
+                    hold(result, work, RESOURCE_CREATE, reason);
                     return Ok(());
                 }
                 crate::blocked::Guarded::Breaks(message) => {
@@ -3438,8 +3463,10 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
     /// the call, read now in two reads: the plan's read may be old (a completion in this apply has published into the map
     /// since, a person added a rule while the prompt waited), and one answer may be wrong (seen live on 2026-12-04: a 200
     /// with no entries and no rules). A carried value is sent only when the two reads agree and it is not empty where the
-    /// plan read members. A property that cannot be read, or reads `null` or absent with no default, is left unread,
-    /// which holds the call. `Some(reason)` is a hold of the whole call: nothing is sent.
+    /// plan read members; one with no members, whatever the plan read, is sent only when a third read, made
+    /// `confirm-empty-after` seconds later, shows it too (or shows members, which are then what is carried). A property
+    /// that cannot be read, or reads `null` or absent with no default, is left unread, which holds the call.
+    /// `Some(reason)` is a hold of the whole call: nothing is sent.
     async fn carry_fresh(
         &mut self,
         definition: &Definition,
@@ -3477,6 +3504,8 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
         let first = Box::pin(self.read_again(definition, id, ctx, &names)).await;
         let second = Box::pin(self.read_again(definition, id, ctx, &names)).await;
         let mut hold: Option<String> = None;
+        // The carried values that read with no members: confirmed by a later read before they are sent.
+        let mut to_confirm: Vec<String> = Vec::new();
         for name in &carried {
             let observe = |sources: &Sources, warnings: &mut Warnings| match definition
                 .property(name)
@@ -3548,7 +3577,45 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
                 });
                 continue;
             }
+            // A value with no members is sent only when a read made after a wait gives it too.
+            if members(&value) == 0 {
+                to_confirm.push(name.clone());
+                continue;
+            }
             live.push((name.clone(), value));
+        }
+        // Nothing is sent when the call is held, so there is nothing to wait for.
+        if hold.is_none() && !to_confirm.is_empty() {
+            let seconds = blocked.confirm_empty_after;
+            self.client.sleep(Duration::from_secs(seconds)).await;
+            let names: Vec<&str> = to_confirm.iter().map(String::as_str).collect();
+            let later = Box::pin(self.read_again(definition, id, ctx, &names)).await;
+            for name in &to_confirm {
+                let observed = match definition.property(name) {
+                    Some(property) => {
+                        observe_property(name, property, &later, &rp.address, &mut Warnings::new())
+                    }
+                    None => Observed::Unknown,
+                };
+                match observed {
+                    // The later read gives the empty value too, or shows members the earlier ones did not: what it shows
+                    // is what Roblox has. The map the guard keeps keys of must be a map.
+                    Observed::Known(value)
+                        if !value.is_null()
+                            && (*name != blocked.property || matches!(value, Value::Object(_))) =>
+                    {
+                        live.push((name.clone(), value));
+                    }
+                    _ => {
+                        hold.get_or_insert_with(|| {
+                            format!(
+                                "held: {name} read empty just before the call to {} and was not confirmed {seconds} seconds later; nothing was sent for it; run again.",
+                                rp.address
+                            )
+                        });
+                    }
+                }
+            }
         }
         hold
     }
@@ -3737,16 +3804,17 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
         for (name, value) in values.drain(..) {
             if name == blocked.property || companions.contains(&name) {
                 let reason = crate::blocked::unjudged_reason(blocked, &name, (ids, why));
-                skip(result, work, &name, reason);
+                hold(result, work, &name, reason);
             } else {
                 kept.push((name, value));
             }
         }
         if !result.skipped.iter().any(|s| s.name == blocked.property) {
             let reason = crate::blocked::unjudged_reason(blocked, &blocked.property, (ids, why));
-            skip(result, work, &blocked.property, reason);
+            hold(result, work, &blocked.property, reason);
         }
         *values = kept;
+        work.whole_held = true;
         true
     }
 
@@ -3775,21 +3843,27 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
         if values.is_empty() && !held_entries {
             return;
         }
-        let before = result.skipped.len();
+        let before = work.holds.len();
         Box::pin(self.judge_blocked_now(definition, (rp, id, ctx), values, result, work)).await;
+        // The holds the plan showed are the notes that say a write is held; the holds the judgement finds now are the ones
+        // it made as holds. Neither is told by what its message says.
         let planned: Vec<String> = rp
-            .skipped
+            .notes
             .iter()
-            .map(|s| s.reason.clone())
-            .filter(|reason| crate::blocked::is_hold_of(blocked, reason))
+            .filter(|note| note.name == crate::plan::HELD_WRITE_NOTE)
+            .map(|note| note.text.clone())
             .collect();
-        let now: Vec<String> = result.skipped[before..]
+        let now: Vec<String> = work.holds[before..]
             .iter()
-            .map(|s| s.reason.clone())
-            .filter(|reason| crate::blocked::is_hold_of(blocked, reason))
+            .map(|(_, reason)| reason.clone())
             .collect();
         work.now_held.clone_from(&now);
         work.planned_held.clone_from(&planned);
+        // A map the judgement could not judge, or read empty, is held whole: nothing of it is sent, so no key the plan
+        // held can go, and the keys the plan held are not "no longer held" for want of a read.
+        if work.whole_held {
+            return;
+        }
         if let Some(message) = crate::blocked::changed_since_plan(&planned, &now) {
             values.clear();
             work.values.clear();
@@ -3922,7 +3996,7 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
                         &blocked.property,
                         (key, undoing, asked),
                     );
-                    skip(result, work, &blocked.property, reason);
+                    hold(result, work, &blocked.property, reason);
                     for winner in undoing {
                         self.kept_forgets.push((
                             winner.id.clone(),
@@ -4025,7 +4099,7 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
                 kept.push((name, value));
             } else {
                 let reason = crate::blocked::held_property_reason(blocked, &name, &blockers);
-                skip(result, work, &name, reason);
+                hold(result, work, &name, reason);
             }
         }
         *values = kept;
@@ -4034,13 +4108,17 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
             return;
         };
         match live {
-            Err(reason) => skip(result, work, &blocked.property, reason),
+            Err(reason) => {
+                // The map could not be judged: nothing of it is sent, whatever keys the plan held.
+                work.whole_held = true;
+                hold(result, work, &blocked.property, reason);
+            }
             Ok(live) => {
                 let shaped = crate::blocked::shape(&desired, live.as_ref(), (&blockers, &winners));
                 for (key, users) in &shaped.held {
                     let reason =
                         crate::blocked::held_key_reason(blocked, &blocked.property, key, users);
-                    skip(result, work, &blocked.property, reason);
+                    hold(result, work, &blocked.property, reason);
                 }
                 for (key, undoing, asked) in &shaped.kept_held {
                     let reason = crate::blocked::kept_key_reason(
@@ -4048,7 +4126,7 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
                         &blocked.property,
                         (key, undoing, asked),
                     );
-                    skip(result, work, &blocked.property, reason);
+                    hold(result, work, &blocked.property, reason);
                     for winner in undoing {
                         self.kept_forgets.push((
                             winner.id.clone(),
@@ -4131,7 +4209,9 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
                     }
                 }
                 Err(refused) => {
-                    skip(result, work, name, refused.reason);
+                    // The plan offered this change, so a refusal found now (a carried value that could not be read)
+                    // is a hold apply found itself.
+                    hold(result, work, name, refused.reason);
                     note_unmade(&mut unmade, std::slice::from_ref(name));
                 }
             }
@@ -4286,7 +4366,7 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
                         return;
                     }
                     for property in calls.carried_by(name) {
-                        skip(result, work, property, reason.clone());
+                        hold(result, work, property, reason.clone());
                     }
                     work.blocked = true;
                     note_unmade(&mut unmade, calls.carried_by(name));
@@ -4451,7 +4531,7 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
                 crate::blocked::Guarded::Clear => {}
                 crate::blocked::Guarded::Held(reason) => {
                     for property in calls.carried_by(name) {
-                        skip(result, work, property, reason.clone());
+                        hold(result, work, property, reason.clone());
                     }
                     work.blocked = true;
                     note_unmade(&mut unmade, calls.carried_by(name));
@@ -6514,6 +6594,37 @@ fn emptied_message(property: &str, whose: &str, address: &str, planned: usize) -
 
 /// The live values a call may carry along, by property name.
 type Live = Vec<(String, Value)>;
+
+/// A skip that is a hold: apply found, itself and just before the call, something that keeps a change the plan offered
+/// from being written, and a later run is expected to settle it. It is a skip, and it is recorded in `work.holds`, which
+/// is what counts it ([`record_held`]).
+fn hold(result: &mut ResourceResult, work: &mut Work, name: &str, reason: String) {
+    work.holds.push((name.to_owned(), reason.clone()));
+    skip(result, work, name, reason);
+}
+
+/// Mark as held, in the result, each change the plan offered (`rp.changes`) that a hold made after `from` kept from being
+/// written, unless the plan showed that very hold (`rp.skipped`, and the notes that say a write is held): such a change was
+/// approved as held. Each change is counted once.
+fn record_held(rp: &ResourcePlan, work: &Work, from: usize, result: &mut ResourceResult) {
+    for (name, reason) in &work.holds[from..] {
+        let shown = rp.skipped.iter().any(|s| s.reason == *reason)
+            || rp
+                .notes
+                .iter()
+                .any(|n| n.name == crate::plan::HELD_WRITE_NOTE && n.text == *reason);
+        if shown
+            || !rp.changes.iter().any(|change| change.name == *name)
+            || result.held.iter().any(|held| held.name == *name)
+        {
+            continue;
+        }
+        result.held.push(Skipped {
+            name: name.clone(),
+            reason: reason.clone(),
+        });
+    }
+}
 
 fn skip(result: &mut ResourceResult, work: &mut Work, name: &str, reason: String) {
     work.blocked = true;

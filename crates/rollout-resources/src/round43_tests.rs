@@ -107,9 +107,29 @@ fn loading_refuses_a_blocked_by_that_does_not_hold_together() {
             "blocked-by.call.partial",
         ),
         (
-            "property: entries\n  call",
-            "property: configVersion\n  call",
+            "property: entries\n  # A whole call",
+            "property: configVersion\n  # A whole call",
             "blocked-by.property",
+        ),
+        (
+            "  confirm-empty-after: 10\n",
+            "",
+            "blocked-by.confirm-empty-after",
+        ),
+        (
+            "confirm-empty-after: 10",
+            "confirm-empty-after: 0",
+            "blocked-by.confirm-empty-after",
+        ),
+        (
+            "confirm-empty-after: 10",
+            "confirm-empty-after: 61",
+            "blocked-by.confirm-empty-after",
+        ),
+        (
+            "confirm-empty-after: 10",
+            "confirm-empty-after: ten",
+            "blocked-by.confirm-empty-after",
         ),
         (
             "source: draft\n    # A draft",

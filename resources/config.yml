@@ -1,5 +1,9 @@
 # A named config repository whose published runtime settings are replaced through a draft.
-# Repository labels: InExperienceConfig, RecommendationServicesConfig, DataStoresConfig, ExtendedServicesConfig, LeaderboardsConfig, ExperienceUserConfig, JourneysConfig, AntiCheatConfig, DataCaptureConfig.
+# Repository labels: InExperienceConfig, DataStoresConfig, RecommendationServicesConfig, ExtendedServicesConfig, LeaderboardsConfig, JourneysConfig.
+# These six are the ones Roblox allows with an API key (seen live on 2026-12-04: HTTP 400 "Repository 'AntiCheatConfig' is not allowed.
+# Allowed: InExperienceConfig, DataStoresConfig, RecommendationServicesConfig, ExtendedServicesConfig, LeaderboardsConfig,
+# JourneysConfig"; ExperienceUserConfig and DataCaptureConfig got the same answer). The document's enum lists nine; the built-in patch
+# `repository-names-roblox-allows` narrows it to these.
 kind: config
 section: configs
 parent: experience
@@ -10,9 +14,11 @@ read:
   published:
     op: GET apis/creator-configs-public-api/v1/configs/universes/{universeId}/repositories/{repository}
     params: { universeId: $experience.id, repository: $id }
-    # A config's version only goes up. A read that shows none, or one lower than a read of the same config earlier in the
-    # run, is stale or damaged (one answer, seen live on 2026-12-04 at 21:13:44, held no entries and no rules), and gives
-    # no property: every one of them is unknown ("A read whose version goes backwards" in `docs/13`).
+    # A config's version only goes up. A read lower than a read of the same config earlier in the run, or one that shows no
+    # version after a read that showed one, is stale or damaged (one answer, seen live on 2026-12-04 at 21:13:44, held no
+    # entries and no rules), and gives no property: every one of them is unknown ("A read whose version goes backwards" in
+    # `docs/13`). A read that shows none, when the run has seen none, is read as it is: the field has been seen only on
+    # `InExperienceConfig`.
     version-at: /metadata/configVersion
 
   # The draft, read only for a write made in part (`blocked-by` below): whether it differs from the published config, and
@@ -137,6 +143,11 @@ blocked-by:
   running: { at: /state, is: EXPERIMENT_STATE_RUNNING }
   uses: { from: [inGameConfigVariants], key: /configEntry/key }
   property: entries
+  # A whole call that would carry a value with no members (an empty map or list, or one that reads `null` and takes its
+  # default) reads again after this many seconds, and sends it only if that later read gives it too: one answer of this kind
+  # was seen live on 2026-12-04 at 21:13:44, once, and the reads that follow it can repeat it ("A carried value that reads
+  # empty" in `docs/13`).
+  confirm-empty-after: 10
   call: { whole: overwrite, partial: patch }
   # PATCH merges into the draft that is there and the publish publishes all of it, where the overwrite replaced it: a draft
   # that is pending (someone's edits in the Creator Hub) is not published by rollout, unless it holds exactly rollout's
@@ -191,6 +202,11 @@ remove: none
 # The published values read has bare entries; full and draft reads wrap values in metadata.
 properties:
   entries:
+    # Roblox may read a config with no entries as `null` as well as `{}` (not seen live; `conditionalRules` does read `null`
+    # with no rules, seen live on 2026-12-01, and one answer on 2026-12-04 had `entries: {}`). Both are the empty map, so a project's `entries: {}` is no
+    # change against `null`, and a call that carries the entries of a config the project manages for its rules only sends
+    # `{}` for it, after the confirmation every empty carried value gets (`blocked-by.confirm-empty-after`).
+    default: {}
     verified: verified
     type: json
     # An entry the project names as `null` is the same as one Roblox does not have: it asks for the entry to be gone, so a

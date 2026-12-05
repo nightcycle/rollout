@@ -1360,21 +1360,6 @@ pub(crate) fn own_draft_note(id: &str) -> String {
     )
 }
 
-/// Whether `reason` is a hold this module made for the kind's `blocked-by` (each ends with one of the definition's own
-/// sentences), as opposed to a hold of another kind of rule.
-pub(crate) fn is_hold_of(blocked: &BlockedBy, reason: &str) -> bool {
-    reason.starts_with("held: ")
-        && [
-            Some(blocked.text.as_str()),
-            Some(blocked.doubt.as_str()),
-            Some(blocked.draft_text.as_str()),
-            blocked.kept.as_ref().map(|kept| kept.text.as_str()),
-        ]
-        .into_iter()
-        .flatten()
-        .any(|sentence| reason.ends_with(sentence))
-}
-
 /// The first sentence of a hold, for a message that says which holds changed.
 fn first_sentence(reason: &str) -> &str {
     reason

@@ -116,6 +116,9 @@ pub struct BlockedBy {
     /// What keeps a winner (`kept`): the state of an item of the other kind that a completion has rolled out, and where
     /// the variants name the key and the value that was published. `None` for a kind that does not say.
     pub kept: Option<KeptWinner>,
+    /// How many seconds a whole call waits before it reads again to confirm a carried value that reads empty
+    /// (`confirm-empty-after`, "A carried value that reads empty" in `docs/13`).
+    pub confirm_empty_after: u64,
     /// Roblox's own words for the refusal, and what is not known of the rest (a property the partial call does not carry).
     pub text: String,
     pub doubt: String,
@@ -2753,6 +2756,8 @@ fn parse_blocked_by(
     let uses_value = o.raw("uses");
     let property_loc = o.at("property");
     let property = o.required_string("property")?;
+    let confirm_loc = o.at("confirm-empty-after");
+    let confirm_value = o.raw("confirm-empty-after");
     let call_loc = o.at("call");
     let call_value = o.raw("call");
     let draft_loc = o.at("draft");
@@ -2768,6 +2773,26 @@ fn parse_blocked_by(
     if text.trim().is_empty() {
         return invalid(text_loc, "the sentence is empty");
     }
+    let confirm_empty_after = match confirm_value {
+        Some(Value::Number(number)) => match number.as_u64() {
+            Some(n) if (1..=MAX_CONFIRM_EMPTY_AFTER).contains(&n) => n,
+            _ => {
+                return invalid(
+                    confirm_loc,
+                    format!(
+                        "expected a whole number of seconds from 1 to {MAX_CONFIRM_EMPTY_AFTER}"
+                    ),
+                );
+            }
+        },
+        Some(other) => {
+            return invalid(
+                confirm_loc,
+                format!("expected a whole number, found {}", describe(other)),
+            );
+        }
+        None => return invalid(confirm_loc, "required key is missing"),
+    };
     fn need<'v>(value: Option<&'v Value>, loc: &str) -> Parsed<&'v Value> {
         value.map_or_else(|| invalid(loc.to_owned(), "required key is missing"), Ok)
     }
@@ -2916,10 +2941,15 @@ fn parse_blocked_by(
         freed_property,
         freed_is,
         kept,
+        confirm_empty_after,
         text,
         doubt,
     })
 }
+
+/// The most seconds `blocked-by.confirm-empty-after` may ask a whole call to wait: a longer wait would outlast the lock's
+/// lease for no gain.
+const MAX_CONFIRM_EMPTY_AFTER: u64 = 60;
 
 /// `blocked-by.kept`: `{ completed: { at, is }, baseline, value, text }` ("A winner a completion rolled out" in `docs/13`).
 fn parse_kept(value: &Value, loc: &str) -> Parsed<KeptWinner> {
