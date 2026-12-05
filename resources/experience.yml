@@ -365,8 +365,9 @@ properties:
   # The automatic translation quota, as the document gives it, all read-only: a monthly allowance that Roblox
   # refreshes (when it last did and when it next will) and a bank that carries over. The document does not say
   # what a unit is, whether the bank refills, or what enabling translation spends.
-  # Seen live on 2026-12-05 (the sandbox, read only): every value but the previous refresh read as the document says, so
-  # they are `probed`; the sandbox has no language beside its source, so the language's allowed flag was not read.
+  # Seen live on 2026-12-05 (the sandbox, read only): every value read as the document says, but the previous refresh was
+  # first read as a time and came back in another form (below); with that corrected it also reads, so all are `probed`;
+  # the sandbox has no language beside its source, so the language's allowed flag was not read.
   translationQuota.monthly.remaining:
     type: integer
     verified: probed
@@ -381,6 +382,7 @@ properties:
   # happened, which is not RFC 3339 (overlays/translation-quota-refresh-text.yml).
   translationQuota.monthly.previousRefresh:
     type: string
+    verified: probed
     read: translationQuota:/monthlyQuota/previousRefreshDate
     read-only: true
   translationQuota.monthly.nextRefresh:

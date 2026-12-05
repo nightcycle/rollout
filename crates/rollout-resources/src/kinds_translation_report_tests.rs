@@ -122,13 +122,8 @@ fn the_properties_are_read_only_untested_and_read_from_the_pointers_the_spec_nam
         let property = d.property(name).unwrap();
         assert!(property.read_only, "{name}");
         assert!(property.write.is_empty(), "{name}");
-        // Read live on the sandbox on 2026-12-05, but not the previous refresh (read as text since).
-        let want_verified = if name.ends_with("previousRefresh") {
-            Verified::Documented
-        } else {
-            Verified::Probed
-        };
-        assert_eq!(property.verified, want_verified, "{name}");
+        // Read live on the sandbox on 2026-12-05; the previous refresh too, once read as text (after round 59).
+        assert_eq!(property.verified, Verified::Probed, "{name}");
         assert!(!property.omitted_when_unset, "{name}");
         assert_eq!(
             property.read,

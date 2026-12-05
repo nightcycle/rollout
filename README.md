@@ -53,7 +53,7 @@ Three phrases recur in the notes:
 
 These tables are generated from the definitions in `resources/`. The marks follow the legend above: ✅ works with an API key or with no credential, 🍪 needs a `.ROBLOSECURITY` cookie, and ❌ is not available. **Checked** says how far each property has been proven: `documented` means it matches Roblox's document and has not been run, `probed` means the read has been run against Roblox, and `verified` means a full round trip has been run. A level followed by `in doubt` marks a write that Roblox's document, or a read of the live API, gives a reason to think will be refused, and that no live write has settled; the list at the end of the tables says why.
 
-36 kinds, 309 properties: 195 documented, 31 probed, 83 verified, 30 in doubt.
+36 kinds, 309 properties: 194 documented, 32 probed, 83 verified, 30 in doubt.
 
 #### `experience`
 
@@ -108,7 +108,7 @@ Can be updated. rollout cannot list this kind. rollout cannot create one. Removi
 | `iconModeration` | enum | ❌ | ✅ | ❌ | documented |
 | `translationQuota.monthly.remaining` | integer | ❌ | 🍪 | ❌ | probed |
 | `translationQuota.monthly.capacity` | integer | ❌ | 🍪 | ❌ | probed |
-| `translationQuota.monthly.previousRefresh` | string | ❌ | 🍪 | ❌ | documented |
+| `translationQuota.monthly.previousRefresh` | string | ❌ | 🍪 | ❌ | probed |
 | `translationQuota.monthly.nextRefresh` | time | ❌ | 🍪 | ❌ | probed |
 | `translationQuota.bank.remaining` | integer | ❌ | 🍪 | ❌ | probed |
 | `translationQuota.bank.capacity` | integer | ❌ | 🍪 | ❌ | probed |
