@@ -51,7 +51,7 @@ The live results are in `docs/09-verification.md`.
 
 | Work | Implementer | Milestone | Started |
 |---|---|---|---|
-| Round 54: a forget waits for its configs to be judged; a missing key confirmed; skipped experiment writes fail the run (the forty-fourth reading's findings) | Claude Sonnet | M8 | 03:51 |
+| Round 54: a forget waits for its configs to be judged; a missing key confirmed; skipped experiment writes fail the run (the forty-fourth reading's findings) | Claude Sonnet | M8 | 03:52 |
 
 ## Next
 
