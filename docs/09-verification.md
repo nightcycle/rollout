@@ -1444,6 +1444,17 @@ Round 47, committed at 18:53 on 2026-12-04 after the gate (4,461 tests, one run 
 
 What it settles: the kept winner, the whole update beside it, the conditional note, and `null` in an overwrite, all as built. Not run live: a rules change beside a held key (the sandbox config has no rules, and a rule's shape has not been checked live), a winner that cannot be judged, and a draft in the overwrite's shape. Left: the doubled skip in apply's report.
 
+**The thirty-eighth reading** (Claude Opus, of `7fc4b64` and `dc72c49`, on a snapshot; 4,461 tests pass there, and the thirty-seventh reading's eight repros now fail, so its findings are fixed) found round 47 **not yet fit for unattended use** in a project that manages experiments. The director ran its four repros at 19:17 and saw the first: `POST …:complete`, then `PUT draft:overwrite {"entries":{"rolloutTest":"1",…}}`, then the publish, exit 0.
+
+| # | Finding | Harm | Round 48 |
+|---|---|---|---|
+| 1 | A config managed for its rules only, with a completion in the same apply: the overwrite carries `entries` from the plan's read, so it publishes the old value just after the completion published the winner; the plan says the project "does not manage" the config | A silent, lasting rollback | One guard just before every config write: a fresh read, and no key a running experiment uses, a kept winner holds, or a completion in this apply published, sent with any other value than Roblox's; a carried property taken from that read |
+| 2 | An experiment list that is not proven whole is used as whole, so a held winner beyond it is never judged | The same rollback, past 100 experiments | Fail closed |
+| 3 | An unjudged experiment hides the running hold on a rules change | Misleads; the deploy job goes on where it would have stopped | The partial judgement still made |
+| 4 | A failing list holds a draft's discard as an unjudged forget; a shape that stays unreadable is offered only "run again" | Minor | Only a forget held; the way out named |
+
+Three readings in a row have each found a new path to the same harm, so round 48 adds one guard that every config write passes, rather than another path's fix.
+
 ## Tests
 
 ### Unit tests
