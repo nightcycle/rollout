@@ -1,6 +1,6 @@
 # Status
 
-Last updated: 2026-12-05 12:08
+Last updated: 2026-12-05 12:46
 
 ## Progress
 
@@ -51,7 +51,7 @@ The live results are in `docs/09-verification.md`.
 
 | Work | Implementer | Milestone | Started |
 |---|---|---|---|
-| `docs/14` order rows 13 and 14: log rules in their generated and ignored statuses, and the experience's video thumbnails, all read-only | Claude Sonnet | M8 | 12:08 |
+| Round 60: observed kinds read only when the project names them (`observed.on-request`, `observe:`); `where` applied before a row's ID is judged; rows 13 and 14 registered | Claude Sonnet | M8 | 12:45 |
 
 ## Next
 
@@ -118,6 +118,7 @@ Newest first. One line per handoff.
 
 | Date | Agent | What changed | For the next agent |
 |---|---|---|---|
+| 2026-12-05 12:46 | Claude (director) | Rows 13 and 14 were built and then taken out by their worker, rightly. As kinds listed for the whole experience, every plan read them, which added three calls and a block to every plan and broke about 63 tests. The video kind also counted every image as a row with no ID. The worker's files are saved in the scratchpad (`rows13-14`). Its one kept change, `previousRefresh` marked `probed`, was committed after the gate (4,688 tests). The director decided `observed.on-request`, read only when the project lists the section under `observe:`, and that `where` is applied before a row's ID is judged. Round 60 started. | |
 | 2026-12-05 12:08 | Claude (director) | After round 59, `rollout check` on the sandbox read 36 experience values with none unreadable, and exited 0. Rows 13 and 14 started. | |
 | 2026-12-05 12:07 | Claude (director) | Round 59 committed after the gate (4,688 tests). A patch file records Roblox's `previousRefreshDate` with no zone, and the field is read as text. Loading refuses a write to a `blocked-by` kind that the guard does not see. Config restore is recorded as not built in the README, the guide and `docs/14`. The seven quota and eligibility values read live are marked `probed`. | |
 | 2026-12-05 11:43 | Claude (director) | Row 12 read live: every value read except the monthly `previousRefreshDate`, which Roblox sends as `0001-01-01T00:00:00` with no zone. The design of rollback and restore was committed as `docs/16`: config restore is not built, and asset rollback waits on the owner. Round 59 started. | |
