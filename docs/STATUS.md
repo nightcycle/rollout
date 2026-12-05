@@ -1,6 +1,6 @@
 # Status
 
-Last updated: 2026-12-05 11:03
+Last updated: 2026-12-05 11:05
 
 ## Progress
 
@@ -51,6 +51,8 @@ The live results are in `docs/09-verification.md`.
 
 | Work | Implementer | Milestone | Started |
 |---|---|---|---|
+| `docs/14` order row 12: the automatic-translation quota and eligibility reports, read-only | Claude Sonnet | M8 | 11:05 |
+| A design proposal for explicit asset rollback and config restore (`docs/14` §8 and §21), before either is built: how a project asks for them without going round the config guard or the asset file record | Claude Opus | M8 | 11:05 |
 
 ## Next
 
@@ -117,6 +119,7 @@ Newest first. One line per handoff.
 
 | Date | Agent | What changed | For the next agent |
 |---|---|---|---|
+| 2026-12-05 11:05 | Claude (director) | Started `docs/14` order row 12 (read-only translation quota and eligibility) and, in parallel, a design proposal for explicit rollback and restore. A config restore stages a past revision for publishing past the guard, and an asset rollback changes content outside the file record, so neither is built before the design is settled. | |
 | 2026-12-05 11:03 | Claude (director) | **0.7.0 released.** Pull request 17 passed CI on three systems and was merged at 10:34. `v0.7.0` was tagged on `1a32446`, and the release workflow built five targets (10:34 to 11:02). The checksums were verified, the Windows `--version` read `rollout 0.7.0`, the notes were set from `CHANGELOG.md`, and the release was published as the latest at 11:02. Rokit installed `nightcycle/rollout@0.7.0` in a scratch project. `dev` was fast-forwarded to `main`. M8 moves to 92%; overall stays about 96%. | Next in `docs/14`'s order are explicit asset rollback and config restore, then rows 12 to 15. Left on Roblox from the live runs: life1 to life16, completed and unbound. |
 | 2026-12-05 09:59 | Claude (director) | The forty-ninth reading found no blocker and judged round 58 fit for 0.7.0, unattended use included (116,452 sweep runs, no harm). Its L1 (a draft's discard after one wrong 404) stays a limit, as ruled in round 55; L2 and L3 were written into `docs/13`. The 0.7.0 release has started. | |
 | 2026-12-05 09:31 | Claude (director) | Round 58 run on the sandbox with right answers: life16's whole life and a pass's description round trip, each exit 0 with no false hold. The base project is restored. The forty-ninth reading started at 09:28. | life16 stays on Roblox, completed and unbound. |
