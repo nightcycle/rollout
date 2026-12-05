@@ -48,8 +48,8 @@ pub use id_pieces::{
 pub use instant::instant_key;
 pub use member::{Through, member_of, through_member};
 pub use observe::{
-    Observed, Scheduled, Sources, member_miss, observe, observe_property, observe_property_origin,
-    observe_scheduled,
+    Observed, Scheduled, Sources, keep_named_desired, member_miss, observe, observe_property,
+    observe_property_origin, observe_scheduled,
 };
 pub use plan::{
     FilePart, NothingToPublishCall, ResetCall, ThenCall, ThenField, WaitCall, WriteBody, WriteCall,
@@ -128,6 +128,8 @@ mod remove_404_tests;
 mod required_tests;
 #[cfg(test)]
 mod round49_tests;
+#[cfg(test)]
+mod round50_tests;
 #[cfg(test)]
 mod scheduled_tests;
 #[cfg(test)]

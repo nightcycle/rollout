@@ -548,6 +548,9 @@ impl Checker<'_> {
             let loc = format!("read.{name}");
             self.check_op(&source.op, &loc);
             self.check_params(&source.op, &source.params, &loc, false);
+            if let Some(pointer) = &source.version_at {
+                self.check_version_at(&source.op, pointer, &format!("{loc}.version-at"));
+            }
         }
         self.check_context();
         if let Some(label) = &definition.label {
@@ -1212,6 +1215,26 @@ impl Checker<'_> {
                 "bad-read",
                 &loc,
                 format!("`{path}` is not a path within an item (names joined by `/`, none empty)"),
+            );
+        }
+    }
+
+    /// `version-at` is a field of the response that the spec types as a whole number ("A read whose version goes
+    /// backwards" in `docs/13`): a version that is text or a list cannot be compared with an earlier one.
+    fn check_version_at(&mut self, op: &str, pointer: &str, location: &str) {
+        self.check_pointer(op, "", pointer, location, false);
+        if let Some(Some(kind)) = self.lookup(op, "", pointer)
+            && !kind.is_empty()
+            && !kind
+                .split(" | ")
+                .all(|k| k.starts_with("integer") || k == "unknown")
+        {
+            self.problem(
+                "bad-read",
+                location,
+                format!(
+                    "`{pointer}` is typed {kind} in the response of `{op}`, and a version must be a whole number"
+                ),
             );
         }
     }

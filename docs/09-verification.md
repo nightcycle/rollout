@@ -1502,6 +1502,10 @@ What it settles: the dangling name converges, a rule with no tokens is skipped w
 
 Read by read, the reading found that one to three empty answers in a row never sent `"1"` over a kept winner (each such run failed or held), and that a running experiment's key is never sent.
 
+A read-only loop at 21:37, before round 50, read the sandbox's published config 300 times about 0.3 seconds apart: **204 whole answers, no empty one**, one HTTP 500, and **95 answers of HTTP 429** (`{"errors":[{"code":0,"message":""}]}`), in two runs of about 25 seconds after roughly 100 reads at that pace: the read's rate limit.
+
+Round 50, committed at 22:25 on 2026-12-04 after the gate (4,533 tests, one run of seven minutes), fixes the three rows above: every config repository carries what the project leaves out from two reads just before the call, which must agree; an empty carried value where the plan read members holds the item (the next plan, reading empty too, lets it go), and so does an empty answer at the guard's read or the judgement's; a carried `null` or absent value with no default is unreadable; `version-at: /metadata/configVersion` on the published read makes a read with no version, or a version lower than one already seen in the run, unreadable; `names-in` filters the project's order by the project's rules too. The other kinds written whole (custom signals, dashboards, player and server attributes, scoring configurations) still carry from the plan's read. Its scenario tests failed on the code before it, the guard's and the judgement's empty reads with the plan's member count set to zero.
+
 ## Tests
 
 ### Unit tests

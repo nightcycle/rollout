@@ -759,7 +759,7 @@ async fn an_overwrite_after_a_create_carries_everything_the_create_carried() {
         Method::Get,
         root,
         200,
-        json!({"entries":{"keep":{"value":1}},"conditionalRules":{"rules":{},"rulesOrder":[]}}),
+        json!({"metadata":{"configVersion":1},"entries":{"keep":{"value":1}},"conditionalRules":{"rules":{},"rulesOrder":[]}}),
     );
     env.route(
         Method::Put,
@@ -4627,7 +4627,7 @@ async fn config_plan_with_null_rules(name: &str) -> (Vec<Definition>, Plan) {
         Method::Get,
         "repositories/InExperienceConfig",
         200,
-        json!({"entries": {}, "conditionalRules": null}),
+        json!({"metadata": {"configVersion": 1}, "entries": {}, "conditionalRules": null}),
     );
     let plan = env
         .plan(
@@ -4681,7 +4681,7 @@ async fn a_value_roblox_returned_is_still_labelled_roblox() {
         Method::Get,
         "repositories/InExperienceConfig",
         200,
-        json!({"entries": {}, "conditionalRules": {"rules": {"r1": {"a": 1}}, "rulesOrder": ["r1"]}}),
+        json!({"metadata": {"configVersion": 1}, "entries": {}, "conditionalRules": {"rules": {"r1": {"a": 1}}, "rulesOrder": ["r1"]}}),
     );
     let plan = env
         .plan(

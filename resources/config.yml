@@ -10,6 +10,10 @@ read:
   published:
     op: GET apis/creator-configs-public-api/v1/configs/universes/{universeId}/repositories/{repository}
     params: { universeId: $experience.id, repository: $id }
+    # A config's version only goes up. A read that shows none, or one lower than a read of the same config earlier in the
+    # run, is stale or damaged (one answer, seen live on 2026-12-04 at 21:13:44, held no entries and no rules), and gives
+    # no property: every one of them is unknown ("A read whose version goes backwards" in `docs/13`).
+    version-at: /metadata/configVersion
 
   # The draft, read only for a write made in part (`blocked-by` below): whether it differs from the published config, and
   # the hash a partial update must quote. Not read for the properties, and not read when nothing blocks the overwrite.

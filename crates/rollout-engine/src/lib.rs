@@ -119,6 +119,8 @@ mod round48_tests;
 #[cfg(test)]
 mod round49_tests;
 #[cfg(test)]
+mod round50_tests;
+#[cfg(test)]
 mod scheduled_tests;
 #[cfg(test)]
 mod second_environment_tests;
@@ -182,9 +184,9 @@ pub use project::{
 };
 pub use reader::{
     ContextCache, ContextRead, EngineError, Gap, ItemRead, ListRead, Listing, LiveItem,
-    ReadContext, SharedSources, Shortfall, list_items, list_items_noted, list_items_whole,
-    list_read, list_read_per_scope, read_context, read_context_full, read_fresh, read_sources,
-    read_sources_status,
+    ReadContext, SharedSources, Shortfall, VersionLog, list_items, list_items_noted,
+    list_items_whole, list_read, list_read_per_scope, read_context, read_context_full, read_fresh,
+    read_sources, read_sources_status,
 };
 pub use seal::{SealError, Sealing, Secret, seal};
 pub use staging::{

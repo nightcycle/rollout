@@ -381,6 +381,51 @@ fn keep_named(property: &PropertyDef, items: Vec<Value>, sources: &Sources) -> V
     }
 }
 
+/// The project's value for a list of names under `names-in`, less each name that names no rule on the project's own side
+/// (`names-in` is symmetric: "A name with nothing behind it" in `docs/13`), so that a project order naming a rule it
+/// lacks is compared as Roblox's own order is. The names must be among the members of the project's value of the
+/// property the pointer reads (`desired`), or, when the project leaves that property out, of what Roblox has of it
+/// (`sources`). An element that is not text is kept as it is. A value that is not a list, a property with no `names-in`,
+/// and a side that cannot be told (what Roblox has of the rules cannot be read, or the project's is not a map) give the
+/// value as it was.
+pub fn keep_named_desired(
+    definition: &Definition,
+    name: &str,
+    value: &Value,
+    (desired, sources): (&[(String, Value)], &Sources),
+) -> Value {
+    let (Some(property), Value::Array(items)) = (definition.property(name), value) else {
+        return value.clone();
+    };
+    let Some(reference) = &property.names_in else {
+        return value.clone();
+    };
+    let Some(owner) = definition
+        .properties
+        .iter()
+        .find(|(other, p)| other != name && p.read.contains(reference))
+    else {
+        return value.clone();
+    };
+    let members: Vec<String> = match desired.iter().find(|(n, _)| n == &owner.0) {
+        Some((_, Value::Object(map))) => map.keys().cloned().collect(),
+        Some((_, Value::Null)) => Vec::new(),
+        Some(_) => return value.clone(),
+        None => match observe_property(&owner.0, &owner.1, sources, "", &mut Warnings::new()) {
+            Observed::Known(Value::Object(map)) => map.keys().cloned().collect(),
+            Observed::Known(Value::Null) | Observed::Absent => Vec::new(),
+            _ => return value.clone(),
+        },
+    };
+    Value::Array(
+        items
+            .iter()
+            .filter(|item| item.as_str().is_none_or(|n| members.iter().any(|m| m == n)))
+            .cloned()
+            .collect(),
+    )
+}
+
 /// Whether the pointer form of `omitted-when-unset` says a missing field at `reference` is "not
 /// set": the named field's parent is there, as an object, and the field is missing from it or
 /// null. Anything else that reaches nothing is not enough.

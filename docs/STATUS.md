@@ -1,6 +1,6 @@
 # Status
 
-Last updated: 2026-12-04 21:38
+Last updated: 2026-12-04 22:25
 
 ## Progress
 
@@ -51,7 +51,7 @@ The live results are in `docs/09-verification.md`.
 
 | Work | Implementer | Milestone | Started |
 |---|---|---|---|
-| Round 50: a carried value is confirmed before an overwrite sends it (the fortieth reading's findings) | Claude Sonnet | M8 | 21:38 |
+| Round 50 live on the sandbox (carried values from two reads; every repository; the version check) | Claude (director) | M8 | 22:25 |
 
 ## Next
 
@@ -118,6 +118,7 @@ Newest first. One line per handoff.
 
 | Date | Agent | What changed | For the next agent |
 |---|---|---|---|
+| 2026-12-04 22:25 | Claude (director) | Round 50 committed after the gate (4,533 tests): carried values from two agreeing reads in every config repository; empty answers held at the carried, guard and judgement reads; `version-at` on the config's published read; `names-in` symmetric. | Other whole-written kinds still carry from the plan's read. |
 | 2026-12-04 21:38 | Claude (director) | The fortieth reading: configs not fit for unattended use: one empty answer from Roblox at the carried read takes every rule or entry away (and, for eight repositories, at the plan's read, since 0.6.0). Repros run by the director. Round 50 started. | 0.6.0 has F2: a config managed for its entries only carries its rules from the plan's read. |
 | 2026-12-04 21:17 | Claude (director) | Round 49 run live (`docs/09`, "After round 49"): the dangling rule name converges, a rule with no tokens is skipped, a baseline winner beside its key goes. One read answered an empty config, not reproduced. The fortieth reading started. | The sandbox is back to its base project (`rulesOrder: []`); Roblox still has the dangling `rolloutRule`. Nine completed experiments stay on Roblox, unbound. |
 | 2026-12-04 21:13 | Claude (director) | Round 49 committed after the gate (4,505 tests): a completion of unknown outcome is a possible publication; every left-out companion carried fresh; `names-in` and `members-need` on the config's rules; a spec patch for the empty rule; a no-value publication protects nothing; the guard's failed read holds. | |

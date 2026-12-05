@@ -600,6 +600,7 @@ pub async fn apply_plan_with<T: Transport, C: Clock, S: StateStore>(
         deleted: BTreeSet::new(),
         kept_forgets: Vec::new(),
         published: Vec::new(),
+        planned_members: BTreeMap::new(),
         changed: BTreeSet::new(),
         locked_at,
         lease_end: lease_end(
@@ -630,6 +631,15 @@ pub async fn apply_plan_with<T: Transport, C: Clock, S: StateStore>(
     // A list made for each value is made for the values the plan was: the project's, and those of the
     // IDs state holds, which the plan's resources carry ("A list made for each value" in `docs/13`).
     for definition in input.definitions {
+        // The versions the plan's reads showed: a read just before a write that shows a lower one is unreadable.
+        applier
+            .caches
+            .entry(definition.kind.clone())
+            .or_default()
+            .set_versions(crate::reader::VersionLog::seeded_for(
+                &definition.kind,
+                &planned.versions,
+            ));
         if let Some(scope) = plan_scope(definition, planned) {
             applier
                 .caches
@@ -1097,6 +1107,9 @@ struct Applier<'a, 'i, T: Transport, C: Clock, S: StateStore> {
     /// The entries a completion made in this run published to a config's map, as `translate.publishes` names them: the
     /// guard before every config write keeps them ("A write that is refused while another item runs" in `docs/13`).
     published: Vec<crate::blocked::Made>,
+    /// How many members the plan read in the blocked property of each config item, by address: a read just before a
+    /// call that answers empty where the plan read members is held ("The guard before every config write" in `docs/13`).
+    planned_members: BTreeMap<String, usize>,
     /// The kinds that had an item created or taken off Roblox in this run.
     changed: BTreeSet<String>,
     /// The client's clock just before the lock was asked for: the lease is counted from here.
@@ -2106,7 +2119,16 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
                 .get(&definition.kind)
                 .map_or_else(ContextRead::default, ContextCache::without_context)
         } else {
-            ContextRead::default()
+            // Nothing of the kind's context is needed, but every read of the kind is judged by the versions its reads
+            // have shown.
+            ContextRead {
+                versions: self
+                    .caches
+                    .get(&definition.kind)
+                    .map(ContextCache::version_log)
+                    .unwrap_or_default(),
+                ..ContextRead::default()
+            }
         };
         let ctx = &ctx;
 
@@ -2195,6 +2217,10 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
                             .collect();
                         // A kind that Roblox refuses to overwrite while another item runs is judged again just before
                         // the call, from a fresh read: the whole call, or the partial one with its holds.
+                        if let Some(blocked) = definition.blocked_by.as_ref() {
+                            self.planned_members
+                                .insert(rp.address.clone(), planned_members(rp, &blocked.property));
+                        }
                         Box::pin(self.judge_blocked(
                             definition,
                             (rp, id, ctx),
@@ -2212,13 +2238,20 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
                         };
                         // What a whole call carries beside the entries, when the project leaves them out, is what Roblox has just
                         // before the call, not what the plan read (a completion may have published into it since).
-                        Box::pin(self.carry_fresh(
+                        let carry_held = Box::pin(self.carry_fresh(
                             definition,
                             (rp, id, ctx),
                             (&values, &work.safe, work.partial),
                             (&mut live, &mut unread),
                         ))
                         .await;
+                        // A value carried that the two reads did not agree on, or that read empty where the plan read
+                        // members, holds the whole call: nothing is sent for the item.
+                        if let Some(reason) = &carry_held {
+                            for (name, _) in &values {
+                                skip(&mut result, &mut work, name, reason.clone());
+                            }
+                        }
                         let held: Vec<(String, Value)> = rp
                             .changes
                             .iter()
@@ -2233,17 +2266,19 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
                             held: &held,
                             safe: &safe,
                         };
-                        Box::pin(self.update_calls(
-                            definition,
-                            id,
-                            ctx,
-                            &values,
-                            known,
-                            false,
-                            &mut result,
-                            &mut work,
-                        ))
-                        .await;
+                        if carry_held.is_none() {
+                            Box::pin(self.update_calls(
+                                definition,
+                                id,
+                                ctx,
+                                &values,
+                                known,
+                                false,
+                                &mut result,
+                                &mut work,
+                            ))
+                            .await;
+                        }
                         self.record_publications(definition, rp, &result);
                         // An item named by the project is bound once a write for it has
                         // succeeded, so that taking it out of the project is noticed later. One
@@ -3400,22 +3435,24 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
 
     /// What a whole call carries beside what changes, when the project leaves it out of what it manages (the entries of a
     /// config managed for its rules only, the rules of one managed for its entries only), is what Roblox has just before
-    /// the call, read now in one read: the plan's read may be old (a completion in this apply has published into the map
-    /// since, a person added a rule while the prompt waited). A property that cannot be read is left unread, which holds
-    /// the call.
+    /// the call, read now in two reads: the plan's read may be old (a completion in this apply has published into the map
+    /// since, a person added a rule while the prompt waited), and one answer may be wrong (seen live on 2026-12-04: a 200
+    /// with no entries and no rules). A carried value is sent only when the two reads agree and it is not empty where the
+    /// plan read members. A property that cannot be read, or reads `null` or absent with no default, is left unread,
+    /// which holds the call. `Some(reason)` is a hold of the whole call: nothing is sent.
     async fn carry_fresh(
         &mut self,
         definition: &Definition,
         (rp, id, ctx): (&ResourcePlan, &str, &ContextRead),
         (values, safe, partial): (&[(String, Value)], &Live, bool),
         (live, unread): (&mut Live, &mut Vec<String>),
-    ) {
+    ) -> Option<String> {
         if partial {
-            return;
+            return None;
         }
-        let Some(blocked) = crate::blocked::applies(definition, id) else {
-            return;
-        };
+        // The kind whose whole calls carry what the project leaves out: the one that refuses an overwrite while another
+        // item runs, every repository of it. The property it keeps keys of is a map.
+        let blocked = definition.blocked_by.as_ref()?;
         let named = |list: &[(String, Value)], name: &str| list.iter().any(|(n, _)| n == name);
         let mut carried: Vec<String> = Vec::new();
         for (name, _) in values {
@@ -3434,30 +3471,86 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
             }
         }
         if carried.is_empty() {
-            return;
+            return None;
         }
         let names: Vec<&str> = carried.iter().map(String::as_str).collect();
-        let sources = Box::pin(self.read_again(definition, id, ctx, &names)).await;
+        let first = Box::pin(self.read_again(definition, id, ctx, &names)).await;
+        let second = Box::pin(self.read_again(definition, id, ctx, &names)).await;
+        let mut hold: Option<String> = None;
         for name in &carried {
-            let observed = match definition.property(name) {
-                Some(property) => {
-                    observe_property(name, property, &sources, &rp.address, &mut self.warnings)
-                }
+            let observe = |sources: &Sources, warnings: &mut Warnings| match definition
+                .property(name)
+            {
+                Some(property) => observe_property(name, property, sources, &rp.address, warnings),
                 None => Observed::Unknown,
             };
+            let observed = observe(&first, &mut self.warnings);
+            // The second read's warnings repeat the first's.
+            let again = observe(&second, &mut Warnings::new());
             live.retain(|(have, _)| have != name);
             unread.retain(|have| have != name);
-            match observed {
-                Observed::Known(Value::Null) | Observed::Absent => {}
-                // The map the guard keeps keys of must be a map.
-                Observed::Known(value)
-                    if *name != blocked.property || matches!(value, Value::Object(_)) =>
-                {
-                    live.push((name.clone(), value));
-                }
-                _ => unread.push(name.clone()),
+            // Nothing and `null` are the same answer.
+            let none = |observed: &Observed| match observed {
+                Observed::Known(Value::Null) | Observed::Absent => Some(true),
+                Observed::Known(_) => Some(false),
+                Observed::Unknown => None,
+            };
+            let (Some(here), Some(there)) = (none(&observed), none(&again)) else {
+                unread.push(name.clone());
+                continue;
+            };
+            let same = match (&observed, &again) {
+                (Observed::Known(a), Observed::Known(b)) if !here && !there => a == b,
+                _ => here == there,
+            };
+            if !same {
+                hold.get_or_insert_with(|| {
+                    format!(
+                        "held: Roblox's answers for {name} differ between two reads just before the call to {}; nothing was sent for it; run again.",
+                        rp.address
+                    )
+                });
+                continue;
             }
+            let value = match observed {
+                // A value Roblox has none of and the definition has no default for is not sent as absent.
+                Observed::Known(Value::Null) | Observed::Absent => {
+                    unread.push(name.clone());
+                    continue;
+                }
+                Observed::Known(value) => value,
+                Observed::Unknown => continue,
+            };
+            // The map the guard keeps keys of must be a map.
+            if *name == blocked.property && !matches!(value, Value::Object(_)) {
+                unread.push(name.clone());
+                continue;
+            }
+            let members = |value: &Value| match value {
+                Value::Object(map) => map.len(),
+                Value::Array(list) => list.len(),
+                _ => 1,
+            };
+            if members(&value) == 0
+                && let Some(planned) = rp
+                    .live
+                    .iter()
+                    .find(|(n, _)| n == name)
+                    .map(|(_, planned)| members(planned))
+                    .filter(|planned| *planned > 0)
+            {
+                hold.get_or_insert_with(|| {
+                    format!(
+                        "held: {name} read empty just before the call to {} where the plan read {planned} member{}; nothing was sent for it; if it was emptied on Roblox, run again and the next plan, which reads it empty too, lets it go.",
+                        rp.address,
+                        if planned == 1 { "" } else { "s" }
+                    )
+                });
+                continue;
+            }
+            live.push((name.clone(), value));
         }
+        hold
     }
 
     /// The guard every write of the config passes, just before it is sent and after every other judgement ("A write that is
@@ -3507,6 +3600,22 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
             None => Observed::Unknown,
         };
         self.warnings = kept;
+        // A read that answers empty where the plan read members is not trusted to protect or to judge (one such answer was
+        // seen live): nothing is sent, and a later run, whose plan reads it as it is, goes on.
+        let planned = self.planned_members.get(address).copied().unwrap_or(0);
+        let answered_empty = match &observed {
+            Observed::Known(Value::Object(map)) => map.is_empty(),
+            Observed::Known(Value::Null) | Observed::Absent => true,
+            _ => false,
+        };
+        if answered_empty && planned > 0 {
+            return Guarded::Held(emptied_message(
+                &blocked.property,
+                "the guard's read",
+                address,
+                planned,
+            ));
+        }
         let fresh = match observed {
             Observed::Known(Value::Object(map)) => map,
             Observed::Known(Value::Null) | Observed::Absent => Map::new(),
@@ -3773,13 +3882,27 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
                     blocked.property.as_str(),
                 ))
                 .await;
+                let planned = self.planned_members.get(&rp.address).copied().unwrap_or(0);
+                let emptied = planned > 0
+                    && live
+                        .as_ref()
+                        .is_some_and(|map| map.as_ref().is_none_or(Map::is_empty));
+                let live = if emptied { None } else { live };
                 let Some(live) = live else {
                     // What Roblox has cannot be read, so which key a winner holds cannot be seen.
                     let ids: Vec<String> = winners.iter().map(|w| w.id.clone()).collect();
-                    let why = format!(
-                        "{} could not be read just before the update",
-                        blocked.property
-                    );
+                    let why = if emptied {
+                        format!(
+                            "{} read empty just before the update where the plan read {planned} member{}; if it was emptied on Roblox, run again",
+                            blocked.property,
+                            if planned == 1 { "" } else { "s" }
+                        )
+                    } else {
+                        format!(
+                            "{} could not be read just before the update",
+                            blocked.property
+                        )
+                    };
                     Box::pin(self.hold_unjudged_now(
                         definition,
                         (rp, id, ctx),
@@ -3854,6 +3977,7 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
             return;
         }
         // What Roblox has now, and what the partial call carries.
+        let planned_before = self.planned_members.get(&rp.address).copied().unwrap_or(0);
         let sources =
             Box::pin(self.read_again(definition, id, ctx, &[blocked.property.as_str()])).await;
         let live = match definition.property(&blocked.property) {
@@ -3867,6 +3991,22 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
             None => Observed::Unknown,
         };
         let live: Result<Option<Map<String, Value>>, String> = match live {
+            Observed::Known(Value::Object(map)) if map.is_empty() && planned_before > 0 => {
+                Err(emptied_message(
+                    &blocked.property,
+                    "the judgement's read",
+                    &rp.address,
+                    planned_before,
+                ))
+            }
+            Observed::Known(Value::Null) | Observed::Absent if planned_before > 0 => {
+                Err(emptied_message(
+                    &blocked.property,
+                    "the judgement's read",
+                    &rp.address,
+                    planned_before,
+                ))
+            }
             Observed::Known(Value::Object(map)) => Ok(Some(map)),
             Observed::Known(Value::Null) | Observed::Absent => Ok(None),
             _ => Err(format!(
@@ -4565,6 +4705,7 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
             };
         let fresh = ContextRead {
             values: ctx.values.clone(),
+            versions: ctx.versions.clone(),
             ..ContextRead::default()
         };
         let (mut sources, statuses) = read_sources_status(
@@ -6063,6 +6204,7 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
         // No shared source is carried over either: the confirming read calls every one again.
         let fresh = ContextRead {
             values: ctx.values.clone(),
+            versions: ctx.versions.clone(),
             ..ContextRead::default()
         };
         let mut sources = read_sources(
@@ -6344,6 +6486,30 @@ fn whole_carried(definition: &Definition, rp: &ResourcePlan) -> Vec<String> {
         }
     }
     names
+}
+
+/// How many members the plan read in the property `name`: what a change to it started from, else the live value the plan
+/// kept for a call to carry.
+fn planned_members(rp: &ResourcePlan, name: &str) -> usize {
+    let count = |value: &Value| match value {
+        Value::Object(map) => map.len(),
+        Value::Array(list) => list.len(),
+        _ => 0,
+    };
+    rp.changes
+        .iter()
+        .find(|change| change.name == name)
+        .and_then(|change| change.from.as_ref())
+        .or_else(|| rp.live.iter().find(|(n, _)| n == name).map(|(_, v)| v))
+        .map_or(0, count)
+}
+
+/// The hold for a read just before a call that answered empty where the plan read members.
+fn emptied_message(property: &str, whose: &str, address: &str, planned: usize) -> String {
+    format!(
+        "held: {property} read empty just before the call to {address} ({whose}) where the plan read {planned} member{}; nothing was sent for it; if it was emptied on Roblox, run again and the next plan, which reads it empty too, lets it go.",
+        if planned == 1 { "" } else { "s" }
+    )
 }
 
 /// The live values a call may carry along, by property name.

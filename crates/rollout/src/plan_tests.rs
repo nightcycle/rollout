@@ -1367,7 +1367,10 @@ fn config_plan(args: &[&str]) -> Outcome {
     let transport = FakeTransport::new();
     // The published repository, then its draft: both say the same.
     for _ in 0..4 {
-        transport.push_json(200, json!({"entries": {}, "conditionalRules": null}));
+        transport.push_json(
+            200,
+            json!({"metadata": {"configVersion": 1}, "entries": {}, "conditionalRules": null}),
+        );
     }
     let mut argv = vec!["--env", "production"];
     argv.extend_from_slice(args);
@@ -1424,7 +1427,7 @@ fn a_carried_value_longer_than_eighty_characters_is_printed_whole() {
     ));
     let transport = FakeTransport::new();
     let long = "x".repeat(200);
-    let body = json!({"entries": {}, "conditionalRules": {"rules": {"r": {"note": long}}, "rulesOrder": ["r"]}});
+    let body = json!({"metadata": {"configVersion": 1}, "entries": {}, "conditionalRules": {"rules": {"r": {"note": long}}, "rulesOrder": ["r"]}});
     for _ in 0..4 {
         transport.push_json(200, body.clone());
     }
@@ -1445,7 +1448,7 @@ fn a_changed_value_that_is_cut_says_so_on_its_line() {
     for _ in 0..4 {
         transport.push_json(
             200,
-            json!({"entries": {"old": long}, "conditionalRules": null}),
+            json!({"metadata": {"configVersion": 1}, "entries": {"old": long}, "conditionalRules": null}),
         );
     }
     let result = project.plan(&["--env", "production"], transport);
@@ -1470,7 +1473,7 @@ fn a_changed_value_that_is_cut_says_so_on_its_line() {
     for _ in 0..4 {
         transport.push_json(
             200,
-            json!({"entries": {"old": long}, "conditionalRules": null}),
+            json!({"metadata": {"configVersion": 1}, "entries": {"old": long}, "conditionalRules": null}),
         );
     }
     let as_json = json_project.plan(&["--env", "production", "--json"], transport);

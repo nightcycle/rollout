@@ -269,6 +269,10 @@ pub struct SourceDef {
     pub params: Vec<(String, ParamValue)>,
     pub anonymous: bool,
     pub optional: bool,
+    /// Where in the response the version of what it describes is (`version-at`, "A read whose version goes backwards" in
+    /// `docs/13`): a whole number that never goes down. A response with none there, or a lower one than the run has
+    /// already seen for the same item, is not read.
+    pub version_at: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -3658,6 +3662,13 @@ fn parse_sources(value: &Value) -> Parsed<Vec<(String, SourceDef)>> {
         let params = parse_params(o.raw("params"), &o.at("params"))?;
         let anonymous = o.boolean("anonymous")?.unwrap_or(false);
         let optional = o.boolean("optional")?.unwrap_or(false);
+        let version_at = o.pointer("version-at")?;
+        if version_at.as_deref().is_some_and(str::is_empty) {
+            return invalid(
+                o.at("version-at"),
+                "a pointer here must name a field of the response",
+            );
+        }
         o.finish()?;
         out.push((
             name.clone(),
@@ -3666,6 +3677,7 @@ fn parse_sources(value: &Value) -> Parsed<Vec<(String, SourceDef)>> {
                 params,
                 anonymous,
                 optional,
+                version_at,
             },
         ));
     }

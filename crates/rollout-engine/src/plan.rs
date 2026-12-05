@@ -62,6 +62,10 @@ pub struct Plan {
     /// it again before its first write. A kind none of whose values was read is not here. Not part
     /// of the JSON output.
     pub contexts: Vec<(String, ContextValues)>,
+    /// The highest version each read with a `version-at` showed in this plan, by key (`VersionLog::key`): apply starts
+    /// its own log from them, so that a read just before a write whose version is lower than the plan's is unreadable.
+    /// Not part of the JSON output.
+    pub versions: Vec<(String, i64)>,
     /// What the plan saw of the state lock before it read Roblox, when it was made by
     /// [`plan_guarded`] or [`plan_for_apply`]. `None` for a plan made any other way: such a plan
     /// cannot say whether another run was applying while it was read, and `apply_plan_with`
@@ -1226,6 +1230,11 @@ async fn plan_existing<T: Transport, C: Clock>(
                 });
             }
         }
+        // A name in the project's list that names nothing on the project's own side is left out of the comparison, as
+        // Roblox's is by what Roblox has (`names-in`).
+        let named =
+            rollout_resources::keep_named_desired(definition, name, value, (desired, &sources));
+        let value = &named;
         match compare(property, value, &observed) {
             Difference::Same => {}
             // Roblox applies some changes later and reports the value it has queued: when that is
@@ -3811,6 +3820,7 @@ async fn plan_checked<T: Transport, C: Clock>(
     let mut resources = Vec::new();
     let mut orders = Vec::new();
     let mut contexts: Vec<(String, ContextValues)> = Vec::new();
+    let mut versions: Vec<(String, i64)> = Vec::new();
     let mut observed: Vec<crate::observed::Observation> = Vec::new();
     for (definition, section_key, parsed) in &checked {
         let definition = *definition;
@@ -3855,6 +3865,7 @@ async fn plan_checked<T: Transport, C: Clock>(
                 );
             }
             contexts.extend(cache.values().map(|v| (definition.kind.clone(), v)));
+            versions.extend(cache.versions());
             continue;
         }
 
@@ -4611,6 +4622,7 @@ async fn plan_checked<T: Transport, C: Clock>(
             ));
         }
         contexts.extend(cache.values().map(|v| (definition.kind.clone(), v)));
+        versions.extend(cache.versions());
     }
     check_sent(input.definitions, &resources)?;
     // A completion goes before the update of the config it frees, and a config that a running experiment would make
@@ -4630,6 +4642,7 @@ async fn plan_checked<T: Transport, C: Clock>(
         orders,
         warnings,
         contexts,
+        versions,
         lock: None,
         unsettled,
         observed,
