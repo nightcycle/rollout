@@ -1754,6 +1754,17 @@ It named one limit, traced only. A completion's publish that lands between the c
 
 The new tests use a small stateful model of Roblox (`round57_sim.rs`, test-only). The late-publish limit is documented as traced in the code and not seen live.
 
+**Round 57 on the sandbox** (`3e2206c`, 2026-12-05 08:28 to 08:32). life14 and life15 stay on Roblox, completed and unbound.
+
+| Step | What was seen |
+|---|---|
+| life14 created with `state: running` (treatment `"2"`), then completed with its treatment and the project at `"2"` | `1 created` in 32 seconds, then `1 updated` in 27 seconds. Both exit 0, then no changes |
+| life15 created with `state: running` on the same key (treatment `"3"`) | The create went through, but Roblox's start operation finished with `EXPERIMENT_API_ERROR_TYPE_SYSTEM_ERROR` ("An internal system error occurred. Please try again later."). rollout reported the outcome as not known and exited 1. The next plan, at once, held the start while the experiment's operational status was `syncing`. A plan 18 seconds later showed no changes: **the start had taken effect despite the error** |
+| One change: life15 completed with its treatment, the project at `"3"`, life14 taken out | **The forty-seventh reading's F2.** The plan showed no held write: the completion publishes `"3"`, and life14's forget was offered with its usual note (plan exit 2). Apply completed life15 and forgot life14 in 32 seconds, exit 0, then no changes. Before round 57 this plan held the key with advice to set `"2"` |
+| life15 taken out with the project at `"3"`, then the base project | life15 was forgotten in 7 seconds, then the config was set back to `"1"` in 4 seconds. Both exit 0, then no changes |
+
+**A new live fact.** An experiment's start operation can finish with Roblox's system error and still take effect. Rollout's handling was right: it treated the outcome as not known, exited 1, held the start while the operational status was `syncing`, and the next plan read the result.
+
 ## Tests
 
 ### Unit tests
