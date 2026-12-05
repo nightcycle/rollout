@@ -1688,6 +1688,15 @@ Each hold that remains has a test. The test follows the hold's own advice with e
 
 Round 55 accepts one limit, written into `docs/13`'s "Not covered" lines. A single wrong answer of a kind never seen can let a held forget go: a whole config read that lacks the winner's key, or holds another value at it.
 
+**A baseline completion forgotten from a rules-only project, with round 55** (`fc081ba`, on the sandbox, 2026-12-05 05:52 to 05:54; life11 stays on Roblox, completed and unbound). This is the forty-fifth reading's F1 and F3 together, which round 54 would have held for good:
+
+| Step | What was seen |
+|---|---|
+| life11 created with `state: running` | `1 created` in 31 seconds, exit 0; then no changes |
+| `state: completed`, `completeWith: control` | The plan said the control defers to the published value. `1 updated` in 24 seconds, exit 0; the config kept `"1"`; then no changes |
+| life11 taken out, with the project managing `InExperienceConfig`'s rules only (no `entries`) | The forget was offered with its usual note and no hold (plan 6 seconds, exit 2). `1 removed (1 only forgotten)` in 7 seconds, exit 0; then no changes |
+| The base project | No changes |
+
 ## Tests
 
 ### Unit tests
