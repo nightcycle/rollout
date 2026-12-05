@@ -1,6 +1,6 @@
 # Status
 
-Last updated: 2026-12-05 07:50
+Last updated: 2026-12-05 08:26
 
 ## Progress
 
@@ -51,7 +51,7 @@ The live results are in `docs/09-verification.md`.
 
 | Work | Implementer | Milestone | Started |
 |---|---|---|---|
-| Round 57: the body's values from Roblox are checked against the last read; a completion in the same plan counts for an earlier winner (the forty-seventh reading's findings) | Claude Sonnet | M8 | 07:50 |
+| Round 57 live on the sandbox (a second experiment completed on a kept winner's key, the first taken out in the same change) | Claude (director) | M8 | 08:26 |
 
 ## Next
 
@@ -118,6 +118,7 @@ Newest first. One line per handoff.
 
 | Date | Agent | What changed | For the next agent |
 |---|---|---|---|
+| 2026-12-05 08:26 | Claude (director) | Round 57 committed after the gate (4,654 tests): the body's values from Roblox are compared with the guard's last read; a completion in the same plan counts for an earlier winner. The director reworded one docs/13 sentence that stated an untested timing fact, and converted the worker's CRLF lib.rs to LF. | |
 | 2026-12-05 07:50 | Claude (director) | The forty-seventh reading: one blocker (a person's change to a key held for a kept winner is overwritten with the judgement's value), and one stop of the example job (completing a second experiment on a kept winner's key loops the advice). About 41,600 sweep runs found nothing else. Repros run by the director. Round 57 started. | |
 | 2026-12-05 07:29 | Claude (director) | Round 56 run on the sandbox. The forty-sixth reading's F1 ran live: life12's winner, under running life13's key, held its forget and the rollback, while the other entry was written alone. Following the advice ended the hold. Whole overwrites from an entries-only project raised no false hold. The base project is restored. The forty-seventh reading started at 07:22. | life12 and life13 stay on Roblox, completed and unbound. |
 | 2026-12-05 07:22 | Claude (director) | Round 56 committed after the gate (4,643 tests): a kept winner is judged under a running key; the guard surveys first and reads last, and a last read that differs from the read the call was shaped from holds the call. | The F2 tests model a mid-wait change by read position, not time. |

@@ -1151,6 +1151,7 @@ pub(crate) async fn judge_plan<T: Transport, C: Clock>(
         };
         order_before(blocked, resources, &definition.kind);
         let freed = freed_ids(blocked, resources);
+        let made = completions_published(definitions, (definition, blocked), resources);
         let held = held_ids(definitions, blocked, state);
         let indexes: Vec<usize> = resources
             .iter()
@@ -1223,7 +1224,7 @@ pub(crate) async fn judge_plan<T: Transport, C: Clock>(
                 (definition, blocked, universe),
                 (&blockers, &winners),
                 resource,
-                &mut undone,
+                (&mut undone, &made),
                 warnings,
             )
             .await;
@@ -1271,7 +1272,7 @@ pub(crate) async fn judge_plan<T: Transport, C: Clock>(
             definitions,
             (definition, blocked),
             (universe, state),
-            (&candidates, &configs),
+            (&candidates, &configs, &made),
             warnings,
         )
         .await;
@@ -1355,7 +1356,7 @@ async fn plan_in_part<T: Transport, C: Clock>(
     (definition, blocked, universe): (&Definition, &BlockedBy, &str),
     (blockers, winners): (&[Blocker], &[Kept]),
     resource: &mut ResourcePlan,
-    undone: &mut Vec<(Kept, Value)>,
+    (undone, made): (&mut Vec<(Kept, Value)>, &[Published]),
     warnings: &mut Warnings,
 ) {
     let id = resource.id.clone().unwrap_or_default();
@@ -1393,7 +1394,8 @@ async fn plan_in_part<T: Transport, C: Clock>(
             kept.push(change);
             continue;
         };
-        let live = live_entries(&change);
+        // A completion in this plan goes first, so the winners are judged against the map once it has published.
+        let live = after_completions(live_entries(&change), &id, made);
         let shaped = shape(desired, live.as_ref(), (blockers, winners));
         for (key, users) in &shaped.held {
             holds.push((
@@ -1787,6 +1789,115 @@ pub(crate) fn broken_keys(
     broken
 }
 
+/// The keys of a whole call's body whose value comes from Roblox and not from the project, and differs from `fresh`, the last
+/// read of the map before the call. A key's value is the project's when the project sets it and the body sends what it sets;
+/// any other value in the body (a key held for a kept winner or a running experiment, a key the project sets that the body
+/// leaves out because the read lacks it, every key of a map the project does not manage) is what an earlier read showed, and
+/// must be what `fresh` shows: a change made on Roblox since is not in the body, and the overwrite would take it away
+/// ("The guard before every config write" in `docs/13`). `sent` is the map as the body carries it (`None` when it carries
+/// none, which is nothing to compare), `asked` the project's map of entries (`None` when it sets none, so the whole map is
+/// Roblox's). A key the project asks to be gone (absent or `null`) that the body leaves out is the project's.
+pub(crate) fn body_differs_from_read(
+    sent: Option<&Value>,
+    asked: Option<&Map<String, Value>>,
+    fresh: &Map<String, Value>,
+) -> Vec<String> {
+    let Some(sent_map) = sent.and_then(Value::as_object) else {
+        return Vec::new();
+    };
+    let present = |value: Option<&Value>| value.filter(|value| !value.is_null()).cloned();
+    let mut keys: Vec<&String> = sent_map.keys().collect();
+    match asked {
+        Some(asked) => keys.extend(asked.keys().filter(|key| !sent_map.contains_key(*key))),
+        None => keys.extend(fresh.keys().filter(|key| !sent_map.contains_key(*key))),
+    }
+    let mut differs: Vec<String> = Vec::new();
+    for key in keys {
+        let body = present(sent_map.get(key));
+        if let Some(asked) = asked {
+            let wanted = present(asked.get(key));
+            let project_s = match (&body, &wanted) {
+                (Some(body), Some(wanted)) => value_eq(body, wanted),
+                // The project asks for the key to be gone, and the body leaves it out.
+                (None, None) => true,
+                _ => false,
+            };
+            if project_s {
+                continue;
+            }
+        }
+        let has = present(fresh.get(key));
+        let same = match (&body, &has) {
+            (None, None) => true,
+            (Some(body), Some(has)) => value_eq(body, has),
+            _ => false,
+        };
+        if !same {
+            differs.push(key.clone());
+        }
+    }
+    differs
+}
+
+/// What a completion in this plan publishes into a config's map: the label of the config, the address of the experiment that
+/// is completed, the key and the value it sets there (`None` for a variant with none of its own, which publishes nothing).
+pub(crate) type Published = (String, String, String, Option<Value>);
+
+/// What the completions in this plan publish to the map `blocked` names, by the label of the item that holds it. A completion
+/// the plan holds has no change left, and publishes nothing.
+pub(crate) fn completions_published(
+    definitions: &[Definition],
+    (definition, blocked): (&Definition, &BlockedBy),
+    resources: &[ResourcePlan],
+) -> Vec<Published> {
+    let mut published: Vec<Published> = Vec::new();
+    let Some(other) = definitions.iter().find(|d| d.kind == blocked.kind) else {
+        return published;
+    };
+    for resource in resources {
+        if resource.kind != blocked.kind || resource.action != crate::plan::Action::Update {
+            continue;
+        }
+        for change in &resource.changes {
+            for found in crate::plan::publications(
+                other,
+                (&change.name, &change.to),
+                (&resource.desired, &resource.live),
+            ) {
+                if found.publishes.kind == definition.kind
+                    && found.publishes.property == blocked.property
+                {
+                    published.push((
+                        found.publishes.label,
+                        resource.address.clone(),
+                        found.key,
+                        found.value,
+                    ));
+                }
+            }
+        }
+    }
+    published
+}
+
+/// The map as it will be once the completions of this plan have gone: `live`, with each value a completion publishes to the
+/// config `label` at its key. A winner kept at a key such a completion publishes at is judged against that value, which the
+/// config holds when the update is made (the completion goes first), and not against the value the plan read.
+fn after_completions(
+    live: Option<Map<String, Value>>,
+    label: &str,
+    made: &[Published],
+) -> Option<Map<String, Value>> {
+    let mut live = live;
+    for (config, _, key, value) in made {
+        if let (true, Some(value)) = (config == label, value) {
+            live.get_or_insert_with(Map::new)
+                .insert(key.clone(), value.clone());
+        }
+    }
+    live
+}
+
 /// Say, for each update of the blocked kind whose whole call carries the entries without the project setting them (a
 /// config managed for its rules only), that the call carries them as Roblox has them just before it, and what a completion
 /// in the same plan publishes into them: the plan read is not what is sent.
@@ -1795,33 +1906,7 @@ fn say_carried(
     (definition, blocked): (&Definition, &BlockedBy),
     resources: &mut [ResourcePlan],
 ) {
-    // What the completions in this plan publish to the map, by the label of the item that holds it.
-    let mut published: Vec<(String, String, String, Option<Value>)> = Vec::new();
-    if let Some(other) = definitions.iter().find(|d| d.kind == blocked.kind) {
-        for resource in resources.iter() {
-            if resource.kind != blocked.kind || resource.action != crate::plan::Action::Update {
-                continue;
-            }
-            for change in &resource.changes {
-                for found in crate::plan::publications(
-                    other,
-                    (&change.name, &change.to),
-                    (&resource.desired, &resource.live),
-                ) {
-                    if found.publishes.kind == definition.kind
-                        && found.publishes.property == blocked.property
-                    {
-                        published.push((
-                            found.publishes.label,
-                            resource.address.clone(),
-                            found.key,
-                            found.value,
-                        ));
-                    }
-                }
-            }
-        }
-    }
+    let published = completions_published(definitions, (definition, blocked), resources);
     for resource in resources.iter_mut() {
         if resource.kind != definition.kind
             || resource.action != crate::plan::Action::Update
@@ -1955,7 +2040,7 @@ pub(crate) async fn judge_forgets<T: Transport, C: Clock>(
     definitions: &[Definition],
     (definition, blocked): (&Definition, &BlockedBy),
     (universe, state): (&str, &State),
-    (ids, configs): (&[String], &[&ResourcePlan]),
+    (ids, configs, made): (&[String], &[&ResourcePlan], &[Published]),
     warnings: &mut Warnings,
 ) -> Vec<(String, String)> {
     if ids.is_empty() || configs.is_empty() || blocked.kept.is_none() {
@@ -2014,6 +2099,10 @@ pub(crate) async fn judge_forgets<T: Transport, C: Clock>(
                     return Some(unread_forget_reason(blocked, id, &config.address, why));
                 }
             };
+            // The completions of this plan go first: the config holds what they publish once they have gone.
+            let live =
+                &after_completions(Some(live.clone()), config.id.as_deref().unwrap_or(""), made)
+                    .unwrap_or_default();
             // A project that sets no `entries` carries them whole, as Roblox has them, so it cannot undo a winner
             // ("A finished experiment is forgotten once its configs are judged" in `docs/13`).
             let asked_map = config

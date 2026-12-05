@@ -3789,7 +3789,7 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
                 self.input.definitions,
                 (config, blocked),
                 (self.input.universe, &*self.state),
-                (&ids, &configs),
+                (&ids, &configs, &[]),
                 &mut self.warnings,
             )
             .await;
@@ -3944,6 +3944,21 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
         if judged != crate::blocked::Guarded::Clear {
             return judged;
         }
+        // The body itself against the same read: a value in it that did not come from the project is what an earlier read
+        // showed (a key held for a kept winner from the judgement's read, a key the read lacked, the entries a rules-only
+        // project carries), and it must be what the last read shows.
+        let asked = self.asked_entries.get(address).cloned().flatten();
+        if whole {
+            let moved =
+                crate::blocked::body_differs_from_read(sent.as_ref(), asked.as_ref(), &fresh);
+            if !moved.is_empty() {
+                return crate::blocked::Guarded::Held(crate::blocked::changed_since_read_reason(
+                    blocked,
+                    id,
+                    &entries_keys(&blocked.property, &moved),
+                ));
+            }
+        }
         // A key a finished experiment's winner was published at that this read lacks, and the body sets: not judged as
         // free (round 52). Nothing is sent, and a later run whose read has the key goes on.
         let unseen = crate::blocked::unseen_winner_keys(&winners, &fresh, sent.as_ref());
@@ -3966,7 +3981,6 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
         // away unless the project asks for that by leaving the key out of its entries: held, nothing is sent ("The guard
         // before every config write" in `docs/13`).
         if whole {
-            let asked = self.asked_entries.get(address).cloned().flatten();
             let lost =
                 crate::blocked::lost_winner_keys(&winners, &fresh, sent.as_ref(), asked.as_ref());
             if !lost.is_empty() {
@@ -4019,8 +4033,14 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
                         .unwrap_or("the read gave no usable answer")
                         .to_owned()),
                 };
+                let mut later_moved: Vec<String> = Vec::new();
                 let why = match again {
                     Ok(map) => {
+                        later_moved = crate::blocked::body_differs_from_read(
+                            sent.as_ref(),
+                            asked.as_ref(),
+                            &map,
+                        );
                         let still = crate::blocked::lost_winner_keys(
                             &winners,
                             &map,
@@ -4065,7 +4085,9 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
                     (basis.as_ref().unwrap_or(&sources), &later),
                     (address, &[]),
                 );
-                if !moved.is_empty() {
+                if !moved.is_empty() || !later_moved.is_empty() {
+                    let mut moved = moved;
+                    moved.extend(entries_keys(&blocked.property, &later_moved));
                     return crate::blocked::Guarded::Held(
                         crate::blocked::changed_since_read_reason(blocked, id, &moved),
                     );
@@ -7050,6 +7072,12 @@ fn hold_removal(rp: &ResourcePlan, result: &mut ResourceResult, work: &mut Work,
         });
     }
     hold(result, work, RESOURCE_REMOVE, reason);
+}
+
+/// The entries of the map `property`, named as `property.key`, for a message that says which keys of the body differ from the
+/// last read.
+fn entries_keys(property: &str, keys: &[String]) -> Vec<String> {
+    keys.iter().map(|key| format!("{property}.{key}")).collect()
 }
 
 /// The properties of the item that are read from the same source as `property`, and read differently in the two reads: the

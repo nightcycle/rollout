@@ -1742,6 +1742,18 @@ It extended the forty-sixth sweep with two things it had not modelled: a person 
 
 It named one limit, traced only. A completion's publish that lands between the carried reads and the guard's read holds the call, exit 1, and the next run ends it.
 
+**Round 57** was committed at 08:26 on 2026-12-05 after the gate (4,654 tests). It fixes the rows above:
+- **Every value the body took from Roblox is compared with the last read.** Just before a whole config call, every entry in the body that did not come from the project must equal the guard's last read, or the call is held with "changed on Roblox after rollout read it; run again" (exit 1). Such entries include:
+  - a key held for a kept winner;
+  - a key held for a running experiment;
+  - a key a read lacked;
+  - every key of a map the project does not manage.
+
+  The carried rules are still compared through the read they were shaped from.
+- **A completion in the same plan counts for an earlier winner.** The plan judges kept winners, and their forgets, against the map as it will be once the plan's completions have published. A test plays the example job and reaches the goal within two runs: the second experiment completed, the key at its value, and the first forgotten.
+
+The new tests use a small stateful model of Roblox (`round57_sim.rs`, test-only). The late-publish limit is documented as traced in the code and not seen live.
+
 ## Tests
 
 ### Unit tests
