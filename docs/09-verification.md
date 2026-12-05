@@ -1506,6 +1506,17 @@ A read-only loop at 21:37, before round 50, read the sandbox's published config 
 
 Round 50, committed at 22:25 on 2026-12-04 after the gate (4,533 tests, one run of seven minutes), fixes the three rows above: every config repository carries what the project leaves out from two reads just before the call, which must agree; an empty carried value where the plan read members holds the item (the next plan, reading empty too, lets it go), and so does an empty answer at the guard's read or the judgement's; a carried `null` or absent value with no default is unreadable; `version-at: /metadata/configVersion` on the published read makes a read with no version, or a version lower than one already seen in the run, unreadable; `names-in` filters the project's order by the project's rules too. The other kinds written whole (custom signals, dashboards, player and server attributes, scoring configurations) still carry from the plan's read. Its scenario tests failed on the code before it, the guard's and the judgement's empty reads with the plan's member count set to zero.
 
+**After round 50** (`74a9694`, on the sandbox, 2026-12-04 22:25 to 22:26; config writes only):
+
+| Step | What was seen |
+|---|---|
+| The base project, planned | No changes and no warning: every config read carried `metadata.configVersion`, so `version-at` refused none of them |
+| A project managing the entries only, with a new entry `rolloutProbe` | The plan showed the change with the rules sent with it, `{}` and `[]` "(from Roblox)"; apply made its two extra reads and the overwrite, `1 updated`, with no hold and no "differ" or "read empty". The published config, version 33, held both entries, and `rulesOrder` still named the dangling `rolloutRule` (an overwrite with `[]` does not clear it, as before) |
+| A project whose `rulesOrder` names `rolloutRule` with `rules: {}` (the thirty-ninth reading's base, the fortieth reading's F3) | No changes: the symmetric `names-in` |
+| Back to the base project | `1 updated` (the entry taken away), then no changes |
+
+Not run live: an empty answer (none came in 204 whole reads at 21:37), two reads that differ, and a version that goes backwards; the offline tests cover them.
+
 ## Tests
 
 ### Unit tests
