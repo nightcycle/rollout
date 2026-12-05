@@ -1868,6 +1868,19 @@ It named limits, none of them blocking:
 - **The values from files.** The project was then written with `entries: { $json: configs/InExperienceConfig.entries.json }` and `conditionalRules.rules: { $json: configs/InExperienceConfig.rules.json }`. The second file starts with a byte-order mark. The plan read state and the config, said "Plan: no changes.", and exited 0. Inline, the same values give the same plan.
 - **A missing file.** With the entries file renamed, the plan stopped with exit 1 before it read state or anything from Roblox: "configs.InExperienceConfig.entries.$json: configs/InExperienceConfig.entries.json: no such file".
 
+**Round 64 through the binary** (`3067142`, 2026-12-05 17:25 to 17:28). A scratch project kept local state, so the sandbox's own state was not touched. Everything on Roblox was a read.
+- **The schema line through an import (L9).** The project was made with `rollout init --env sandbox --universe <id>`, which wrote the schema line first, and `state: datastore` was changed to `state: local`. `rollout import` then rewrote the file with 180 values, and the schema line was still its first line.
+- **F1, the blocker.** The probe Model and the sandbox's decal were bound with `rollout state bind`, then `rollout import` ran. It wrote the Model's download to `assets/assets/probe/file.bin` and recorded it. The decal's download failed ("the response has no URL at `/location`": the decal is archived), so import gave the decal no `file`. The next plan said "Plan: no changes." and exited 0. Before round 64, the `.bin` file stopped that plan.
+- **F2.** The decal was given `file: decal.png`, a PNG rollout has no record of. The plan stopped with exit 1. The message gave, in order:
+  - the refusal, "Roblox refuses this write while `type` is `decal`";
+  - the reason, which now begins "Roblox does not change the file of an asset in place unless it is a Model or a Place";
+  - its documented source;
+  - then "... record it as the item's own with `rollout state bind assets.decal <id> --file-is-current`: the next plan then has no change, and nothing is uploaded", with the real ID.
+
+  That command recorded the file, and the next plan said "Plan: no changes." and exited 0, with a note that the file's identity is not read until an apply.
+- **`$json` on a group.** `conditionalRules: { $json: x.json }` stopped the plan with "`$json` takes the whole value of one `json` property, and `conditionalRules` is not a property: it holds `conditionalRules.rules` and `conditionalRules.rulesOrder`. Write `$json` under one of them."
+- **Not run here:** a `rollout.yml` that import creates, which gets `init`'s line (the alternative is an import with state in the sandbox's data store); a Place's file through `assets`; `.rbxl` and `.rbxlx`.
+
 ## Tests
 
 ### Unit tests
