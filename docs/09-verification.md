@@ -1480,6 +1480,18 @@ What it settles: **a carried `entries` beside a completion in the same apply kee
 
 Round 49, committed at 21:13 on 2026-12-04 after the gate (4,505 tests, one run of six minutes), fixes the five rows above: a move that carries a `translate.publishes` input and ends with an outcome that is not known (an `unknown-when` error, a 5xx, a poll that gave up) is recorded as a possible publication, so the guard holds the config until the winner shows; every whole companion the project leaves out is carried from the read just before the call; `names-in` on `conditionalRules.rulesOrder` leaves out of the comparison a name with no rule behind it in the same read; `members-need` on `conditionalRules.rules` skips a rule with nothing at `/tokens` (a skip, not a held write), and only those skips are left out of a call's unread companions; a publication with no value protects nothing; a key protected only because the guard's own survey failed holds the item. A spec patch, `overlays/conditional-rule-empty-is-dropped.yml`, corrects the description of `ConditionalRulesPayload.rules`. Twelve of its fourteen engine tests failed on the code before it; the two narrowing tests failed against its first, wider filter.
 
+**After round 49** (`46ea9c2`), from 21:13 to 21:18, a debug build, with Roblox's config still holding the dangling `rulesOrder: ["rolloutRule"]`:
+
+| Time | Step | What rollout or the probe did | What Roblox did |
+|---|---|---|---|
+| 21:13 | The base project (`rules: {}`, `rulesOrder: []`) | **No changes** (the dangling name is left out of the comparison) | — |
+| 21:13:43 | `rolloutTest`, a new `rolloutProbe: "e"`, and a rule `rolloutRule: {tokens: []}` | The plan: the entries change, the rules carried "(from Roblox)", and both rules properties skipped: "`rolloutRule` has nothing at /tokens. Roblox drops a rule with no tokens and keeps its name in the order; give it tokens or take it out"; apply: `1 updated`, the two skips | Published version 29: only `rolloutProbe` added; the rules as they were |
+| 21:13:44 | The director's read, a moment after that apply ended | — | **Once, a 200 answer with `entries: {}` and `conditionalRules: null`**; the reads after it, and twenty reads over nine seconds after a probe's publish at 21:14:38, all whole. Not reproduced, not explained |
+| 21:15:22 | A ninth experiment created and started; then `state: completed`, `completeWith: control`, and `rolloutTest: "3"` in one change | The plan: the completion ("the variant has no value of its own, so it defers to the one published"), then the config, with no hold; apply: `2 updated`, exit 0 | Completed; **no revision from the experiment**; version 31 by rollout: `rolloutTest` `"1"` → `"3"` |
+| 21:17:19 | Back to the base project | The config and the forget; then no changes | — |
+
+What it settles: the dangling name converges, a rule with no tokens is skipped while the rest goes, and a baseline winner does not fail a change to its key. What it finds: one read answered an empty config. A guard's fresh read that answered so would show no winner, so the next reading is asked what rollout does with such a read. Not run live: a completion of unknown outcome (it cannot be forced), and a rule left out of the project carried from the read before the call.
+
 ## Tests
 
 ### Unit tests
