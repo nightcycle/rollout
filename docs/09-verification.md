@@ -1805,6 +1805,8 @@ It named limits, none of them blocking:
 - **L2.** Since round 58, the forget of an experiment that is really gone also waits on the survey. A failed list read holds it for one run, exit 1, with a message about winners that misleads for a draft.
 - **L3.** A `docs/13` sentence said those create-time holds are still a skip. The director corrected it from the reading's trace, and added L2 to "Not covered".
 
+**0.7.0** was prepared at 09:59 on 2026-12-05 from the forty-ninth reading's commit plus its documents: the version is 0.7.0 and `CHANGELOG.md` has its section.
+
 ## Tests
 
 ### Unit tests
