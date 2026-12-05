@@ -1620,6 +1620,28 @@ The "Not covered" lines now give these numbers:
 
 Not run live: a 404 that the revision list contradicts, a create whose publish failed, an empty experiment answer; the offline tests cover them.
 
+**The forty-fourth reading** (Claude Opus, of `9d74df4` and `fa44dae`, on a snapshot, against the same release bar) found that all twenty asserting repros of the fortieth to forty-third readings now fail, and swept one and two wrong answers of every kind at every read (the config, the revision list, the experiment list and read), 9,887 runs over fifteen setups. No config was taken away, no running key was changed, and no hold failed to end. The director ran its five asserting repros on 2026-12-05 at 03:52, and all five pass on this commit.
+
+| # | Finding | Wrong answers needed | Round 54 |
+|---|---|---|---|
+| F1 | The forget of a finished experiment is held only for configs whose plan is an `Update`. When the config's read fails, is doubted or is believed absent, the forget goes, exit 0, and the next clean run publishes the project's value over the winner | 1 (a 404 or a failed read), 3 through the example job | A forget waits for its configs to be judged |
+| F2 | Round 53's lost-key rule holds every whole call of a rules-only project once a person has deleted a winner's key. The plan shows nothing, and the message's ways out do not end it | 0 (a regression) | A missing key is confirmed by a later read; missing twice, the call goes |
+| F3 | A 404 or a failed read at the experiment's read just before a completion skips it, with no note and exit 0 | 1 | An experiment write skipped at apply counts as held |
+| L1 | The confirmation's re-read believes a 404 without the revision list | 4 | Checked too |
+| L2 | A person publishes a never-published repository between apply's plan and the create's read, plus two wrong answers | race + 2 | Documented |
+
+**The revision list and drafts, live.**
+- **The time window** (2026-12-05 03:48, read only): `InExperienceConfig`'s list gave all 40 revisions, back to the first publish on 2026-12-01, with no window and with `startTime=2000-01-01T00:00:00Z` (200 both).
+- **A refused overwrite** (03:50, a sandbox write, nothing published): an overwrite of the never-published `DataStoresConfig` with an unknown key was refused 400:
+
+  ```json
+  {"validationErrors":[{"key":"rolloutProbe","code":"UnrecognizedEntryKey","message":"Entry key 'rolloutProbe' is not recognized in the 'DataStores' namespace. Allowed keys: user_data_templates."}]}
+  ```
+
+  **The refused overwrite still left a draft**, `{"entries": {}, "conditionalRules": null}` with a hash.
+- **With only that draft:** the published read answered 404 and **the revision list 200 `{"revisions": []}`**. A repository with a draft and no publish therefore lists no revisions, and round 53's rule believes its 404: a create whose publish failed is made again.
+- **The draft was deleted** with its own hash (200), and the draft then read 404. Nothing remains.
+
 ## Tests
 
 ### Unit tests
