@@ -1,6 +1,6 @@
 # Status
 
-Last updated: 2026-12-05 13:11
+Last updated: 2026-12-05 13:38
 
 ## Progress
 
@@ -51,13 +51,14 @@ The live results are in `docs/09-verification.md`.
 
 | Work | Implementer | Milestone | Started |
 |---|---|---|---|
-| Round 60: observed kinds read only when the project names them (`observed.on-request`, `observe:`); `where` applied before a row's ID is judged; rows 13 and 14 registered | Claude Sonnet | M8 | 12:45 |
+| Round 60: observed kinds read only when the project names them (`observed.on-request`, `observe:`); `where` applied before a row's ID is judged; rows 13 and 14 registered. Sent back at 13:52 for two changes: a row is left uncounted only when a filter positively leaves it out, and import lets go of a report the project stops asking for | Claude Sonnet | M8 | 12:45 |
 
 ## Next
 
 1. **Editor support for the project file** (asked by the owner on 2026-12-05, starts when round 60 is committed). `xtask schema` generates a JSON Schema from the definitions: completion, hover text and warnings in VS Code through Red Hat's YAML extension, as Rojo's schema does for `.project.json`. `rollout init` writes a line that links a new `rollout.yml` to the schema of its version, and `rollout schema` writes one that includes the project's own patch files. The owner agreed to the line at the top and did not ask for SchemaStore registration.
-2. The rest of `docs/14`'s order, each of which needs the definition format extended first: asset history and config revisions (built, 0.5.0; rollback and restore after them), experiments (released in 0.7.0), then `docs/14` rows 12 to 15 (small read-only additions). Live checks stay on the sandbox (decision 32).
-3. A dashboard, when one made in Creator Hub exists on the sandbox to import.
+2. **Round 62: an asset's file types and the writes Roblox refuses for some asset types** (brief written, from the asset-rollback probe). A file property's accepted content types become data (`content-types`; a Model's `.rbxmx` goes as `model/x-rbxm`), and a project that asks for `state: archived` on a Model, or a new file for an asset that is not a Model, is refused by plan with the reason. `docs/14` and `docs/11` record asset rollback not built.
+3. The rest of `docs/14`'s order, each of which needs the definition format extended first: asset history and config revisions (built, 0.5.0; rollback and restore after them), experiments (released in 0.7.0), then `docs/14` rows 12 to 15 (small read-only additions). Live checks stay on the sandbox (decision 32).
+4. A dashboard, when one made in Creator Hub exists on the sandbox to import.
 
 ## Waiting on the project owner
 
@@ -107,6 +108,7 @@ Newest first. One line per handoff.
 
 | Date | Agent | What changed | For the next agent |
 |---|---|---|---|
+| 2026-12-05 13:38 | Claude (director) | Round 60 reported (4,743 tests) and was read before its gate. Two changes were sent back. First, its reader change skipped silently a row with no ID that fails a `where`, even when the `where` field is missing. A list answer with renamed fields would then read as whole and empty for groupEvent, language, translatorGroup or translatorGroupRole, and a plan could offer to create every bound item again. Second, import left the bindings of a report the project stops asking for. The gate was stopped. Round 62's brief (asset file types and refused writes) is written. | Round 61 (editor support, `build-schema.md`) and round 62 (`fixes-62.md`) start when round 60 is committed; round 62 may run in a separate worktree with `target/w-b`. |
 | 2026-12-05 13:11 | Claude (director) | The owner asked for VS Code to know the project file's structure, and agreed to the plan: a JSON Schema generated from the definitions, a schema line written by `rollout init`, and `rollout schema` for projects with patch files. No SchemaStore registration. The brief is written; it starts after round 60, since both change the project format. | Add `xtask schema --check` to CI and to the gate when it lands. |
 | 2026-12-05 12:53 | Claude (director) | The asset-rollback probe ran on a test Model the owner allowed (`docs/09`): a rollback makes a new version with the old content, and an upload of the same bytes is approved as fast, so rollback is not built (`docs/16` §2.2, C4). Two faults found: rollout sends `application/xml` for a Model's `.rbxmx`, which Roblox refuses (the guide gives `model/x-rbxm`), and Roblox refuses to archive a Model, which `state: archived` would try. The Model stays on the account, unused. M6's stale 'where the cookie comes from' item removed (decision 27). | After round 60: a round for the two faults (content type as data for each upload operation; which asset types can be archived), and `docs/14` row 9, §8 and `docs/11` brought up to date with `docs/16`. |
 | 2026-12-05 12:46 | Claude (director) | Rows 13 and 14 were built and then taken out by their worker, rightly. As kinds listed for the whole experience, every plan read them, which added three calls and a block to every plan and broke about 63 tests. The video kind also counted every image as a row with no ID. The worker's files are saved in the scratchpad (`rows13-14`). Its one kept change, `previousRefresh` marked `probed`, was committed after the gate (4,688 tests). The director decided `observed.on-request`, read only when the project lists the section under `observe:`, and that `where` is applied before a row's ID is judged. Round 60 started. | |
