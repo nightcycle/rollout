@@ -361,7 +361,7 @@ fn nothing_else_about_the_kind_changed() {
                 write("main", "/fileContent"),
             ],
             false,
-            Verified::Documented,
+            Verified::Verified,
         ),
         ("state", read("/state"), vec![], false, Verified::Verified),
         (

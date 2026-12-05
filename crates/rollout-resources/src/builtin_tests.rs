@@ -257,7 +257,11 @@ fn first_live_writes_verify_exactly_the_properties_that_round_tripped() {
             ],
         ),
         ("secret", vec!["domain"]),
-        ("asset", vec!["type", "name", "description", "state"]),
+        // The file: a Model's update through rollout on 2026-12-05 (`docs/09`, round 62 on the sandbox).
+        (
+            "asset",
+            vec!["type", "name", "description", "state", "file"],
+        ),
         (
             "config",
             vec![
@@ -337,7 +341,7 @@ fn first_live_writes_verify_exactly_the_properties_that_round_tripped() {
                 .map(move |(name, _)| format!("{}.{name}", definition.kind))
         })
         .collect();
-    assert_eq!(expected.len(), 83);
+    assert_eq!(expected.len(), 84);
     assert_eq!(actual, expected);
 }
 

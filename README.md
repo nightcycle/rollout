@@ -53,7 +53,7 @@ Three phrases recur in the notes:
 
 These tables are generated from the definitions in `resources/`. The marks follow the legend above: ✅ works with an API key or with no credential, 🍪 needs a `.ROBLOSECURITY` cookie, and ❌ is not available. **Checked** says how far each property has been proven: `documented` means it matches Roblox's document and has not been run, `probed` means the read has been run against Roblox, and `verified` means a full round trip has been run. A level followed by `in doubt` marks a write that Roblox's document, or a read of the live API, gives a reason to think will be refused, and that no live write has settled; the list at the end of the tables says why.
 
-39 kinds, 329 properties: 214 documented, 32 probed, 83 verified, 30 in doubt.
+39 kinds, 329 properties: 213 documented, 32 probed, 84 verified, 30 in doubt.
 
 #### `experience`
 
@@ -352,7 +352,7 @@ Can be created and updated. rollout cannot list this kind. Removing one only dro
 | `creator.user` | string | ✅ | ✅ | ✅ (at creation) | documented |
 | `creator.group` | string | ✅ | ✅ | ✅ (at creation) | documented |
 | `creator.experience` | string | ✅ | ✅ | ✅ (at creation) | documented, in doubt |
-| `file` | file | ✅ | ✅ | ✅ | documented, in doubt |
+| `file` | file | ✅ | ✅ | ✅ | verified, in doubt |
 | `state` | enum | ✅ | ✅ | ✅ | verified |
 | `published` | boolean | ✅ | ✅ | ✅ | documented, in doubt |
 | `moderation` | enum | ❌ | ✅ | ❌ | documented |
@@ -665,7 +665,7 @@ Can be listed. Reported only, and read only when asked for: rollout reads these 
 - `scoringConfigurations.customSignalWeights`: Seen live on 2026-12-02: the update sets the weight of each signal the map names, and a signal the map leaves out keeps the weight it had (a map of no entries, sent for a signal at weight 1, left it at 1; a map naming only a, sent to a configuration with signals a and b, left b's weight as it was), so rollout compares the map as a merge and sends the entries that differ; not tried: an entry for a signal that does not exist yet.
 - `customSignals.type`: Roblox's document gives these calls a summary and no description, lists no error for them, lists Invalid among the types, and does not say what an update does to a field it leaves out, whether a type can be changed, or whether the configuration of another type than the signal's may be sent; seen live on 2026-12-02 only for a player-numerical signal, whose update took the whole signal, so a change of type and the fields of the other types have not been written, and neither has an update that leaves out a weight the scoring configuration set (rollout never sends the weight).
 - `assets.creator.experience`: Roblox's document gives a creator's experienceId no description, and says only that one creator ID is set, according to the creator type; it does not say that an asset can be created for an experience.
-- `assets.file`: Model content updates were accepted live for `.rbxmx` on 2026-12-05, through the API and not yet through rollout. The guide's ".fbx only" for updates disagrees with that. Other asset types are refused by the plan, from the spec and the guide.
+- `assets.file`: Model content updates were accepted live for `.rbxmx` on 2026-12-05, through the API and then through rollout (an apply, then a plan with no changes). The guide's ".fbx only" for updates disagrees with that. Other asset types are refused by the plan, from the spec and the guide.
 - `assets.published`: Roblox's document describes `published` as whether to publish the version a request creates, and says to set it to true when a Place's content is updated; it does not say that a request which changes no content publishes the current revision, or that false withdraws it.
 - `groupEvents.groupId`: Roblox's document says a create without groupId is hosted by the authenticated user, and gives for a create the error `Caller lacks permission or quota is exhausted`; it does not say what permission in the group the caller needs, or whether an API key can host an event for a group.
 - `adCampaigns.schedule.startTime`: Roblox's document allows a schedule change only before the campaign starts, so a change to a campaign that has started may be refused.
@@ -885,7 +885,7 @@ Legacy: `GET` and `PATCH develop/v2/places/{placeId}` (EXPERIMENTAL, cookie).
 |---|---|---|---|---|---|
 | Display name | `displayName` | ✅ | ✅ | ✅ | `readMask` narrows the read; rollout omits it to read every field, seen live on 2026-12-01. Writes put metadata in multipart `request`. |
 | Description | `description` | ✅ | ✅ | ✅ | `readMask` narrows the read; rollout omits it to read every field, seen live on 2026-12-01. Writes put metadata in multipart `request`. |
-| File contents | `fileContent`, read back as `revisionId` | ✅ | ✅ | ✅ (Models and Places on update) | Read is ID only; every asset change creates a revision, including metadata changes. Download uses asset delivery. |
+| File contents | `fileContent`, read back as `revisionId` | ✅ | ✅ | ✅ (Models and Places on update) | Read is ID only. A content change creates a revision and a metadata change does not (seen live on 2026-12-05). A Model's `.rbxmx` goes as `model/x-rbxm`, and a changed file for an asset that is not a Model is refused by the plan. Download uses asset delivery. |
 | Asset type | `assetType` | ✅ | ✅ | ✅ (at creation) | Required on create; supported upload types are not established by the enum. No type-change operation is described. |
 | Creator | `creationContext.creator` | ✅ | ✅ | ✅ (at creation) | Supply one creator ID on create. No creator-change operation is described. |
 | Asset privacy on creation | `creationContext.assetPrivacy` | ❌ | ❌ | ✅ (at creation) | Write-only; applies only to types supporting privacy override. |

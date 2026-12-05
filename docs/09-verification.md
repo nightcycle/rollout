@@ -1832,6 +1832,15 @@ It named limits, none of them blocking:
 - **The base project, which does not ask:** its plan showed only the asset history and the config revisions; the three were neither read nor shown.
 - **Not covered.** The sandbox has no video, generated rule or ignored rule, so no property of these kinds was read, and every mark stays `documented`.
 
+**Round 62 through the binary** (`1a59ecf`, 2026-12-05 15:18 to 15:19). The probe Model (`docs/09`, "The asset-rollback probe") was adopted in a scratch project with local state (`rollout state bind assets.probe <id>`, then `assets.probe: { type: model, file: model-B.rbxmx }`). The sandbox's own state was used only for plans.
+- **A Model's file update.** The plan offered one update, `file: model-B.rbxmx (not uploaded by rollout yet)`, with its doubt, and listed the Model's six versions as observed. The apply wrote `file`: 1 updated, exit 0. The next plan had no changes. The Model read `revisionId` 7, and its content from asset delivery was file B, byte for byte. So rollout sent the `.rbxmx` as `model/x-rbxm`: Roblox refuses `application/xml`, which rollout sent before round 62. `asset.file` is marked `verified`; its doubt stays for the types not run.
+- **The refusals,** each a plan that stopped with exit 1 before anything was sent:
+  - the Model with `state: archived`: "Roblox refuses this write while `type` is `model`. Roblox does not archive Models ... (seen live on 2026-12-05)";
+  - the Model with `file: model.gif`: "has the extension .gif, and Roblox accepts only .fbx, ... and .mov for this file";
+  - the sandbox decal with a new `file` (a PNG made for the run): "Roblox refuses this write while `type` is `decal` ... give the asset a new label ...", with its documented source.
+- **Unchanged.** The base project, whose decal has `state: archived`, plans clean as before.
+- **The probe Model** is now at version 7 (file B). It stays on the account, unused.
+
 ## Tests
 
 ### Unit tests
