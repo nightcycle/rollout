@@ -5,6 +5,7 @@
 //! values with what was read. It makes no network calls.
 
 mod builtin;
+mod chunked;
 mod contract;
 mod definition;
 mod desired;
@@ -20,6 +21,10 @@ mod schema;
 mod writes;
 
 pub use builtin::{builtin, builtin_definition, builtin_description, builtin_with_patches};
+pub use chunked::{
+    ChunkDone, ChunkStart, ChunkUrl, ChunkedCall, ChunkedDef, MAX_CHUNKS, Md5Encoding,
+    OperationCall, StartFile, chunk_plan,
+};
 pub use contract::{ContractProblem, validate, validate_blocked_by};
 pub use definition::{
     AbsentOnlyIf, AsList, BlockedBy, CharClass, ConfirmEmpty, DEFAULT_OBSERVED_PAGES, Definition,
@@ -81,6 +86,8 @@ mod assigned_tests;
 mod builtin_tests;
 #[cfg(test)]
 mod carried_tests;
+#[cfg(test)]
+mod chunked_tests;
 #[cfg(test)]
 mod context_tests;
 #[cfg(test)]

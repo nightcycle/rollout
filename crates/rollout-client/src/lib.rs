@@ -23,7 +23,10 @@ use rollout_lenient::{BodyProblem, Warning, Warnings, decode_error_body, parse_j
 use rollout_spec::{Operation, ParamLocation, Period, Spec};
 use serde_json::{Map, Value};
 
+mod storage;
+
 pub use rollout_http::Secret;
+pub use storage::StorageAnswer;
 
 /// Everything except the RFC 3986 unreserved characters is encoded.
 const ENCODE: &AsciiSet = &NON_ALPHANUMERIC
@@ -250,6 +253,10 @@ pub enum ClientError {
     /// A file download failed. Only the host is named: CDN URLs can carry signed query strings.
     #[error("download from {url_host}: {message}")]
     Download { url_host: String, message: String },
+    /// A chunk of a file could not be sent to the storage URL Roblox named, or was refused before it was sent
+    /// (a URL that is not `https://`, a verb that is not `PUT`). Only the host is named: the URL carries a signature.
+    #[error("upload to {url_host}: {message}")]
+    Storage { url_host: String, message: String },
 }
 
 impl ClientError {
@@ -297,7 +304,9 @@ impl ClientError {
             | Self::DotSegment { .. }
             | Self::NeedsCredential { .. }
             | Self::Body { .. }
-            | Self::Download { .. } => false,
+            | Self::Download { .. }
+            // A chunk is not a write to Roblox's API: what became of it is read from the storage's answer.
+            | Self::Storage { .. } => false,
         }
     }
 }
@@ -826,6 +835,24 @@ impl<T: Transport, C: Clock> Client<T, C> {
         Ok(response.body)
     }
 
+    /// `PUT` one chunk of a file to a pre-signed storage URL, which is not Roblox's API. The request carries no
+    /// header of its own: nothing that identifies the caller goes to the storage. `https://` and `PUT` only; a
+    /// redirect is not followed. `options` gives the lease's limits and nothing else. See `storage.rs`.
+    pub async fn put_chunk(
+        &self,
+        url: &str,
+        verb: &str,
+        data: Vec<u8>,
+        options: &CallOptions,
+    ) -> Result<StorageAnswer, ClientError> {
+        let limits = SendOptions {
+            csrf: false,
+            dispatch_by: options.dispatch_by,
+            dispatch_by_wall: options.dispatch_by_wall,
+        };
+        storage::put_chunk(&self.sender, url, verb, data, limits).await
+    }
+
     fn secrets(&self) -> Vec<&Secret> {
         self.credentials
             .api_key
@@ -1153,5 +1180,7 @@ fn contains_bytes(haystack: &[u8], needle: &[u8]) -> bool {
         .any(|window| window == needle)
 }
 
+#[cfg(test)]
+mod storage_tests;
 #[cfg(test)]
 mod tests;

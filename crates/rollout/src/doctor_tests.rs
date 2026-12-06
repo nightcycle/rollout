@@ -962,6 +962,29 @@ fn doctor_asks_an_asset_project_for_the_base_asset_scopes_only() {
     }
 }
 
+/// A file sent in chunks uses five more operations, all under `asset:write`. Doctor asks for no new scope for them: it
+/// lists the operations the definition's ordinary calls name, and the chunked calls are not among them.
+#[test]
+fn doctor_asks_for_no_new_scope_for_a_file_sent_in_chunks() {
+    let project = Project::with_sections(
+        "assets:\n  logo: { type: decal, name: Logo, creator: { user: \"1\" }, file: logo.png }\n",
+    );
+    project.write("logo.png", "bytes");
+    let value = offline_json(&project, &both_credentials);
+    for operation in value["operations"].as_array().unwrap() {
+        let name = operation["operation"].as_str().unwrap();
+        assert!(!name.contains("multipartUpload"), "{name}");
+    }
+    let scopes: Vec<&str> = value["writeScopes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| s.as_str().unwrap())
+        .filter(|s| s.starts_with("asset:"))
+        .collect();
+    assert_eq!(scopes, ["asset:write"]);
+}
+
 #[test]
 fn json_has_write_scopes_and_cookie_writes_and_keeps_the_existing_keys() {
     let project = Project::with_sections(WRITE_SECTIONS);

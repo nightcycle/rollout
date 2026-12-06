@@ -28,6 +28,47 @@ create:
     done: /done
     failed: /error/message
   id: /response/assetId
+  # A file of more bytes than `above` goes through Roblox's multipart upload (five calls, EXPERIMENTAL in the spec) and
+  # not through the one call above ("A file sent in chunks" in docs/13). The guide says "For each call, you can only
+  # create or update one asset with the file size up to 20 MB", https://create.roblox.com/docs/cloud/guides/usage-assets
+  # (read 2026-12-05): 20000000 is that 20 MB taken as 10^6 bytes, the smaller reading, so that no file the limit
+  # refuses is sent in one call. `chunk-size` is rollout's choice (16 MiB); Roblox documents none. Not run live. The
+  # guide does not mention these calls, and the document does not say how `md5Checksum` is written: base64 of the
+  # 16-byte digest is the first guess (`md5-encoding: hex` is the other), and `operationPath` is called "ID of the
+  # operation", which may carry the `operations/` prefix of an operation's `path`.
+  chunked:
+    above: 20000000
+    chunk-size: 16777216
+    start:
+      op: POST apis/assets/v1/assets:multipartUpload
+      form-field: request
+      asset: /asset
+      content-type: /file/contentType
+      size: /file/filesize
+      md5: /file/md5Checksum
+      md5-encoding: base64
+      chunk-plan: /file/chunkPlan
+      operation: /operationPath
+      operation-prefix: operations/
+      urls: /uploadUrls
+    url:
+      verb: /httpVerb
+      url: /url
+      chunk: /chunkNum
+      offset: /contentStart
+      length: /contentLength
+      expires: /expirationTimeMs
+    chunk-done:
+      op: POST apis/assets/v1/operations/{operationId}:multipartUploadChunkComplete
+      param: operationId
+      chunk: /chunkNum
+      etag: /eTag
+    done:
+      op: POST apis/assets/v1/operations/{operationId}:multipartUploadComplete
+      param: operationId
+    abort:
+      op: DELETE apis/assets/v1/operations/{operationId}:multipartUpload
+      param: operationId
 
 update:
   # The calls of an update run in the order written here, however a property chose them. So an
@@ -51,6 +92,43 @@ update:
       done: /done
       failed: /error/message
     identity: /response/revisionId
+    # As for `create`. The start call of an update has no `updateMask`, so the chunked update carries only what
+    # identifies the asset (`fixed` above) and the file: a change to the name or the description in the same apply goes
+    # first, in the ordinary update above, without the file. Not run live.
+    chunked:
+      above: 20000000
+      chunk-size: 16777216
+      start:
+        op: PATCH apis/assets/v1/assets/{assetId}:multipartUpload
+        params: { assetId: $id }
+        form-field: request
+        asset: /asset
+        content-type: /file/contentType
+        size: /file/filesize
+        md5: /file/md5Checksum
+        md5-encoding: base64
+        chunk-plan: /file/chunkPlan
+        operation: /operationPath
+        operation-prefix: operations/
+        urls: /uploadUrls
+      url:
+        verb: /httpVerb
+        url: /url
+        chunk: /chunkNum
+        offset: /contentStart
+        length: /contentLength
+        expires: /expirationTimeMs
+      chunk-done:
+        op: POST apis/assets/v1/operations/{operationId}:multipartUploadChunkComplete
+        param: operationId
+        chunk: /chunkNum
+        etag: /eTag
+      done:
+        op: POST apis/assets/v1/operations/{operationId}:multipartUploadComplete
+        param: operationId
+      abort:
+        op: DELETE apis/assets/v1/operations/{operationId}:multipartUpload
+        param: operationId
   archive:
     op: POST apis/assets/v1/assets/{assetId}:archive
     params: { assetId: $id }

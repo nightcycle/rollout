@@ -3,6 +3,7 @@
 use rollout_lenient::{Lookup, Reader, Warnings};
 use serde_json::{Map, Value};
 
+use crate::chunked::{ChunkedCall, ChunkedDef};
 use crate::definition::{
     AsList, Definition, ParamValue, PropertyDef, PropertyKind, ReadRef, Translate,
 };
@@ -53,6 +54,10 @@ pub struct WriteCall {
     /// and its extension-to-content-type map. A file of a property listed here is sent with the type the map gives
     /// its extension, and with none else; any other property's file keeps the type its extension usually has.
     pub content_types: Vec<(String, Vec<(String, String)>)>,
+    /// The chunked form of this call ("A file sent in chunks" in `docs/13`): the target says that a file above a size goes
+    /// through the five calls of a multipart upload, and this is everything those calls need from the call. The engine
+    /// decides, from the file's size, which form is sent.
+    pub chunked: Option<ChunkedCall>,
 }
 
 impl WriteCall {
@@ -203,6 +208,7 @@ impl ThenCall {
             judged_by_read: false,
             masked: false,
             content_types: Vec::new(),
+            chunked: None,
         })
     }
 }
@@ -429,6 +435,7 @@ pub fn carry_held_text(
 }
 
 /// One value to put in a body.
+#[derive(Clone)]
 struct Entry<'a> {
     property: &'a str,
     definition: &'a PropertyDef,
@@ -1339,6 +1346,16 @@ fn build_call(
         }
         Some(crate::id_pieces::join_pieces(&pieces, escape_id))
     };
+    let chunked = match &target.chunked {
+        Some(def) => Some(resolve_chunked(
+            name,
+            (target, def),
+            (entries, writers),
+            &body,
+            (context, escape_id),
+        )?),
+        None => None,
+    };
     Ok(WriteCall {
         target: name.to_owned(),
         op: target.op.clone(),
@@ -1372,6 +1389,65 @@ fn build_call(
                 _ => None,
             })
             .collect(),
+        chunked,
+    })
+}
+
+/// The chunked form of a call ("A file sent in chunks" in `docs/13`): the start call's parameters, and the asset
+/// document its body carries. For a create that is the document the call's own form carries in `start.form-field`, as it
+/// is. For an update target it is what the call would carry if no property but a file were written to it: the start call
+/// has no mask, so it carries only what identifies the asset, and every other change goes in the ordinary call.
+fn resolve_chunked(
+    name: &str,
+    (target, def): (&TargetDef, &ChunkedDef),
+    (entries, writers): (&[Entry<'_>], &[Vec<String>]),
+    body: &WriteBody,
+    (context, escape_id): (&ParamContext<'_>, bool),
+) -> Result<ChunkedCall, String> {
+    let start_params = resolve_params(&def.start.params, context)
+        .map_err(|e| format!("target `{name}`, chunked start: {e}"))?;
+    let is_create = name == "create";
+    let content_only = if is_create {
+        None
+    } else {
+        let files: Vec<Entry<'_>> = entries
+            .iter()
+            .filter(|e| matches!(e.definition.kind, PropertyKind::File { .. }))
+            .cloned()
+            .collect();
+        let mut plain = target.clone();
+        plain.chunked = None;
+        Some(build_call(
+            name,
+            &plain,
+            (&files, writers),
+            context,
+            escape_id,
+        )?)
+    };
+    let body = match &content_only {
+        Some(call) => &call.body,
+        None => body,
+    };
+    let WriteBody::Multipart { fields, .. } = body else {
+        return Err(format!(
+            "target `{name}`: `chunked` needs a form body, and the call has none"
+        ));
+    };
+    let asset = match fields.iter().find(|(field, _)| *field == def.start.form_field) {
+        Some((_, text)) => serde_json::from_str(text).map_err(|_| {
+            format!(
+                "target `{name}`: the form field `{}` is not a JSON document, so the start call cannot carry it as the asset",
+                def.start.form_field
+            )
+        })?,
+        None => Value::Object(Map::new()),
+    };
+    Ok(ChunkedCall {
+        def: def.clone(),
+        start_params,
+        asset,
+        content_only: !is_create,
     })
 }
 
@@ -1648,6 +1724,7 @@ pub fn finish_then(
         judged_by_read: false,
         masked: false,
         content_types: Vec::new(),
+        chunked: None,
     })
 }
 
@@ -1992,6 +2069,7 @@ pub fn plan_order(
         judged_by_read: false,
         masked: false,
         content_types: Vec::new(),
+        chunked: None,
     }))
 }
 

@@ -38,6 +38,8 @@ pub enum Redirects {
 #[derive(Debug, Clone)]
 pub struct ReqwestTransport {
     client: reqwest::Client,
+    /// The client for a request that asks to follow no redirect ([`HttpRequest::no_redirects`]).
+    unredirected: reqwest::Client,
     redirects: Redirects,
     timeout: Duration,
 }
@@ -54,18 +56,32 @@ impl ReqwestTransport {
         timeout: Duration,
         redirects: Redirects,
     ) -> Result<Self, TransportError> {
-        let client = reqwest::Client::builder()
-            .user_agent(user_agent)
-            .timeout(timeout)
-            .redirect(redirect_policy(redirects))
-            .build()
-            .map_err(|err| TransportError::Other(format!("failed to build HTTP client: {err}")))?;
+        let build = |policy: Policy| {
+            reqwest::Client::builder()
+                .user_agent(user_agent)
+                .timeout(timeout)
+                .redirect(policy)
+                .build()
+                .map_err(|err| TransportError::Other(format!("failed to build HTTP client: {err}")))
+        };
+        let client = build(redirect_policy(redirects))?;
+        let unredirected = build(Policy::none())?;
 
         Ok(Self {
             client,
+            unredirected,
             redirects,
             timeout,
         })
+    }
+
+    /// The client a request goes through: one that follows no redirect when the request asks for that.
+    fn client_for(&self, request: &HttpRequest) -> &reqwest::Client {
+        if request.no_redirects {
+            &self.unredirected
+        } else {
+            &self.client
+        }
     }
 
     /// Return the redirect policy this transport was built with.
@@ -118,7 +134,7 @@ impl Transport for ReqwestTransport {
             Method::Delete => reqwest::Method::DELETE,
         };
 
-        let mut builder = self.client.request(method, &request.url);
+        let mut builder = self.client_for(request).request(method, &request.url);
         let mut has_content_type = false;
 
         for (name, value) in &request.headers {
@@ -185,5 +201,30 @@ fn map_reqwest_error(err: reqwest::Error) -> TransportError {
         TransportError::Connect(err.to_string())
     } else {
         TransportError::Other(err.to_string())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_request_that_asks_for_no_redirect_goes_through_the_client_that_follows_none() {
+        let transport = ReqwestTransport::with_redirects(
+            "rollout-test/0.1",
+            Duration::from_secs(5),
+            Redirects::SameHost,
+        )
+        .unwrap();
+        let mut request = HttpRequest::new(Method::Put, "https://example.test/chunk");
+        assert!(std::ptr::eq(
+            transport.client_for(&request),
+            &transport.client
+        ));
+        request.no_redirects = true;
+        assert!(std::ptr::eq(
+            transport.client_for(&request),
+            &transport.unredirected
+        ));
     }
 }

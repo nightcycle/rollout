@@ -2030,6 +2030,48 @@ properties:
 - A multipart target may now have a `mask`. It lists what was written inside the documents, each as the path after the form field's name, with dots between segments: `/request/displayName` contributes `displayName`. `fixed` entries are not in it. When the mask names nothing, as when only a file changes, the parameter is left out.
 - A `json` property may be written into such a document.
 
+### A file sent in chunks
+
+Status: **Proposed**, written 2026-12-06 (round 74), built offline and not run against Roblox. Roblox's guide limits one upload call to 20 MB. A file larger than that goes through five EXPERIMENTAL calls: one that starts the upload and names the pre-signed storage URLs, one `PUT` of each chunk's bytes to its URL, one call per chunk that records the `ETag` the storage answered with, one that completes the upload and answers the operation to wait for, and one that aborts. A `chunked` block on `create` or an update target says how; the target must be `body: multipart` and have a `wait` (the completion answers the same operation the one call would), and `remove` may not have it.
+
+```yaml
+create:
+  op: POST apis/assets/v1/assets
+  body: multipart
+  chunked:
+    above: 20000000          # a file of more bytes than this goes in chunks
+    chunk-size: 16777216     # the most bytes in one chunk
+    start:
+      op: POST apis/assets/v1/assets:multipartUpload
+      form-field: request    # the form field of the ordinary call whose document is the start body's `asset`
+      asset: /asset
+      content-type: /file/contentType
+      size: /file/filesize
+      md5: /file/md5Checksum
+      md5-encoding: base64
+      chunk-plan: /file/chunkPlan
+      operation: /operationPath
+      operation-prefix: operations/
+      urls: /uploadUrls
+    url: { verb: /httpVerb, url: /url, chunk: /chunkNum, offset: /contentStart, length: /contentLength, expires: /expirationTimeMs }
+    chunk-done: { op: POST apis/assets/v1/operations/{operationId}:multipartUploadChunkComplete, param: operationId, chunk: /chunkNum, etag: /eTag }
+    done: { op: POST apis/assets/v1/operations/{operationId}:multipartUploadComplete, param: operationId }
+    abort: { op: DELETE apis/assets/v1/operations/{operationId}:multipartUpload, param: operationId }
+```
+
+- `above` (a whole number of bytes, 0 or more) and `chunk-size` (1 or more) are required. 20 MB is read as 10^6 bytes, the smaller reading, so a file Roblox would take in one call may still go in chunks, and no file Roblox would refuse goes in one. 16 MiB is rollout's choice; the document states no chunk size. The plan is full chunks and what is left, and refuses an empty file and a plan of more than 10,000 chunks (rollout's own guard).
+- `start.op` is the call that starts the upload. Its body is made of the places `asset` (the ordinary request's document, whole: every property written to the form field `form-field` and every `fixed` entry, the price guard included), `content-type`, `size`, `md5` and `chunk-plan` (a list of each chunk's length). `md5` and `md5-encoding` go together; `md5-encoding` is `base64` (the default in the definition) or `hex`, because the document does not say which. The checksum is the MD5 of the whole file, read in blocks along with the SHA-256 state records.
+- The answer: `operation` is the operation's path (with the `operation-prefix` taken off when it is there) and `urls` a list; in each element `verb`, `url`, `chunk`, `offset` and `length` are required and `expires` is optional and only quoted in a refusal. Numbers may be text or numbers.
+- `chunk-done` takes the chunk's own number (`chunk`, as the URL named it) and the `ETag` header exactly as the storage sent it (`etag`); `done` takes no body, and its answer is what `wait` reads.
+- Every pointer names a field: not the whole body, not a position in a list. The places of the start body may not overlap or nest, and neither may `chunk` and `etag`.
+- **What loading refuses**, with its location under `<target>.chunked`: a missing or unknown key; `above` or `chunk-size` that is not a whole number of bytes; `md5` without `md5-encoding` and the reverse, or an encoding other than `base64` and `hex`; a pointer that is empty or has a list position; two places that overlap; and, at `<target>.chunked`, `chunked` with a body that is not `multipart`, a target with no `wait`, and `chunked` on `remove` (`chunked is only allowed on create and an update target`).
+- **The storage request.** A chunk is sent by `PUT` to the URL as given, with no header at all: no API key, cookie, CSRF token or authorization, and not even a content type. It is sent only to an `https://` URL and only with `PUT`, it follows no redirect, and an error never quotes the signed URL. This is the code path of the `rollout-client` crate's `storage` module, which is given only the HTTP sender.
+- **What apply refuses.** Before any chunk is sent every URL is judged. The reason, after `<start op>: `: `the answer gave no upload URLs`; `the upload URL for chunk N is not an https:// URL, and rollout sends a chunk only to one`; `... names the verb V, and rollout sends a chunk only with PUT`; `... names no verb, ...`; `the answer gave two upload URLs for chunk N`; `the answer gave K upload URLs for a file sent as M chunks`; `the upload URLs do not tile the file: chunk N starts at byte X where byte Y should start`; `the upload URLs do not match the chunk plan: chunk N is L bytes where the plan sent has P`; `upload URL I of the answer has no usable <field> (<pointer>)`; and `the answer named no operation at <pointer>, so the upload cannot be continued`. During the upload: `chunk N of M was refused by the storage: HTTP S (the upload URL's <expires pointer> was V)` (an expired URL shows here), `chunk N of M: the storage answered without an ETag header, which the call that records the chunk needs`, and `chunk N of M could not be sent: <error>`. Each of these, and a record or a completion that Roblox refuses or whose outcome is unknown, sends the abort once and records nothing in state; the abort failing is a warning. **Once the completion is accepted no abort is sent**: the upload is complete on the storage's side and Roblox documents nothing about aborting it. A failure from then on (the poll fails or times out, or the operation reports an error) is the ordinary upload's wait failure, with the same reason and fate: for a create, one that may have been made is left pending with the adoption hint as the one call's is; for an update, the next plan reads what happened. An upload whose start call was refused, or named no operation, has nothing to abort.
+- **A content-only update.** An update target's start call (`PATCH` with the asset's ID in its path) carries no mask. The body names only the asset (`{"assetId": ...}`) and the file's facts. When the plan also changes other properties, the ordinary update is made first, without the file, then the chunked one; when it changes only the file, only the chunked one. `refused-when` still limits the file to a Model or a Place.
+- **The plan** says a file will go in chunks and that the calls are EXPERIMENTAL (the change's note, also in `--json`). **Doctor** asks for no new scope: the five operations are under `asset:write`, which an asset project already needs.
+- **The contract** reports `bad-chunked` at `<target>.chunked.<part>` for a target without a multipart form, a wait or a file property written to it, for a form field the target writes nothing to, for a `chunk-done` or `done` that is not a `POST` or an `abort` that is not a `DELETE`, and for a `wait.operation` pointer the completion's answer does not have; `unknown-operation`, `unknown-write-pointer`, `unknown-pointer` and `unknown-parameter` as for any call.
+- A project lowers `above` and `chunk-size` with a patch file to try the path on a small file.
+
 ### Kinds rollout cannot list
 
 Some resources cannot be enumerated for an experience: an asset belongs to its creator, and Roblox offers no dependable list of them. Such a kind has no `list`.
@@ -2238,6 +2280,7 @@ The rules behind all three:
 - `confirmed-by` is a pointer with one `$id` segment in the answer of a `remove` call, to a boolean (`unknown-pointer` and `flag-not-boolean` at `remove.confirmed-by`); loading refuses it elsewhere;
 - `replace-after-listed` is on `create` of a kind with a `list`, a `remove` call and an ID that is not its label (`bad-write` at `create.replace-after-listed`; loading refuses it on any other target); `approved-when` is with it, and its pointer, like that of `warn-when` on `remove`, is a field of the list's row (`bad-write` at `create.approved-when`, `unknown-pointer` at `create.approved-when.at` and `remove.warn-when.at`);
 - a `file` property may fill a form field the spec types as a list of binary parts, and a property that is not a file may not (`bad-write` at `properties.<p>.write`);
+- a `chunked` block is on a multipart target with a `wait` and a file property written to it, names a form field the target writes, has its `chunk-done` and `done` as `POST` and its `abort` as `DELETE`, and every pointer in the start body, the answer and the chunk record in the schema of that call (`bad-chunked` at `<target>.chunked.<part>`, `unknown-write-pointer`, `unknown-pointer`); see "A file sent in chunks";
 - `after-changes` is on an update target, and not with `after-all` or `even-if-unsaved` (`bad-write` at `<target>.after-changes`); `starts-as` is on `create` and names properties the kind reads, with values they can have (`bad-starts-as` at `create.starts-as.<property>`, `bad-write` at `<target>.starts-as`); an `unknown-when` has `failed`, and its `at` is in the poll's response (`bad-wait` at `<target>.wait.unknown-when` and `.at`);
 - a condition's sentence uses no brace but `{found}` (`bad-guard` at `only-when[<i>].text`, `update.<target>.only-when[<i>].text`); `moves-on` lists two steps at least, each value once and each a value of its property, on a property with a `read` (`bad-guard` at `properties.<p>.moves-on`); `forget-when` names a property the kind reads, a value it can have, and a text, in a kind with a `remove` call and no `recreate` property (`bad-guard` at `forget-when.property`, `.is`, `.text`, `forget-when`); `held-when-changed` and `when-left-out` belong to a value for a call that has a `read` and is `optional`, and a `translate.publishes` has pointers that name a field (`bad-input` at `properties.<p>.held-when-changed`, `.when-left-out`, `.translate.publishes.key`, `.value`);
 - an `only-when` on an update target names a property of the kind with a `read` (`bad-guard` at `update.<target>.only-when[<i>].property`); a value for a call (`input-for`) belongs to a property that chooses a call, is written to a call it chooses, and a `translate` reads `json` properties of the kind (`bad-input`);

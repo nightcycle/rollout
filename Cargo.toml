@@ -30,6 +30,8 @@ percent-encoding = "2"
 clap = { version = "4", features = ["derive"] }
 dotenvy = "0.15"
 sha2 = "0.10"
+# The MD5 checksum the chunked asset upload sends (docs/11). A checksum Roblox's call takes, not cryptography for secrecy.
+md-5 = "0.10"
 serde_yaml_ng = "0.10"
 crypto_box = { version = "0.9", features = ["seal"] }
 base64 = "0.22"

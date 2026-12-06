@@ -6047,6 +6047,20 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
         self.reported_failure = None;
         // A write may change what a table lists, so a listing made before it is no longer the one to trust.
         self.table_reads.clear();
+        // A file that goes in chunks ("A file sent in chunks" in `docs/13`). An update that also changes something the
+        // chunked update cannot carry makes the ordinary update first, without the file.
+        let chunking = self.chunking(call);
+        if let Some(chunking) = &chunking
+            && let Some(ordinary) = chunking.ordinary_first(call)
+        {
+            match Box::pin(self.send_tolerating(&ordinary, tolerate)).await {
+                Sent::Made(..) => {}
+                other => return other,
+            }
+            self.late_create_id = None;
+            self.reported_failure = None;
+            self.table_reads.clear();
+        }
         let options = &self.input.options;
         if matches!(call.body, WriteBody::Raw { .. }) && !options.publish {
             return Sent::NotMade(PUBLISH_REASON.to_owned());
@@ -6079,9 +6093,21 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
         if self.out_of_time {
             return Sent::Failed(OUT_OF_TIME.to_owned(), None, Fate::NotSent);
         }
-        let (body, hashes) = match self.prepare(call) {
-            Ok(prepared) => prepared,
-            Err(message) => return Sent::Failed(message, None, Fate::NotSent),
+        // A file that goes in chunks is read a piece at a time, so it is not read whole here: its size, hash and checksum
+        // are taken by reading it through once, and it must still be the file the plan saw.
+        let (body, hashes, in_chunks) = match &chunking {
+            Some(chunking) => match self.chunk_facts(call, chunking) {
+                Ok(facts) => (
+                    CallBody::None,
+                    vec![(chunking.part.property.clone(), facts.sha256.clone())],
+                    Some(facts),
+                ),
+                Err(message) => return Sent::Failed(message, None, Fate::NotSent),
+            },
+            None => match self.prepare(call) {
+                Ok((body, hashes)) => (body, hashes, None),
+                Err(message) => return Sent::Failed(message, None, Fate::NotSent),
+            },
         };
         // The first write of a run is preceded by a save with the serial raised, so that every
         // other plan made from the version before it is refused, however far this run gets. A
@@ -6113,6 +6139,9 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
                 return Sent::Failed(OUT_OF_TIME.to_owned(), None, Fate::NotSent);
             }
         };
+        if let (Some(chunking), Some(facts)) = (&chunking, in_chunks) {
+            return Box::pin(self.send_in_chunks(call, chunking, facts, hashes, tolerate)).await;
+        }
         match self.client.call(&call.op, &call.params, body, &held).await {
             Ok(outcome) if self.lease_ended() => {
                 // It was dispatched in time and came back too late: what it says is not trusted,
@@ -6139,45 +6168,62 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
                     },
                     None => outcome,
                 };
-                // A call can answer 200 and say in its body that it failed.
-                if let Some(pointer) = &call.failed
-                    && let Some(json) = &outcome.json
-                    && let Some(reason) = reported_failure(json, pointer)
-                {
-                    let said = format!(
-                        "{} answered successfully but reported a failure: {reason}",
-                        call.op
-                    );
-                    if !tolerate {
-                        return Sent::Failed(said, None, Fate::Unknown);
-                    }
-                    self.reported_failure = Some(said);
-                }
-                let identity = match (&call.identity_pointer, &outcome.json) {
-                    (Some(pointer), Some(json)) => {
-                        Reader::new(json, call.op.clone(), &mut self.warnings)
-                            .id(pointer)
-                            .known()
-                    }
-                    _ => None,
-                };
-                let files: Vec<PendingFile> = hashes
-                    .into_iter()
-                    .map(|(property, hash)| PendingFile {
-                        property,
-                        hash,
-                        identity: identity.clone(),
-                        live: LiveFile::Unread,
-                    })
-                    .collect();
-                Sent::Made(outcome, files, identity)
+                self.made(call, outcome, hashes, tolerate)
             }
+            Err(error) => self.failure_of(error),
+        }
+    }
+
+    /// A call that was made and, with its `wait`, finished: what it reported inside the success, the identity it gave,
+    /// and the files it uploaded.
+    fn made(
+        &mut self,
+        call: &WriteCall,
+        outcome: CallOutcome,
+        hashes: Vec<(String, String)>,
+        tolerate: bool,
+    ) -> Sent {
+        // A call can answer 200 and say in its body that it failed.
+        if let Some(pointer) = &call.failed
+            && let Some(json) = &outcome.json
+            && let Some(reason) = reported_failure(json, pointer)
+        {
+            let said = format!(
+                "{} answered successfully but reported a failure: {reason}",
+                call.op
+            );
+            if !tolerate {
+                return Sent::Failed(said, None, Fate::Unknown);
+            }
+            self.reported_failure = Some(said);
+        }
+        let identity = match (&call.identity_pointer, &outcome.json) {
+            (Some(pointer), Some(json)) => Reader::new(json, call.op.clone(), &mut self.warnings)
+                .id(pointer)
+                .known(),
+            _ => None,
+        };
+        let files: Vec<PendingFile> = hashes
+            .into_iter()
+            .map(|(property, hash)| PendingFile {
+                property,
+                hash,
+                identity: identity.clone(),
+                live: LiveFile::Unread,
+            })
+            .collect();
+        Sent::Made(outcome, files, identity)
+    }
+
+    /// What a call that failed came to.
+    fn failure_of(&mut self, error: ClientError) -> Sent {
+        match error {
             // Nothing was sent: no credential can make this call, which the plan said.
-            Err(ClientError::NeedsCredential { reason, .. }) => Sent::NotMade(reason),
+            ClientError::NeedsCredential { reason, .. } => Sent::NotMade(reason),
             // The lease ran out while the sender was retrying or waiting: what it sent before that
             // may have been acted on (a transport error, a 5xx), or was only refused, or nothing
             // was sent. Nothing more is sent by this run.
-            Err(error) if error.ran_out_of_time().is_some() => {
+            error if error.ran_out_of_time().is_some() => {
                 let fate = if error.ran_out_of_time() == Some(true) {
                     Fate::Unknown
                 } else {
@@ -6190,7 +6236,7 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
                 };
                 Sent::Failed(format!("{error}. {reason}"), None, fate)
             }
-            Err(error) => {
+            error => {
                 let (status, fate) = match &error {
                     // A 4xx is Roblox refusing the request; a request that timed out (408) says
                     // nothing of what became of it.
@@ -7415,6 +7461,8 @@ fn sha256_hex(data: &[u8]) -> String {
         .map(|b| format!("{b:02x}"))
         .collect()
 }
+
+mod chunked;
 
 #[cfg(test)]
 mod tests;

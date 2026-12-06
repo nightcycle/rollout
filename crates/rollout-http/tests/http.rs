@@ -884,6 +884,7 @@ async fn fake_transport_records_requests_and_errors_when_empty() {
         body: Some(Body::Json(json!({"name": "My Game"}))),
         idempotent: true,
         rate_limit_key: Some("universes.patch".to_owned()),
+        no_redirects: false,
     };
 
     let resp = transport.send(&req).await.unwrap();

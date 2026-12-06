@@ -1715,6 +1715,7 @@ async fn plan_existing<T: Transport, C: Clock>(
         );
     }
     note_missing_credentials(client, definition, &mut changes, replacing);
+    note_chunked(definition, input.project_dir, &mut changes, replacing);
     let action = if changes.is_empty() {
         Action::None
     } else if replacing {
@@ -2110,6 +2111,61 @@ fn note_missing_credentials<T: Transport, C: Clock>(
                 break;
             }
         }
+    }
+}
+
+/// Adds a note to each change of a file that apply will send in chunks, through Roblox's multipart upload ("A file sent in
+/// chunks" in `docs/13`): the file has more bytes than the `above` of the call that writes it. The upload is EXPERIMENTAL
+/// in Roblox's document, and the note says so. A file that cannot be measured is left alone: the plan has read it
+/// already, and says what is wrong with it elsewhere.
+fn note_chunked(
+    definition: &Definition,
+    project_dir: &Path,
+    changes: &mut [PropertyChange],
+    creating: bool,
+) {
+    for change in changes.iter_mut() {
+        let Some(property) = definition.property(&change.name) else {
+            continue;
+        };
+        let Value::String(path) = &change.to else {
+            continue;
+        };
+        if !is_file(property) {
+            continue;
+        }
+        let made_by_create = creating && property.write.iter().any(|r| r.target == "create");
+        let chunked = if made_by_create {
+            definition.create.as_ref().and_then(|c| c.chunked.as_ref())
+        } else {
+            update_targets_for(definition, change)
+                .into_iter()
+                .find_map(|target| {
+                    definition
+                        .update
+                        .iter()
+                        .find(|(name, _)| *name == target)
+                        .and_then(|(_, def)| def.chunked.as_ref())
+                })
+        };
+        let Some(chunked) = chunked else {
+            continue;
+        };
+        let Ok(size) = std::fs::metadata(project_dir.join(path)).map(|m| m.len()) else {
+            continue;
+        };
+        if size <= chunked.above {
+            continue;
+        }
+        let text = match rollout_resources::chunk_plan(size, chunked.chunk_size) {
+            Ok(plan) => format!(
+                "sent in {} chunks of up to {} bytes (Roblox's multipart upload, EXPERIMENTAL)",
+                plan.len(),
+                chunked.chunk_size
+            ),
+            Err(reason) => format!("cannot be sent in chunks: {reason}"),
+        };
+        add_note(change, &text);
     }
 }
 
@@ -2534,6 +2590,7 @@ fn plan_create<T: Transport, C: Clock>(
     let after = judge_after_create(definition, address, desired);
     changes.retain(|change| !after.leave_out.contains(&change.name));
     note_missing_credentials(client, definition, &mut changes, !carries_nothing);
+    note_chunked(definition, input.project_dir, &mut changes, true);
     Ok(ResourcePlan {
         address: address.to_owned(),
         kind: definition.kind.clone(),
