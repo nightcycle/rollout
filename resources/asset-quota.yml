@@ -30,6 +30,10 @@
 # leaves out a zero); a quota that is in use has not been read. Either way a field that is missing is not set, so
 # both are `omitted-when-unset`: no warning. `usage` and `capacity` are text in the document (int64 values written
 # as text), and are kept as text.
+#
+# Read again live on 2026-12-06 with this definition (the sandbox owner, read only): the plan showed all six, with
+# these IDs and labels, no warning and nothing unknown. So `quotaType`, `assetType`, `capacity` and `period` are
+# `probed`; `usage` and `usageResetTime` have not been seen with a value and stay `documented`.
 kind: assetQuota
 section: assetQuotas
 parent: experience
@@ -63,6 +67,7 @@ observed: { show: 20, on-request: true }
 properties:
   quotaType:
     type: enum
+    verified: probed
     read: item:/quotaType
     read-only: true
     values:
@@ -71,6 +76,7 @@ properties:
       - { name: rateLimitCreatorStoreDistribute, wire: RATE_LIMIT_CREATOR_STORE_DISTRIBUTE }
   assetType:
     type: enum
+    verified: probed
     read: item:/assetType
     read-only: true
     values:
@@ -147,10 +153,12 @@ properties:
     read-only: true
   capacity:
     type: string
+    verified: probed
     read: item:/capacity
     read-only: true
   period:
     type: enum
+    verified: probed
     read: item:/period
     read-only: true
     values:

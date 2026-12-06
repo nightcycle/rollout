@@ -53,7 +53,7 @@ Three phrases recur in the notes:
 
 These tables are generated from the definitions in `resources/`. The marks follow the legend above: ✅ works with an API key or with no credential, 🍪 needs a `.ROBLOSECURITY` cookie, and ❌ is not available. **Checked** says how far each property has been proven: `documented` means it matches Roblox's document and has not been run, `probed` means the read has been run against Roblox, and `verified` means a full round trip has been run. A level followed by `in doubt` marks a write that Roblox's document, or a read of the live API, gives a reason to think will be refused, and that no live write has settled; the list at the end of the tables says why.
 
-40 kinds, 335 properties: 219 documented, 32 probed, 84 verified, 31 in doubt.
+40 kinds, 335 properties: 215 documented, 36 probed, 84 verified, 31 in doubt.
 
 #### `experience`
 
@@ -663,11 +663,11 @@ Can be listed. Reported only, and read only when asked for: rollout reads these 
 
 | Property | Type | Import | Read | Write | Checked |
 |---|---|---|---|---|---|
-| `quotaType` | enum | ❌ | ✅ | ❌ | documented |
-| `assetType` | enum | ❌ | ✅ | ❌ | documented |
+| `quotaType` | enum | ❌ | ✅ | ❌ | probed |
+| `assetType` | enum | ❌ | ✅ | ❌ | probed |
 | `usage` | string | ❌ | ✅ | ❌ | documented |
-| `capacity` | string | ❌ | ✅ | ❌ | documented |
-| `period` | enum | ❌ | ✅ | ❌ | documented |
+| `capacity` | string | ❌ | ✅ | ❌ | probed |
+| `period` | enum | ❌ | ✅ | ❌ | probed |
 | `usageResetTime` | string | ❌ | ✅ | ❌ | documented |
 
 **Write-only.** `secrets.value` is sealed: Roblox never returns the value, so it is never read, compared or imported. It is encrypted with the experience's public key and sent when the item is created, and afterwards only when `--rewrite` names it.
