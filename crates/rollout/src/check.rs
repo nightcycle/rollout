@@ -551,7 +551,7 @@ async fn check<T: Transport, C: Clock>(
     let project_reads = match project.as_ref().zip(resolved.as_ref()) {
         Some((project, resolved)) => Some(ProjectReads {
             sections: environment
-                .map(|environment| resolved.project.resolved_sections(environment))
+                .map(|environment| resolved.project.resolved_sections(&environment.name))
                 .ok_or_else(|| "no project environment selected; pass --env".to_owned()),
             // A list made for each item of the parent needs the parent's IDs, which only state holds.
             state: if definitions.iter().any(|definition| {

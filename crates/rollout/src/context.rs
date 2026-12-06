@@ -152,7 +152,14 @@ pub(crate) async fn build_context<T: Transport, C: Clock>(
         section_includes,
     } = fragments;
     notes.extend(others.note());
-    let sections = resolved.resolved_sections(&environment);
+    // From here the context holds the environment of the resolved project: its overrides have each `$json` replaced
+    // by what its file holds, and everything that plans, applies or reports reads them so. Import's write-back reads
+    // the overrides as `rollout.yml` writes them from the project it loaded, not from here.
+    let environment = resolved
+        .environment(&environment.name)
+        .cloned()
+        .unwrap_or(environment);
+    let sections = resolved.resolved_sections(&environment.name);
     let other_tables = others.tables;
     let unknown_tables = others.unknown;
 

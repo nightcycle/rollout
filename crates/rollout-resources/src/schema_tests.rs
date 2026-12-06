@@ -692,3 +692,58 @@ fn the_json_form_names_a_path_as_text_and_nothing_else() {
     assert!(!validate(form, &json!({ "$json": "a.json", "other": 1 })).is_empty());
     assert!(!validate(form, &json!({})).is_empty());
 }
+
+#[test]
+fn a_json_property_refuses_a_map_with_json_that_the_loader_refuses() {
+    // The loader refuses a `$json` that is not text, and one with another key beside it.
+    for text in [
+        "dashboards:\n  overview:\n    document: { $json: 5 }\n",
+        "dashboards:\n  overview:\n    document: { $json: \"x.json\", other: 1 }\n",
+        "dashboards:\n  overview:\n    document: { other: 1, $json: \"x.json\" }\n",
+        "dashboards:\n  overview:\n    document: { $json: { a: 1 } }\n",
+        "configs:\n  InExperienceConfig:\n    entries: { $json: 5 }\n",
+        "configs:\n  InExperienceConfig:\n    entries: { $json: \"x.json\", other: 1 }\n",
+    ] {
+        let errors = errors_of(&format!("{ENV}{text}"));
+        assert!(!errors.is_empty(), "{text} was accepted");
+    }
+    refuses(
+        &format!(
+            "{ENV}dashboards:\n  overview:\n    document: {{ $json: \"x.json\", other: 1 }}\n"
+        ),
+        "document",
+    );
+    refuses(
+        "environments:\n  production:\n    universe: 5678901234\n    overrides:\n      dashboards:\n        overview:\n          document: { $json: 5 }\n",
+        "document",
+    );
+}
+
+#[test]
+fn a_json_property_still_accepts_every_value_the_loader_accepts() {
+    accepts(&format!(
+        "{ENV}dashboards:\n  overview:\n    document: {{ $json: \"x.json\" }}\n"
+    ));
+    for value in [
+        "{ schemaVersion: 1 }",
+        "{}",
+        "[1, 2]",
+        "[]",
+        "\"text\"",
+        "7",
+        "true",
+        "{ nested: { $json: 5 } }",
+    ] {
+        accepts(&format!(
+            "{ENV}dashboards:\n  overview:\n    document: {value}\n"
+        ));
+    }
+    accepts(&format!(
+        "{ENV}configs:\n  InExperienceConfig:\n    entries: {{ a: b }}\n    conditionalRules:\n      rules: {{ $json: r.json }}\n"
+    ));
+    let dashboard = fragment("dashboard.schema.json");
+    assert!(validate(&dashboard, &yaml("document: { $json: one.json }\n")).is_empty());
+    assert!(validate(&dashboard, &yaml("document: { schemaVersion: 1 }\n")).is_empty());
+    assert!(!validate(&dashboard, &yaml("document: { $json: 5 }\n")).is_empty());
+    assert!(!validate(&dashboard, &yaml("document: { $json: a, other: 1 }\n")).is_empty());
+}

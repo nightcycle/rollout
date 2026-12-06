@@ -2639,6 +2639,41 @@ fn an_import_keeps_the_schema_line_of_the_file_it_rewrites_byte_for_byte_as_the_
 }
 
 #[test]
+fn an_import_keeps_the_schema_line_that_follows_a_byte_order_mark_and_writes_no_mark() {
+    let line = "# yaml-language-server: $schema=./rollout.schema.json";
+    let saved = written_by_an_import_over(&format!("\u{FEFF}{line}\n# another comment\n"));
+    assert!(saved.starts_with(&format!("{line}\n")), "{saved}");
+    assert!(!saved.contains('\u{FEFF}'), "{saved}");
+    assert!(!saved.contains("another comment"), "{saved}");
+    assert_eq!(saved.matches("yaml-language-server").count(), 1, "{saved}");
+    // A mark before a first line that is no schema line gives none.
+    let saved = written_by_an_import_over("\u{FEFF}# my notes\n");
+    assert!(!saved.contains("yaml-language-server"), "{saved}");
+    assert!(!saved.contains('\u{FEFF}'), "{saved}");
+}
+
+#[test]
+fn an_import_ends_the_kept_schema_line_with_a_line_feed_when_the_file_used_crlf() {
+    let line = "# yaml-language-server: $schema=./rollout.schema.json";
+    for head in [
+        format!("{line}\r\n# another comment\r\n"),
+        format!("\u{FEFF}{line}\r\n# another comment\r\n"),
+        format!("{line}\r\n"),
+    ] {
+        let saved = written_by_an_import_over(&head);
+        assert!(
+            saved.starts_with(&format!("{line}\nenvironments:")),
+            "{saved:?}"
+        );
+        assert!(!saved.contains('\r'), "{saved:?}");
+        assert!(!saved.starts_with('\u{FEFF}'), "{saved:?}");
+    }
+    // A file that used LF is as it was.
+    let saved = written_by_an_import_over(&format!("{line}\n"));
+    assert!(saved.starts_with(&format!("{line}\n")), "{saved:?}");
+}
+
+#[test]
 fn an_import_adds_no_schema_line_to_a_file_that_has_none() {
     let saved = written_by_an_import_over("# my notes\n");
     assert!(!saved.contains("yaml-language-server"), "{saved}");

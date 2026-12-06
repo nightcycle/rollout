@@ -330,7 +330,7 @@ async fn a_decals_file_refusal_names_the_way_out_with_the_address_and_id() {
         json!({"assets": {"thing": {"type": "decal", "name": "Thing", "file": "thing.png"}}});
     let error = planned(&env, project, &state).await.unwrap_err();
     let (_, message) = invalid(error);
-    let sentence = "If the project's file is already the content Roblox has for this item (after `rollout import`, or for an item adopted with `rollout state bind`), record it as the item's own with `rollout state bind assets.thing 555 --file-is-current`: the next plan then has no change, and nothing is uploaded.";
+    let sentence = "If the project's file is already the content Roblox has for this item (after `rollout import`, or for an item adopted with `rollout state bind`), record it as the item's own with `rollout state bind --env <this environment> assets.thing 555 --file-is-current`: the next plan then has no change, and nothing is uploaded.";
     assert!(message.ends_with(sentence), "{message}");
     let source = message.find("documented:").unwrap();
     let reason = message
@@ -376,7 +376,9 @@ async fn a_moved_revision_is_refused_with_the_way_out_too() {
     .unwrap_err();
     let (_, message) = invalid(error);
     assert!(
-        message.contains("rollout state bind assets.thing 555 --file-is-current"),
+        message.contains(
+            "rollout state bind --env <this environment> assets.thing 555 --file-is-current"
+        ),
         "{message}"
     );
 }
@@ -485,4 +487,91 @@ fn a_json_on_a_name_that_is_no_group_keeps_the_old_message() {
     .unwrap_err();
     let (_, message) = invalid(error);
     assert!(message.starts_with("unknown property;"), "{message}");
+}
+
+// ------------------------------------------------------------------------------------------ round 65
+
+/// The way-out sentence the engine gives a refusal of a bound item's file: the command stands for the environment with
+/// a phrase that the command which prints the message fills in.
+fn way_out(address: &str, id: &str) -> String {
+    format!(
+        " If the project's file is already the content Roblox has for this item (after `rollout import`, or for an item adopted with `rollout state bind`), record it as the item's own with `rollout state bind --env <this environment> {address} {id} --file-is-current`: the next plan then has no change, and nothing is uploaded."
+    )
+}
+
+/// A bound item's update whose file has an extension outside the table stops on the extension refusal, which names the
+/// way out too, with the environment the command needs.
+#[tokio::test]
+async fn the_extension_refusal_of_a_bound_items_update_names_the_way_out() {
+    let env = Env::new("r65-gif-update");
+    env.file("thing.gif", b"new bytes");
+    env.get(READ_555, asset_read("Decal", "1"));
+    let state = recorded(b"old bytes", "1");
+    let error = planned(
+        &env,
+        json!({"assets": {"thing": {"type": "decal", "name": "Thing", "file": "thing.gif"}}}),
+        &state,
+    )
+    .await
+    .unwrap_err();
+    let (location, message) = invalid(error);
+    assert_eq!(location, "assets.thing.file");
+    assert!(
+        message.starts_with(
+            "the file of `file`: thing.gif has the extension .gif, and Roblox accepts only "
+        ),
+        "{message}"
+    );
+    assert!(
+        message.ends_with(&way_out("assets.thing", "555")),
+        "{message}"
+    );
+    assert!(env.writes().is_empty());
+}
+
+/// A label bound to an item whose file was never recorded (a bind without `--file-is-current`) has the same way out.
+#[tokio::test]
+async fn the_extension_refusal_of_a_bound_item_with_no_file_record_names_the_way_out() {
+    let env = Env::new("r65-gif-unrecorded");
+    env.file("thing.gif", b"bytes");
+    env.get(READ_555, asset_read("Decal", "1"));
+    let mut state = State::new();
+    state.bind("assets.thing", "555");
+    let error = planned(
+        &env,
+        json!({"assets": {"thing": {"type": "decal", "name": "Thing", "file": "thing.gif"}}}),
+        &state,
+    )
+    .await
+    .unwrap_err();
+    let (_, message) = invalid(error);
+    assert!(
+        message.contains("thing.gif has the extension .gif"),
+        "{message}"
+    );
+    assert!(
+        message.ends_with(&way_out("assets.thing", "555")),
+        "{message}"
+    );
+}
+
+/// A create has no ID, so the extension refusal of a create has no way out.
+#[tokio::test]
+async fn the_extension_refusal_of_a_create_has_no_way_out() {
+    let env = Env::new("r65-gif-create");
+    env.file("thing.gif", b"bytes");
+    let error = planned(
+        &env,
+        json!({"assets": {"thing": {"type": "decal", "name": "Thing", "file": "thing.gif"}}}),
+        &State::new(),
+    )
+    .await
+    .unwrap_err();
+    let (_, message) = invalid(error);
+    assert!(
+        message.contains("thing.gif has the extension .gif"),
+        "{message}"
+    );
+    assert!(!message.contains("--file-is-current"), "{message}");
+    assert!(!message.contains("state bind"), "{message}");
 }

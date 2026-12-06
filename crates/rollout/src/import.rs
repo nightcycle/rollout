@@ -542,23 +542,22 @@ fn write_bytes_atomically(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
 
 /// The line import puts first in the `rollout.yml` it writes ("Editor support" in `docs/guide/project-file.md`). Import
 /// writes the file from data, so every comment of the old one is dropped; the schema line is the one comment that
-/// keeps the editor checking the file, so it is kept. A file that starts with such a line keeps that line, byte for
-/// byte; a file that does not gets none; a new file gets the line `rollout init` writes.
+/// keeps the editor checking the file, so it is kept. A file that starts with such a line (after a byte-order mark,
+/// when it has one) keeps that line's text; a file that does not gets none; a new file gets the line `rollout init`
+/// writes. The line is written as import writes everything else: UTF-8 with no byte-order mark, and the line ends in
+/// `\n` whatever ended it before (`\r\n` included).
 fn schema_line_for(before: Option<&[u8]>) -> String {
     let Some(before) = before else {
         return crate::init::SCHEMA_LINE.to_owned();
     };
+    let before = before.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(before);
     let end = before
         .iter()
         .position(|byte| *byte == b'\n')
-        .map_or(before.len(), |at| at + 1);
+        .unwrap_or(before.len());
     match std::str::from_utf8(&before[..end]) {
         Ok(line) if line.starts_with("# yaml-language-server:") => {
-            if line.ends_with('\n') {
-                line.to_owned()
-            } else {
-                format!("{line}\n")
-            }
+            format!("{}\n", line.strip_suffix('\r').unwrap_or(line))
         }
         _ => String::new(),
     }

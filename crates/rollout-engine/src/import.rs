@@ -2277,7 +2277,7 @@ pub fn import_overrides_over(
     (environment, written_overrides): (&Environment, Option<&Map<String, Value>>),
     result: &ImportResult,
 ) -> OverridesUpdate {
-    let resolved = project.resolved_sections(environment);
+    let resolved = project.resolved_sections(&environment.name);
     let mut root = Value::Object(written_overrides.cloned().unwrap_or_default());
     let mut written = Vec::new();
     let mut new_labels = Vec::new();

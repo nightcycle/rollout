@@ -102,7 +102,13 @@
             "string",
             "number",
             "boolean"
-          ]
+          ],
+          "not": {
+            "type": "object",
+            "required": [
+              "$json"
+            ]
+          }
         },
         {
           "$ref": "#/definitions/jsonFile"
@@ -119,7 +125,13 @@
             "string",
             "number",
             "boolean"
-          ]
+          ],
+          "not": {
+            "type": "object",
+            "required": [
+              "$json"
+            ]
+          }
         },
         {
           "$ref": "#/definitions/jsonFile"

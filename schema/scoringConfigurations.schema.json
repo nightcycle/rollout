@@ -92,7 +92,13 @@
         "description": "json (a whole value, never null).",
         "anyOf": [
           {
-            "type": "object"
+            "type": "object",
+            "not": {
+              "type": "object",
+              "required": [
+                "$json"
+              ]
+            }
           },
           {
             "$ref": "#/definitions/jsonFile"

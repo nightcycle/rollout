@@ -607,7 +607,7 @@ async fn an_import_binds_no_entry_while_other_environments_tables_are_unknown() 
         },
         &AdditionalImport {
             environment: "staging",
-            sections: &resolved.project.resolved_sections(&staging),
+            sections: &resolved.project.resolved_sections(&staging.name),
         },
     )
     .await
@@ -651,7 +651,7 @@ async fn a_replacement_and_a_removal_are_held_while_other_environments_tables_ar
     let mut state = State::new();
     state.bind("localizationEntries.play", &format!("{PROD_T}/Play//Play"));
     state.bind("localizationEntries.gone", &format!("{PROD_T}/Gone//Gone"));
-    let project = given.project.resolved_sections(&staging);
+    let project = given.project.resolved_sections(&staging.name);
 
     let env = Env::new();
     env.list(PROD_T, vec![live_entry("Play"), live_entry("Gone")]);
@@ -742,11 +742,11 @@ async fn group_hold(project_has_label: bool, bound: bool, own_group: bool) -> St
         .environment("staging")
         .cloned()
         .unwrap_or_else(|| panic!("no staging"));
-    let mut sections = project.resolved_sections(&staging);
+    let mut sections = project.resolved_sections(&staging.name);
     if !project_has_label {
         sections.remove("customSignals");
     } else if own_group {
-        sections = project.resolved_sections(&staging);
+        sections = project.resolved_sections(&staging.name);
         if let Some(Value::Object(items)) = sections.get_mut("customSignals")
             && let Some(Value::Object(item)) = items.get_mut("casual")
         {

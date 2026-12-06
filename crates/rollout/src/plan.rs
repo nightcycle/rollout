@@ -207,13 +207,18 @@ pub(crate) fn engine_message(
     origins: &rollout_engine::Origins,
     environment: &rollout_engine::Environment,
 ) -> String {
-    if let EngineError::Invalid { location, message } = error
-        && let Some(named) =
+    let text = match error {
+        EngineError::Invalid { location, message } => {
             crate::context::name_the_fragment(location, message, origins, environment)
-    {
-        return named;
-    }
-    error.to_string()
+                .unwrap_or_else(|| error.to_string())
+        }
+        other => other.to_string(),
+    };
+    // A command in the text that needs `--env` says which environment this run is for.
+    text.replace(
+        rollout_engine::THIS_ENVIRONMENT_FLAG,
+        &format!("--env {}", environment.name),
+    )
 }
 
 /// What the plan says to a job that applies unattended: what reading the project had to say, and each record of a

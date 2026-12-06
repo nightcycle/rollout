@@ -84,7 +84,11 @@ fn datastore_setting_round_trips_after_auth_before_sections() {
     assert!(saved.find("\nstate:").unwrap() < saved.find("\nexperience:").unwrap());
     assert_eq!(Project::from_yaml_str(&saved).unwrap(), project);
     for environment in &project.environments {
-        assert!(!project.resolved_sections(environment).contains_key("state"));
+        assert!(
+            !project
+                .resolved_sections(&environment.name)
+                .contains_key("state")
+        );
     }
 }
 
@@ -741,10 +745,10 @@ experience:
     let original_sections = project.sections.clone();
 
     let staging = project.environment("staging").unwrap();
-    assert_eq!(project.resolved_sections(staging), original_sections);
+    assert_eq!(project.resolved_sections(&staging.name), original_sections);
 
     let production = project.environment("production").unwrap();
-    let resolved = project.resolved_sections(production);
+    let resolved = project.resolved_sections(&production.name);
 
     let exp = resolved.get("experience").unwrap();
     assert_eq!(get_path(exp, "visibility"), Some(&json!("public")));

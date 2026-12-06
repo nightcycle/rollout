@@ -149,6 +149,12 @@
                 "type": "integer"
               }
             ]
+          },
+          "not": {
+            "type": "object",
+            "required": [
+              "$json"
+            ]
           }
         },
         {
@@ -166,7 +172,13 @@
             "string",
             "number",
             "boolean"
-          ]
+          ],
+          "not": {
+            "type": "object",
+            "required": [
+              "$json"
+            ]
+          }
         },
         {
           "$ref": "#/definitions/jsonFile"

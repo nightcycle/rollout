@@ -279,8 +279,11 @@ impl Project {
         self.environments.iter().find(|env| env.name == name)
     }
 
-    /// The sections with this environment's overrides applied.
-    pub fn resolved_sections(&self, environment: &Environment) -> Map<String, Value> {
+    /// The sections with the overrides of the environment of this name applied. The overrides are
+    /// this project's own, so a project whose `$json` files are read (see `resolve_includes`) merges
+    /// what its files hold, and no caller can hand it the overrides of another copy of the project.
+    /// A name that is none of the project's environments applies none.
+    pub fn resolved_sections(&self, environment: &str) -> Map<String, Value> {
         let mut sections = self.sections.clone();
         // The sections of the kinds the project asks to have read ride with the sections, so that `plan` and `import`,
         // which are given only these, see them; an environment's override of `observe` replaces the list.
@@ -290,7 +293,10 @@ impl Project {
                 Value::Array(self.observe.iter().cloned().map(Value::String).collect()),
             );
         }
-        if let Some(overrides) = &environment.overrides {
+        if let Some(overrides) = self
+            .environment(environment)
+            .and_then(|environment| environment.overrides.as_ref())
+        {
             merge_maps(&mut sections, overrides);
         }
         sections

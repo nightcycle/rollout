@@ -1056,7 +1056,7 @@ fn overrides_for_result(
             environment.overrides = Some(update.overrides.clone());
         }
     }
-    let resolved = after.resolved_sections(after.environment("staging").unwrap());
+    let resolved = after.resolved_sections("staging");
     (update, resolved)
 }
 

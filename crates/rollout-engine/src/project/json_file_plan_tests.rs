@@ -70,7 +70,7 @@ fn load(sections: &Value, files: &Files) -> ResolvedProject {
 
 fn sections_of(found: &ResolvedProject) -> Map<String, Value> {
     let production = found.project.environment("production").unwrap();
-    found.project.resolved_sections(production)
+    found.project.resolved_sections(&production.name)
 }
 
 /// A directory for the project: nothing here reads from it.

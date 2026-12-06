@@ -203,8 +203,8 @@ pub use other_tables::{
 };
 pub use plan::{
     Action, LiveFile, LockSeen, MoneyChange, Note, OrderPlan, Plan, PlanInput, PlannedUpload,
-    PropertyChange, ResourcePlan, Skipped, UnsettledCreate, file_sha256, money_changes, plan,
-    plan_for_apply, plan_guarded, plan_with, see_lock, spends_money,
+    PropertyChange, ResourcePlan, Skipped, THIS_ENVIRONMENT_FLAG, UnsettledCreate, file_sha256,
+    money_changes, plan, plan_for_apply, plan_guarded, plan_with, see_lock, spends_money,
 };
 pub use project::{
     AuthMode, ChosenFragment, DiskFiles, EntryKind, Environment, FoundBy, Head, INCLUDE_KEY,

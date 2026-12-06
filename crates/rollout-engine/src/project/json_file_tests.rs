@@ -336,12 +336,12 @@ dashboards:
     );
     // Merged as overrides are: the maps merge key by key.
     assert_eq!(
-        found.project.resolved_sections(staging)["dashboards"]["one"]["document"],
+        found.project.resolved_sections(&staging.name)["dashboards"]["one"]["document"],
         json!({"title": "staging", "keep": 1})
     );
     let production = found.project.environment("production").unwrap();
     assert_eq!(
-        found.project.resolved_sections(production)["dashboards"]["one"]["document"],
+        found.project.resolved_sections(&production.name)["dashboards"]["one"]["document"],
         json!({"title": "base", "keep": 1})
     );
     // The written project keeps the maps.
@@ -443,6 +443,124 @@ fn two_documents_in_one_file_are_not_json() {
     assert!(
         message.contains("not JSON: trailing characters"),
         "{message}"
+    );
+}
+
+#[test]
+fn a_key_written_twice_at_the_top_of_a_file_is_refused_and_named() {
+    let files = Bytes::text(&[(
+        "configs/in-experience.json",
+        "{\n  \"a\": 1,\n  \"b\": 2,\n  \"a\": 3\n}",
+    )]);
+    let message = error(CONFIG, &files);
+    assert!(
+        message.contains("configs.InExperienceConfig.entries.$json")
+            && message.contains("configs/in-experience.json: duplicate key `a`")
+            && message.contains("duplicate key `a` at line 4 column 5"),
+        "{message}"
+    );
+    assert!(!message.contains("not JSON"), "{message}");
+}
+
+#[test]
+fn a_key_written_twice_inside_a_nested_object_or_a_list_is_refused_and_named() {
+    for (text, key) in [
+        (r#"{"outer": {"inner": 1, "inner": 2}}"#, "inner"),
+        (r#"{"list": [{"x": 1}, {"y": 1, "y": 1}]}"#, "y"),
+        (r#"[{"k": null, "k": null}]"#, "k"),
+        (r#"{"deep": {"deeper": {"a": 1, "b": 2, "b": 2}}}"#, "b"),
+    ] {
+        let files = Bytes::text(&[("configs/in-experience.json", text)]);
+        let message = error(CONFIG, &files);
+        assert!(
+            message.contains(&format!("duplicate key `{key}`"))
+                && message.contains("at line 1 column"),
+            "{text}: {message}"
+        );
+    }
+}
+
+#[test]
+fn the_same_key_in_two_objects_is_no_duplicate_and_every_kind_of_value_is_read_as_it_was() {
+    let text = r#"{"a": {"x": 1}, "b": {"x": 2}, "list": [{"x": 1}, {"x": 2}], "n": [1, -2, 2.5, 1e3, null, true, false, "s"], "e": {}, "l": []}"#;
+    let files = Bytes::text(&[("configs/in-experience.json", text)]);
+    let found = resolved(CONFIG, &files);
+    assert_eq!(
+        found.project.sections["configs"]["InExperienceConfig"]["entries"],
+        serde_json::from_str::<Value>(text).unwrap()
+    );
+    // The order of the keys is the file's.
+    let keys: Vec<&String> = found.project.sections["configs"]["InExperienceConfig"]["entries"]
+        .as_object()
+        .unwrap()
+        .keys()
+        .collect();
+    assert_eq!(keys, ["a", "b", "list", "n", "e", "l"]);
+}
+
+#[test]
+fn a_key_written_twice_in_an_overrides_file_is_refused_too() {
+    let files = Bytes::text(&[("data/staging.json", r#"{"a": 1, "a": 2}"#)]);
+    let yaml = "\
+environments:
+  production:
+    universe: 100
+  staging:
+    universe: 200
+    overrides:
+      configs:
+        InExperienceConfig:
+          entries: { $json: data/staging.json }
+";
+    let lookup = |_: &str| None::<String>;
+    let message = Project::from_yaml_str(yaml)
+        .unwrap()
+        .resolve_includes(&rollout_resources::builtin().unwrap(), &files, &lookup)
+        .unwrap_err()
+        .to_string();
+    assert!(
+        message.contains("environments.staging.overrides.configs.InExperienceConfig.entries.$json")
+            && message.contains("data/staging.json: duplicate key `a`"),
+        "{message}"
+    );
+}
+
+#[test]
+fn resolved_sections_merge_the_projects_own_environment_by_name() {
+    let files = Bytes::text(&[("data/staging.json", r#"{"title": "staging"}"#)]);
+    let yaml = "\
+environments:
+  production:
+    universe: 100
+  staging:
+    universe: 200
+    overrides:
+      dashboards:
+        one:
+          document: { $json: data/staging.json }
+dashboards:
+  one:
+    document: { title: base, keep: 1 }
+";
+    let written = Project::from_yaml_str(yaml).unwrap();
+    let lookup = |_: &str| None::<String>;
+    let found = written
+        .resolve_includes(&rollout_resources::builtin().unwrap(), &files, &lookup)
+        .unwrap();
+    // By name, the resolved project merges what the file holds.
+    assert_eq!(
+        found.project.resolved_sections("staging")["dashboards"]["one"]["document"],
+        json!({"title": "staging", "keep": 1})
+    );
+    // The project as written merges its own override, the `$json` map, which nothing that plans may read.
+    assert_eq!(
+        written.resolved_sections("staging")["dashboards"]["one"]["document"],
+        json!({"title": "base", "keep": 1, "$json": "data/staging.json"})
+    );
+    // A name that is no environment's applies no overrides.
+    assert_eq!(
+        found.project.resolved_sections("nowhere")["dashboards"]["one"]["document"],
+        json!({"title": "base", "keep": 1})
     );
 }
 

@@ -52,6 +52,12 @@
               "string",
               "null"
             ]
+          },
+          "not": {
+            "type": "object",
+            "required": [
+              "$json"
+            ]
           }
         },
         {

@@ -290,7 +290,7 @@ impl Saving {
         let stored = self.store.stored().unwrap();
         let project = rollout_engine::Project::from_yaml_str(&self.dir.yml().unwrap()).unwrap();
         let environment = project.environment("production").unwrap().clone();
-        let sections = project.resolved_sections(&environment);
+        let sections = project.resolved_sections(&environment.name);
         let planned = runtime()
             .block_on(rollout_engine::plan(
                 &self.context.client,

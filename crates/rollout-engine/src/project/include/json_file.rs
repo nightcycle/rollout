@@ -205,10 +205,22 @@ impl JsonFiles<'_> {
         // A file saved by a Windows editor may start with a byte order mark, which is no part of
         // the document.
         let text = text.strip_prefix('\u{FEFF}').unwrap_or(text);
-        serde_json::from_str::<Value>(text).map_err(|error| {
-            // serde_json's own sentence ends with where: `... at line 3 column 3`.
-            invalid(location, format!("{path}: not JSON: {error}"))
-        })
+        serde_json::from_str::<Strict>(text)
+            .map(|Strict(value)| value)
+            .map_err(|error| {
+                // serde_json's own sentence ends with where: `... at line 3 column 3`. A key written twice is
+                // well-formed JSON, so it is not called malformed.
+                if error.classify() == serde_json::error::Category::Data {
+                    invalid(
+                        location,
+                        format!(
+                            "{path}: {error}, in an object of the file; a value that is published whole cannot take one of two, so write each key once"
+                        ),
+                    )
+                } else {
+                    invalid(location, format!("{path}: not JSON: {error}"))
+                }
+            })
     }
 }
 
@@ -226,5 +238,91 @@ fn type_of(kind: &PropertyKind) -> &'static str {
         PropertyKind::Enum { .. } => "enum",
         PropertyKind::Flags { .. } => "flags",
         PropertyKind::File { .. } => "file",
+    }
+}
+
+/// A JSON document read so that an object with a key twice is an error: `serde_json` keeps the last
+/// value of a repeated key, and a value that is published whole must not be a silent choice between
+/// two. The same value written in `rollout.yml` is refused by the YAML reader.
+struct Strict(Value);
+
+impl<'de> serde::Deserialize<'de> for Strict {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct Visit;
+
+        impl<'de> serde::de::Visitor<'de> for Visit {
+            type Value = Value;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("any JSON value")
+            }
+
+            fn visit_bool<E>(self, value: bool) -> Result<Value, E> {
+                Ok(Value::Bool(value))
+            }
+
+            fn visit_i64<E>(self, value: i64) -> Result<Value, E> {
+                Ok(Value::from(value))
+            }
+
+            fn visit_u64<E>(self, value: u64) -> Result<Value, E> {
+                Ok(Value::from(value))
+            }
+
+            fn visit_f64<E>(self, value: f64) -> Result<Value, E> {
+                Ok(Value::from(value))
+            }
+
+            fn visit_str<E>(self, value: &str) -> Result<Value, E> {
+                Ok(Value::String(value.to_owned()))
+            }
+
+            fn visit_string<E>(self, value: String) -> Result<Value, E> {
+                Ok(Value::String(value))
+            }
+
+            fn visit_none<E>(self) -> Result<Value, E> {
+                Ok(Value::Null)
+            }
+
+            fn visit_unit<E>(self) -> Result<Value, E> {
+                Ok(Value::Null)
+            }
+
+            fn visit_some<D: serde::Deserializer<'de>>(
+                self,
+                deserializer: D,
+            ) -> Result<Value, D::Error> {
+                serde::Deserialize::deserialize(deserializer).map(|Strict(value)| value)
+            }
+
+            fn visit_seq<A: serde::de::SeqAccess<'de>>(
+                self,
+                mut seq: A,
+            ) -> Result<Value, A::Error> {
+                let mut items = Vec::new();
+                while let Some(Strict(item)) = seq.next_element()? {
+                    items.push(item);
+                }
+                Ok(Value::Array(items))
+            }
+
+            fn visit_map<A: serde::de::MapAccess<'de>>(
+                self,
+                mut map: A,
+            ) -> Result<Value, A::Error> {
+                let mut object = serde_json::Map::new();
+                while let Some(key) = map.next_key::<String>()? {
+                    if object.contains_key(&key) {
+                        return Err(serde::de::Error::custom(format!("duplicate key `{key}`")));
+                    }
+                    let Strict(value) = map.next_value()?;
+                    object.insert(key, value);
+                }
+                Ok(Value::Object(object))
+            }
+        }
+
+        deserializer.deserialize_any(Visit).map(Strict)
     }
 }

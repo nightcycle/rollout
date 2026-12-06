@@ -827,7 +827,10 @@ fn check_sent(definitions: &[Definition], resources: &[ResourcePlan]) -> Result<
             {
                 return Err(EngineError::Invalid {
                     location: format!("{}.{name}", resource.address),
-                    message: format!("the file of `{name}`: {problem}"),
+                    message: format!(
+                        "the file of `{name}`: {problem}{}",
+                        file_way_out(property, resource).unwrap_or_default()
+                    ),
                 });
             }
             rollout_resources::check_desired(name, property, value).map_err(|message| {
@@ -898,18 +901,7 @@ fn refuse_sent(definitions: &[Definition], resources: &[ResourcePlan]) -> Result
                     refusal.reason,
                     refusal.source.describe()
                 );
-                // A file change is shown when the owner changed nothing too (a label bound without
-                // `--file-is-current`, a `revisionId` that moved, a re-import after state was lost), and the way out
-                // is to record the file as the item's own. A create has no ID, so it has no such way.
-                if is_file(property)
-                    && updating
-                    && let Some(id) = &resource.id
-                {
-                    message.push_str(&format!(
-                        " If the project's file is already the content Roblox has for this item (after `rollout import`, or for an item adopted with `rollout state bind`), record it as the item's own with `rollout state bind {} {id} --file-is-current`: the next plan then has no change, and nothing is uploaded.",
-                        resource.address
-                    ));
-                }
+                message.push_str(&file_way_out(property, resource).unwrap_or_default());
                 return Err(EngineError::Invalid {
                     location: format!("{}.{name}", resource.address),
                     message,
@@ -918,6 +910,24 @@ fn refuse_sent(definitions: &[Definition], resources: &[ResourcePlan]) -> Result
         }
     }
     Ok(())
+}
+
+/// What stands for the name of the environment in a message the engine writes for a command that needs `--env`: the
+/// plan does not know the name, and the command that prints the message puts it in.
+pub const THIS_ENVIRONMENT_FLAG: &str = "--env <this environment>";
+
+/// The sentence that follows a refusal of a file's change: the way out of it. A file change is shown when the owner
+/// changed nothing too (a label bound without `--file-is-current`, a `revisionId` that moved, a re-import after state
+/// was lost), and the way out is to record the file as the item's own. Only for a file, on an update, of an item
+/// bound to an ID: a create has no ID, so it has no such way.
+fn file_way_out(property: &PropertyDef, resource: &ResourcePlan) -> Option<String> {
+    let id = resource.id.as_ref()?;
+    (is_file(property) && resource.action == Action::Update).then(|| {
+        format!(
+            " If the project's file is already the content Roblox has for this item (after `rollout import`, or for an item adopted with `rollout state bind`), record it as the item's own with `rollout state bind {THIS_ENVIRONMENT_FLAG} {} {id} --file-is-current`: the next plan then has no change, and nothing is uploaded.",
+            resource.address
+        )
+    })
 }
 
 fn is_file(property: &PropertyDef) -> bool {

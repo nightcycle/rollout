@@ -436,4 +436,7 @@ mod thread_tests;
 mod observe_tests;
 
 #[cfg(test)]
+mod round65_tests;
+
+#[cfg(test)]
 mod outputs_tests;

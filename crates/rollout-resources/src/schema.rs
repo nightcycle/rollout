@@ -616,9 +616,18 @@ fn value_schema(property: &PropertyDef) -> Value {
             json!({ "type": "array", "items": { "enum": names } })
         }
         // A `json` property may also take its whole value from a file: `{ $json: <path> }`.
-        PropertyKind::Json => json!({
-            "anyOf": [json_value_schema(property), { "$ref": "#/definitions/jsonFile" }],
-        }),
+        // A map that has a `$json` key is that form and no other: the loader refuses `{ $json: 5 }` and a `$json`
+        // with another key beside it, so the inline branch refuses any map that has the key.
+        PropertyKind::Json => {
+            let mut inline = json_value_schema(property);
+            if let Value::Object(map) = &mut inline {
+                map.insert(
+                    "not".to_owned(),
+                    json!({ "type": "object", "required": ["$json"] }),
+                );
+            }
+            json!({ "anyOf": [inline, { "$ref": "#/definitions/jsonFile" }] })
+        }
     }
 }
 
