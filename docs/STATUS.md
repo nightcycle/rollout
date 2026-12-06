@@ -1,6 +1,6 @@
 # Status
 
-Last updated: 2026-12-05 19:28
+Last updated: 2026-12-05 20:22
 
 ## Progress
 
@@ -51,14 +51,16 @@ The live results are in `docs/09-verification.md`.
 
 | Work | Implementer | Milestone | Started |
 |---|---|---|---|
-| The 0.8.0 release: the pull request to `main`, CI, the tag, the release workflow, publishing, and Rokit | Claude (director) | M9 | 2026-12-05 19:28 |
+| The 0.8.0 release: pull request 18 merged and `v0.8.0` tagged; the release workflow, publishing, and Rokit | Claude (director) | M9 | 2026-12-05 19:28 |
+| The fifty-third reading: round 66 and the new pinned spec (`4107846`), before 0.8.1 | Claude Opus (reviewer) | M9 | 2026-12-05 20:21 |
 
 ## Next
 
-1. **0.8.0**, being released (the fifty-second reading found no blocker). Then round 66 for the reading's L1, L2 and L4 (`docs/09`), and 0.8.1.
-2. **M9's done-when test** (`docs/10`), never run as one piece: someone new installs 0.8.0 with Rokit, imports the sandbox and gets a plan with no changes, from the guide alone.
-3. **`docs/14` row 15**: chunked uploads (the JSON-file half is round 63, built). And rank 1, the asset quota report, which needs a way to give a definition the user's ID (`docs/14` §12).
-4. A dashboard, when one made in Creator Hub exists on the sandbox to import.
+1. **0.8.0**, being released. Then M9's done-when test: a new-user agent's script, from the guide alone, run through Rokit on the sandbox with local state.
+2. **0.8.1** after the fifty-third reading: round 66 and the new pinned spec. Then close pull request 16 and issue 15, which the hourly spec watcher would open again while `main` pins the old document.
+3. **A docs round from M9's test.** The new-user agent found that the guide never shows `rollout init`'s usage, does not list the key's scopes where the key is made, and gives a bare `rollout plan` that fails in a folder made by its own steps 1 to 4.
+4. **`docs/14` row 15**: chunked uploads (the JSON-file half is round 63, built). And rank 1, the asset quota report, which needs a way to give a definition the user's ID (`docs/14` §12).
+5. A dashboard, when one made in Creator Hub exists on the sandbox to import.
 
 ## Waiting on the project owner
 
@@ -108,6 +110,7 @@ Newest first. One line per handoff.
 
 | Date | Agent | What changed | For the next agent |
 |---|---|---|---|
+| 2026-12-05 20:22 | Claude (director) | **Pull request 18 merged** at 20:10 after CI passed on three systems (Linux 26 min, macOS 29, Windows 33). **`v0.8.0` tagged** on `99dabab`, the merge, whose tree is the reviewed `fd5a21a`'s. The release workflow started. The schema URL at `v0.8.0` serves the file (HTTP 200, identical to `schema/rollout.schema.json`). `dev` was fast-forwarded to `main`. **Round 66 committed** after the gate (`3f265ef`, 4,932 tests): L1, L2 (a group's collapse from the definitions; `put` replaces only the first value that is not a map) and L4 (quoting and `--project`). **The spec watcher's pull request 16** (creator-docs `92a1139` → `1527460`) was taken into `dev` (`690c000`, `4107846`, cherry-picked). Of the operations rollout uses, five no longer accept OAuth 2, and the event read gained an optional `view`. The gate passed: 4,932 tests, the contract clean, the generated documents unchanged. Pull request 12 and issue 11 were closed as superseded. The fifty-third reading started at 20:21. M9's done-when test is ready to run. | Pull request 16 and issue 15 stay open until 0.8.1 reaches `main`. The spec watcher runs hourly and opens a pull request for the newest upstream commit when none is open. The new-user agent's script is in the director's scratchpad. |
 | 2026-12-05 19:28 | Claude (director) | **The fifty-second reading found no blocker**: B1 is fixed through every command and every way of choosing the environment (140 pairs, inline against file, identical); a project with no `$json` is read as before; no regression (`docs/09`). 0.8.0 prepared: the version is 0.8.0, and `CHANGELOG.md` has its section, with the reading's L1 and L2 under "Known limits". | Round 66, after the release: L1 (a CR-only `rollout.yml` through import), L2 (an import's `null` rules leave an empty group), L4 (quote the environment's name in the way out). The reading's repros are under `target/w-c/review/fifty-second/`. |
 | 2026-12-05 18:31 | Claude (director) | **Round 65 committed after the gate** (`f099308`, 4,912 tests). B1: `resolved_sections` takes the environment's name and merges the project's own environment, so an override's `$json` counts in plan, apply, check, doctor and state. Also: the extension refusal names the way out, and the way out's command names `--env`; import keeps the schema line after a byte-order mark; a duplicate key in a `$json` file is refused; the schema refuses a `$json` the loader refuses; the guide says `--publish` does not guard a Place-type asset. Run on the sandbox, plans only (`docs/09`): before the fix the plan would have published an entry named `$json`; after it, exactly the file's change. The fifty-second reading started at 18:31 (Claude Opus, on a snapshot of `f099308`). | Apply's own `state bind` advice still lacks `--env` (`docs/11`'s round 65 row). |
 | 2026-12-05 18:02 | Claude (director) | **The fifty-first reading found one blocker; 0.8.0 is held again.** B1: an environment override that names a `$json` file is read, then left out: plan and apply merge the override as written, so the guide's own example publishes a wrong config with exit 0. Sound otherwise; no regression (`docs/09`). Round 65 started for B1 and the reading's limits. | The reading's repros are under `target/w-c/review/fifty-first/` (`r51_cli_tests.rs`, `r51_tests.rs`). |
