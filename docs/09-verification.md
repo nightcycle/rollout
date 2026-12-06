@@ -2022,6 +2022,14 @@ So no key can make this read, and the cookie can. Until now rollout sent only th
   - **`experience.visibility`.** It has a `doubt:` that quotes the new document. The README counts 31 in doubt; it was 30.
   - **The director's corrections.** The new patch file's reason had said the `firstPartyOAuthOnly` flag means no key can have the scope; the evidence is the key-scope catalog and the 403. The guide's sentence on the scope list now holds for 0.8.0 and after. An extra blank line in `docs/11` was removed when the two rounds were joined.
 
+**The new build on the sandbox** (`3e5da7e`, the pin of creator-docs `1527460`; 2026-12-05, 22:44 to 22:46). Read only: `doctor` and `plan`.
+- **In the director's scratch project** (data store state, the key and the cookie):
+  - Doctor listed 23 scopes for the key: the guide's 18 and the five data store scopes. None of them is a localization scope.
+  - The apply scopes were `asset:write`, `developer-product:write`, `game-pass:write`, `universe.place:write` and `universe:write`. `universe:publish` was not among them, so the asset patch file works.
+  - The patch files read "Overlays (16 built-in, 0 project) all active", and the result was `Result: ok`.
+  - The plan said `Plan: no changes.` and exited 0.
+- **In the second new user's project** (local state, the key only): doctor listed 18 read scopes, exactly the list in the guide's getting-started, and `Result: ok`.
+
 ## Tests
 
 ### Unit tests

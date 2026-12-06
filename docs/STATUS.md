@@ -1,6 +1,6 @@
 # Status
 
-Last updated: 2026-12-05 22:43
+Last updated: 2026-12-05 22:45
 
 ## Progress
 
@@ -52,7 +52,6 @@ The live results are in `docs/09-verification.md`.
 | Work | Implementer | Milestone | Started |
 |---|---|---|---|
 | The fifty-fourth reading: rounds 67 to 70 (`4107846..3e5da7e`), before 0.8.1 | Claude Opus (reviewer, the fifty-third's reader resumed) | M9 | 2026-12-05 22:43 |
-| A live doctor and plan on the sandbox, with a build of `3e5da7e` (read only) | Claude (director) | M9 | 2026-12-05 22:43 |
 
 ## Next
 
@@ -109,6 +108,7 @@ Newest first. One line per handoff.
 
 | Date | Agent | What changed | For the next agent |
 |---|---|---|---|
+| 2026-12-05 22:45 | Claude (director) | **The new build on the sandbox** (`3e5da7e`), read only (`docs/09`).<br>Doctor lists no localization scope, and asks the asset project for `asset:write` without `universe:publish`. It reports 16 built-in patch files, all active.<br>The plan has no changes.<br>Key only, doctor's read list for the new user's project is exactly the guide's 18 scopes. | 0.8.1 waits only for the fifty-fourth reading and the version bump. |
 | 2026-12-05 22:43 | Claude (director) | **Rounds 69 and 70 on `dev`** (`c5b975d`, `3e5da7e`), after a gate on each round and one on both together (4,949 tests).<br>**Round 69** fixes the fifty-third reading's F1, F2, L5 and L6, and documents L1.<br>**Round 70** adds `target-languages-read-cookie` and `asset-scopes-are-alternatives`, and a `doubt:` on `experience.visibility`.<br>The director corrected two statements in round 70 (`docs/09`). | **Two rounds can run in parallel when their briefs give them separate files.** Here `docs/11` was the only file both changed, and the rebase conflict was two rows at the same place.<br>**The fifty-fourth reading resumes the fifty-third's reader**, which keeps its repros. |
 | 2026-12-05 21:48 | Claude (director) | **Round 68 on `dev`** (`610e63d`): the suite passes with the new pin. The director corrected three statements in its docs, then ran the gate in the round's own worktree and target directory (`docs/09`).<br>**The fifty-third reading's verdict: not as it stood.** It found F1, an import that can leave an unloadable file, and F2, with a schema line ended by a Unicode break. Neither is a regression. It also showed that 0.8.0's import could drop an additional environment's overrides, which the next apply undid on Roblox; round 66 fixes this, and the 0.8.1 notes will warn users of 0.8.0.<br>**A live probe:** the target-language read takes the cookie, and no key can make it.<br>**Rounds 69 and 70 started in parallel**, on separate files. | 0.8.1 waits for rounds 69 and 70, a reading of rounds 67 to 70, and the version bump. The changelog draft is in the director's scratchpad. **`experience.visibility` cannot be tested live without making the sandbox public, which needs the owner.** Until then it carries a `doubt:` mark from the document. |
 | 2026-12-05 21:23 | Claude (director) | **M9's test passed again on the new guide** (`docs/09`). A second new-user agent wrote its script from round 67's getting-started, and it ran unchanged, key only: `rollout init`, `state: local`, import without `--universe` (149 values, 29 skips with reasons), doctor ok, then "Plan: no changes." | Its remaining points are small; they are listed in `docs/09`. Without the cookie, the translator kinds are cookie-only through a built-in overlay. That fits the new spec's `firstPartyOAuthOnly` mark on `universe.localization:read`, which round 68 is reviewing. If keys cannot hold that scope, the guide's scope list should drop it. |
