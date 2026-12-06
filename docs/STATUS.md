@@ -1,6 +1,6 @@
 # Status
 
-Last updated: 2026-12-05 21:23
+Last updated: 2026-12-05 21:48
 
 ## Progress
 
@@ -51,13 +51,13 @@ The live results are in `docs/09-verification.md`.
 
 | Work | Implementer | Milestone | Started |
 |---|---|---|---|
-| Round 68: the new pinned spec's five failing tests, the localization overlays, and the `firstPartyOAuthOnly` flag | Claude Sonnet (worker, own worktree) | M9 | 2026-12-05 21:20 |
-| The fifty-third reading: round 66 and the new pinned spec (`4107846`), before 0.8.1 | Claude Opus (reviewer) | M9 | 2026-12-05 20:21 |
+| Round 69: the fifty-third reading's F1 and F2, and its limits L1, L5 and L6 (engine import, the CLI's way-out commands) | Claude Sonnet (worker, own worktree) | M9 | 2026-12-05 21:48 |
+| Round 70: the new pin's corrections: the target-language read's cookie, the asset scopes' alternatives, `experience.visibility`'s doubt | Claude Sonnet (worker, own worktree) | M9 | 2026-12-05 21:48 |
 
 ## Next
 
-1. **0.8.1** after the fifty-third reading: round 66 and the new pinned spec. Then close pull request 16 and issue 15, which the hourly spec watcher would open again while `main` pins the old document.
-2. **A docs round from M9's test.** The new-user agent found that the guide never shows `rollout init`'s usage, does not list the key's scopes where the key is made, and gives a bare `rollout plan` that fails in a folder made by its own steps 1 to 4.
+1. **0.8.1**, after rounds 69 and 70, a reading of rounds 67 to 70, and a live doctor and plan on the sandbox with the new build. Then close pull request 16 and issue 15, which the hourly spec watcher would open again while `main` pins the old document. The changelog draft is in the director's scratchpad (`changelog-0.8.1.md`).
+2. **`experience.visibility`, live**, only with the owner's go-ahead: testing the write means making the sandbox public for a moment.
 3. **`docs/14` row 15**: chunked uploads (the JSON-file half is round 63, built). And rank 1, the asset quota report, which needs a way to give a definition the user's ID (`docs/14` §12).
 4. A dashboard, when one made in Creator Hub exists on the sandbox to import.
 
@@ -109,6 +109,7 @@ Newest first. One line per handoff.
 
 | Date | Agent | What changed | For the next agent |
 |---|---|---|---|
+| 2026-12-05 21:48 | Claude (director) | **Round 68 on `dev`** (`610e63d`): the suite passes with the new pin. The director corrected three statements in its docs, then ran the gate in the round's own worktree and target directory (`docs/09`).<br>**The fifty-third reading's verdict: not as it stood.** It found F1, an import that can leave an unloadable file, and F2, with a schema line ended by a Unicode break. Neither is a regression. It also showed that 0.8.0's import could drop an additional environment's overrides, which the next apply undid on Roblox; round 66 fixes this, and the 0.8.1 notes will warn users of 0.8.0.<br>**A live probe:** the target-language read takes the cookie, and no key can make it.<br>**Rounds 69 and 70 started in parallel**, on separate files. | 0.8.1 waits for rounds 69 and 70, a reading of rounds 67 to 70, and the version bump. The changelog draft is in the director's scratchpad. **`experience.visibility` cannot be tested live without making the sandbox public, which needs the owner.** Until then it carries a `doubt:` mark from the document. |
 | 2026-12-05 21:23 | Claude (director) | **M9's test passed again on the new guide** (`docs/09`). A second new-user agent wrote its script from round 67's getting-started, and it ran unchanged, key only: `rollout init`, `state: local`, import without `--universe` (149 values, 29 skips with reasons), doctor ok, then "Plan: no changes." | Its remaining points are small; they are listed in `docs/09`. Without the cookie, the translator kinds are cookie-only through a built-in overlay. That fits the new spec's `firstPartyOAuthOnly` mark on `universe.localization:read`, which round 68 is reviewing. If keys cannot hold that scope, the guide's scope list should drop it. |
 | 2026-12-05 21:20 | Claude (director) | **`dev` fails five tests since the spec update (`690c000`, `4107846`).** The gate recorded as passing for it was false.<br>**The five.** Two overlay tests and three resource tests pin facts the new document changed. Five localization reads no longer list OAuth 2. A Creator Store field's description is longer. `universe.localization:read` is now marked `firstPartyOAuthOnly` in `x-roblox-scopes`.<br>**rollout itself is unaffected.** It still takes a key's scopes from `x-roblox-scopes` names, so it asks for and reports the same scopes, and nothing it sends changes.<br>**Round 67 committed** (`7dc61e7`): the guide's first steps, from M9's test (`init`, scopes, `--env`, the cookie, a clean plan, `.gitignore`, no round numbers). Docs only; the contract, coverage, reference, schema and fmt checks pass. Its gate's test step fails only on the five.<br>Round 68 started for the five. The fifty-third reading was told they are known. | **A gate must use a target directory of its own checkout.** Cargo can treat another checkout's build of the same workspace as fresh, so the tests then run old code or data. |
 | 2026-12-05 20:57 | Claude (director) | **0.8.0 released and M9's done-when test passed.**<br>**The release.** The release workflow ran from 20:10 to 20:53. The checksums were verified, and the Windows `--version` read `rollout 0.8.0`. The notes were set from `CHANGELOG.md`, and the release was published as the latest at 20:55. The schema URL at `v0.8.0` serves the file.<br>**The test.** A new-user agent, reading only the guide and the README, wrote the script, and the director ran it as written in a fresh folder with local state. One scripting slip was changed to the guide's own command: `yes \| rokit add` under `pipefail`. Rokit installed 0.8.0, import read the sandbox (167 values), doctor said ok, and the plan said "Plan: no changes."<br>**The figures.** M9 moves to 95%, and overall to about 98% (the sum is 97.9). | The new user's twelve guide problems are in `docs/09`, for the docs round (Next). The script and the run's logs are in the director's scratchpad. |

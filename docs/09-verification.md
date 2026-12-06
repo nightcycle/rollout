@@ -1971,6 +1971,43 @@ It named limits, none of them blocking:
   - Doctor's exit code when the result is not ok is not given.
   - `rokit add` asks at the terminal, so a script cannot answer it.
 
+**The fifty-third reading** (Opus, offline; 2026-12-05). It read `4107846` (round 66 and the pin of creator-docs `1527460`) against 0.8.0's `99dabab`. **Verdict: not as it stood.** It found the five failing tests (round 68 fixes them) and F1.
+- **F1.** A second-environment import can still leave the project unloadable, with no wrong answer from Roblox. It is not a regression: 0.8.0 does the same.
+  - Take a group with two members, where the environment's override gives one member from a `$json` file that holds `null`, and Roblox has nothing for the group.
+  - Import writes `null` for the other member. The group is then empty, and every later command for that environment stops with the empty-group message.
+  - The guide said that this import "still loads". Round 69 fixes it.
+- **F2.** A schema line ended by U+0085, U+2028 or U+2029, which the YAML reader takes as line breaks, still gives an unloadable file after import. No editor writes such a file. Round 69 fixes it.
+- **What round 66 fixed, shown on both commits.**
+  - **`put`.** On 0.8.0, an ordinary second-environment import dropped the environment's overrides for the whole section, whenever the override held `null` on the path import wrote.
+    - The next `apply --env staging --yes` exited 0. It took a config entry away on Roblox and changed the section's other config.
+    - In a nested case, `visibility: private` was lost, and the next plan offered to make staging public.
+    - On `4107846` everything is kept, and apply sends nothing.
+  - **Files.** Lone-CR files and rules-`null` files now load after import.
+  - **Way-out commands.** In a POSIX shell, all 22 pastes give the intended arguments.
+- **The new pin.** Of the 148 operations the definitions and patch files name, the requests rollout builds are the same for every credential, and no response field a definition reads was removed, renamed or retyped. Doctor's 19 read scopes are unchanged. Two limits come from the pin, and round 70 handles both:
+  - **L2.** The universe update's `updateMask` now says fields outside a list "are accepted but not applied", and `visibility` is outside it.
+  - **L3.** The asset update and the asset operation poll now list `universe-places:write` and `universe:publish`, each "accepted instead of `asset:write`". Doctor asks for all three.
+- **Other limits.**
+  - **L1 (to document).** Two empty answers at an additional import, at the read and at its confirmation ten seconds later, make import write `entries: null` and `conditionalRules: null` for that environment. Later shared changes are then not offered to it.
+  - **L5 (round 69).** Way-out commands in PowerShell 5.1 fail for a name holding `"` or `’`. A relative `--project` fails from another folder. An environment named `-x` is printed so that clap refuses it.
+  - **L6 (round 69).** Import's "N values added" counts a group `null` and the members it replaced.
+
+**Round 68 on `dev`** (`610e63d`). It makes the suite pass with the new pin.
+- **Tests.** The five tests now assert the new document's facts: the localization operations, reads and writes, list no OAuth 2, and a field description is longer. Their scope, key and cookie assertions are unchanged.
+- **Patch files.** The two localization patch files no longer add OAuth 2 back: the new pin dropped it from all 26 operations they cover. All 14 are still active.
+- **The decision.** A scope marked `firstPartyOAuthOnly` stays a scope of the transport, as a Proposed row in `docs/11`. The pin marks 196 operations, 40 of them used by the definitions.
+- **The director's corrections to the round.**
+  - The used count is 40: the worker counted 33.
+  - OAuth 2 was dropped on the writes as well as the reads.
+  - The guide's scope list is introduced as doctor's list less one.
+- **Gate.** The director ran it in the round's own worktree and target directory.
+
+**The target-language read, probed** (2026-12-05 21:42; read-only, on the sandbox, by `rollout api call`). The document lists `GET gameinternationalization/v1/automatic-translation/languages/{languageCode}/target-languages` for an API key only, with scope `universe.localization:read`. It feeds the `language` kind's `targets` read.
+- **With the key only:** HTTP 403, `Scope not authorized.`
+- **With the cookie only,** through a project patch file in a scratch folder: HTTP 200, with `sourceLanguage` `en` and a `targetLanguages` list.
+
+So no key can make this read, and the cookie can. Until now rollout sent only the key, so the value was always unknown, and `rollout doctor` listed `universe.localization:read`, which no key can be given. Round 70 adds a patch file.
+
 ## Tests
 
 ### Unit tests
