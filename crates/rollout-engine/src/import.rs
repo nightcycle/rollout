@@ -27,8 +27,8 @@ use crate::apply::show_value;
 use crate::observed::{observe_kind, observed_values};
 use crate::plan::identifying_source;
 use crate::project::{
-    Environment, INCLUDE_KEY, JSON_KEY, Origins, Project, get_path, leaves_for, remove_path,
-    set_path,
+    Environment, INCLUDE_KEY, JSON_KEY, Origins, Project, get_path, groups_of, leaves_for, merge,
+    remove_path, set_path,
 };
 use crate::reader::{
     ContextRead, EngineError, LiveItem, ReadContext, list_read, read_context_full, read_sources,
@@ -2386,11 +2386,50 @@ fn put(root: &mut Value, path: &str, value: Value) -> bool {
     if set_path(root, path, value.clone()) {
         return true;
     }
-    // Something that is not a map sits on the way, such as `passes: null`: it gives way.
-    if let Some((first, _)) = path.split_once('.') {
-        remove_path(root, first);
+    // Something that is not a map sits on the way, such as `passes: null` or a group's `conditionalRules: null`: it
+    // gives way, and nothing else does.
+    let mut end = 0;
+    for part in path.split('.') {
+        end += part.len();
+        if end >= path.len() {
+            break;
+        }
+        if get_path(root, &path[..end]).is_some_and(|found| !found.is_object()) {
+            remove_path(root, &path[..end]);
+            break;
+        }
+        end += 1;
     }
     set_path(root, path, value)
+}
+
+/// Make the override of one resource leave no empty group. A group is what the definition gives
+/// ([`groups_of`]); a map at it that holds nothing once the override is merged over the shared item is refused by the
+/// project loader ("sets none of its properties"), so it is written as one `null` for the group instead of a `null`
+/// for each member. Only a group is collapsed: a `json` property is a property, not a group, and its value is never
+/// pruned.
+fn collapse_empty_groups(
+    definition: &Definition,
+    base: Option<&Value>,
+    (root, address): (&mut Value, &str),
+    written: &mut Vec<String>,
+) {
+    for group in groups_of(definition) {
+        let at = format!("{address}.{group}");
+        if !get_path(root, &at).is_some_and(Value::is_object) {
+            continue;
+        }
+        let mut merged = base.cloned().unwrap_or_else(|| Value::Object(Map::new()));
+        if let Some(over) = get_path(root, address) {
+            merge(&mut merged, over);
+        }
+        let empty = get_path(&merged, &group)
+            .and_then(Value::as_object)
+            .is_some_and(Map::is_empty);
+        if empty && put(root, &at, Value::Null) {
+            written.push(at);
+        }
+    }
 }
 
 fn compare_resource(
@@ -2455,6 +2494,7 @@ fn compare_resource(
             written.push(at);
         }
     }
+    collapse_empty_groups(definition, base, (root, &address), written);
 }
 
 /// Whether what the project says for a property is what Roblox has, by the property's own

@@ -470,6 +470,32 @@ pub fn leaves_for(definition: &Definition, value: &Value) -> Vec<(String, Value)
     })
 }
 
+/// The groups of a kind's properties, as its definition gives them: every dotted prefix of a property's name that is
+/// not itself a property (`conditionalRules`, from `conditionalRules.rules`). A group is no value of its own: a map
+/// written at it holds some of the properties below it, and a `null` written at it takes them all away. A `json`
+/// property is never a group, whatever its value holds, so a name is never looked at: only the definition tells the
+/// two apart. Deepest first, then in file order.
+pub fn groups_of(definition: &Definition) -> Vec<String> {
+    let mut found: Vec<String> = Vec::new();
+    for (name, _) in &definition.properties {
+        let mut end = 0;
+        for part in name.split('.') {
+            end += part.len();
+            if end >= name.len() {
+                break;
+            }
+            let prefix = &name[..end];
+            end += 1;
+            if definition.property(prefix).is_none() && !found.iter().any(|g| g == prefix) {
+                found.push(prefix.to_owned());
+            }
+        }
+    }
+    // A stable sort keeps file order among groups of one depth.
+    found.sort_by_key(|group| std::cmp::Reverse(group.matches('.').count()));
+    found
+}
+
 fn leaves_where(value: &Value, whole: &dyn Fn(&str) -> bool) -> Vec<(String, Value)> {
     let mut out = Vec::new();
     let Some(map) = value.as_object() else {

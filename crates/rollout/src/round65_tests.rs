@@ -533,8 +533,12 @@ fn an_engine_message_that_needs_the_environment_names_this_one() {
             rollout_engine::THIS_ENVIRONMENT_FLAG
         ),
     };
-    let text =
-        crate::plan::engine_message(&error, &rollout_engine::Origins::default(), &environment);
+    let text = crate::plan::engine_message(
+        &error,
+        &rollout_engine::Origins::default(),
+        &environment,
+        Path::new("."),
+    );
     assert!(
         text.contains("`rollout state bind --env staging assets.thing 555 --file-is-current`"),
         "{text}"
@@ -546,7 +550,12 @@ fn an_engine_message_that_needs_the_environment_names_this_one() {
         message: "unknown property".to_owned(),
     };
     assert_eq!(
-        crate::plan::engine_message(&other, &rollout_engine::Origins::default(), &environment),
+        crate::plan::engine_message(
+            &other,
+            &rollout_engine::Origins::default(),
+            &environment,
+            Path::new(".")
+        ),
         other.to_string()
     );
 }

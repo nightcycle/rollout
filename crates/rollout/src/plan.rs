@@ -3,7 +3,7 @@
 
 use std::collections::BTreeSet;
 use std::io::Write;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use clap::Args;
 use rollout_client::Credentials;
@@ -121,7 +121,7 @@ pub(crate) async fn run<T: Transport, C: Clock>(
             let _ = writeln!(
                 err,
                 "error: {}",
-                engine_message(&error, &context.origins, &context.environment)
+                engine_message(&error, &context.origins, &context.environment, &context.dir)
             );
             return error_code(&error);
         }
@@ -206,6 +206,7 @@ pub(crate) fn engine_message(
     error: &EngineError,
     origins: &rollout_engine::Origins,
     environment: &rollout_engine::Environment,
+    project: &Path,
 ) -> String {
     let text = match error {
         EngineError::Invalid { location, message } => {
@@ -214,11 +215,32 @@ pub(crate) fn engine_message(
         }
         other => other.to_string(),
     };
-    // A command in the text that needs `--env` says which environment this run is for.
-    text.replace(
-        rollout_engine::THIS_ENVIRONMENT_FLAG,
-        &format!("--env {}", environment.name),
-    )
+    // A command in the text that needs `--env` says which environment this run is for, and which project when this run
+    // was given one: the command runs in whatever folder the person is in, so it must be able to be pasted as printed.
+    let mut flags = format!("--env {}", shell_word(&environment.name));
+    if project != Path::new(".") {
+        flags.push_str(&format!(
+            " --project {}",
+            shell_word(&project.to_string_lossy())
+        ));
+    }
+    text.replace(rollout_engine::THIS_ENVIRONMENT_FLAG, &flags)
+}
+
+/// A word of a command line that a person can paste as printed. A name of only ASCII letters, digits, `.`, `_` and `-`
+/// is as it is; anything else is in single quotes, which POSIX shells and PowerShell both read literally. A single
+/// quote inside is written the POSIX way, `'\''` (close the quote, an escaped quote, open it again); PowerShell reads
+/// that form differently, so a name that holds a single quote is the one case that serves a POSIX shell only.
+fn shell_word(word: &str) -> String {
+    let plain = !word.is_empty()
+        && word
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'));
+    if plain {
+        word.to_owned()
+    } else {
+        format!("'{}'", word.replace('\'', r"'\''"))
+    }
 }
 
 /// What the plan says to a job that applies unattended: what reading the project had to say, and each record of a

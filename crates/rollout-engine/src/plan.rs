@@ -607,6 +607,27 @@ fn json_on_a_group(definition: &Definition, path: &str) -> Option<String> {
     })
 }
 
+/// What to say of a group of properties that holds none of them (`conditionalRules: {}`, which is what an override's
+/// `null` for each member leaves): the loader stays strict, since a group with nothing in it says nothing, and the
+/// message names what happened and the two ways out. `None` when `path` is not a group of the definition.
+fn empty_group(definition: &Definition, path: &str) -> Option<String> {
+    let prefix = format!("{path}.");
+    let members: Vec<String> = definition
+        .properties
+        .iter()
+        .filter(|(name, _)| name.starts_with(&prefix))
+        .map(|(name, _)| format!("`{name}`"))
+        .collect();
+    if members.is_empty() {
+        return None;
+    }
+    let key = path.rsplit('.').next().unwrap_or(path);
+    Some(format!(
+        "`{path}` sets none of its properties ({}): an override's `null` may have taken them all away. Set one of them, or write `{key}: null` to take the group away.",
+        members.join(", ")
+    ))
+}
+
 fn nearest_property<'a>(definition: &'a Definition, name: &str) -> Option<&'a str> {
     let lowered = name.to_lowercase();
     definition
@@ -681,6 +702,14 @@ pub(crate) fn parse_desired(
                 return Err(EngineError::Invalid {
                     location: format!("{location}.extra"),
                     message: EXTRA_MESSAGE.to_owned(),
+                });
+            }
+            if leaf.as_object().is_some_and(serde_json::Map::is_empty)
+                && let Some(message) = empty_group(definition, &path)
+            {
+                return Err(EngineError::Invalid {
+                    location: here,
+                    message,
                 });
             }
             if let Some(message) = json_on_a_group(definition, &path) {

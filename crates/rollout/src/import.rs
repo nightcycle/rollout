@@ -545,19 +545,19 @@ fn write_bytes_atomically(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
 /// keeps the editor checking the file, so it is kept. A file that starts with such a line (after a byte-order mark,
 /// when it has one) keeps that line's text; a file that does not gets none; a new file gets the line `rollout init`
 /// writes. The line is written as import writes everything else: UTF-8 with no byte-order mark, and the line ends in
-/// `\n` whatever ended it before (`\r\n` included).
-fn schema_line_for(before: Option<&[u8]>) -> String {
+/// `\n` whatever ended it before (`\r\n` and a lone `\r` included): the first line ends at the first `\r` or `\n`.
+pub(crate) fn schema_line_for(before: Option<&[u8]>) -> String {
     let Some(before) = before else {
         return crate::init::SCHEMA_LINE.to_owned();
     };
     let before = before.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(before);
     let end = before
         .iter()
-        .position(|byte| *byte == b'\n')
+        .position(|byte| matches!(*byte, b'\r' | b'\n'))
         .unwrap_or(before.len());
     match std::str::from_utf8(&before[..end]) {
         Ok(line) if line.starts_with("# yaml-language-server:") => {
-            format!("{}\n", line.strip_suffix('\r').unwrap_or(line))
+            format!("{line}\n")
         }
         _ => String::new(),
     }

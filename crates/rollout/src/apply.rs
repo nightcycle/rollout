@@ -180,7 +180,7 @@ pub(crate) async fn run<T: Transport, C: Clock>(
             let _ = writeln!(
                 err,
                 "error: {}",
-                engine_message(&error, &context.origins, &context.environment)
+                engine_message(&error, &context.origins, &context.environment, &context.dir)
             );
             return error_code(&error);
         }
@@ -343,7 +343,7 @@ pub(crate) async fn run<T: Transport, C: Clock>(
                     let _ = writeln!(
                         err,
                         "error: {}",
-                        engine_message(other, &context.origins, &context.environment)
+                        engine_message(other, &context.origins, &context.environment, &context.dir)
                     );
                 }
             }

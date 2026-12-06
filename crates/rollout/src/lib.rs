@@ -439,4 +439,7 @@ mod observe_tests;
 mod round65_tests;
 
 #[cfg(test)]
+mod round66_tests;
+
+#[cfg(test)]
 mod outputs_tests;
