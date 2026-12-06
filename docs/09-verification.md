@@ -2089,6 +2089,16 @@ So no key can make this read, and the cookie can. Until now rollout sent only th
 - `usage` and `usageResetTime` are probably left out because nothing was used: proto3 JSON leaves out a zero. That has not been confirmed with a quota in use.
 - Round 73 makes the ID from `assetType` and `quotaType`, and marks `usage` and `usageResetTime` as left out when unset.
 
+**Round 73 on `dev`** (`10c0345`; 2026-12-06). The gate passed (4,989 tests, at 03:38).
+- `assetQuota`'s list ID is `[/assetType, /quotaType, /period]`, for example `AUDIO/RATE_LIMIT_UPLOAD/MONTH`. The label is still the two types, and import numbers a label that is taken.
+- `usage` and `usageResetTime` are `omitted-when-unset`.
+- **The director's change.** The worker's first version made the ID of the two types alone. A daily and a monthly limit on the same uploads would then have been one quota, and the second would have been dropped without a warning. The period was added: a real quota always carries one (the spec's `Period` calls `UNSPECIFIED` invalid, and all six live items had one). The docs now say that the two fields were probably left out because nothing was in use, not that they were.
+
+**The asset quotas on the sandbox, with round 73** (`10c0345`; 2026-12-06, 03:29 to 03:30; reads only). The scratch project was again given `observe: [assetQuotas]` for two plans, then put back as it was.
+- The plan said `assetQuotas: 6 in all` and showed each quota under its label and ID, for example `audioRateLimitUpload (AUDIO/RATE_LIMIT_UPLOAD/MONTH): quotaType: rateLimitUpload, assetType: audio, capacity: 100, period: month`. It printed no warning, ended `Plan: no changes.` and exited 0.
+- `--json` gave the six with `usage` and `usageResetTime` null, `unknown` empty, and `"warnings": []`.
+- `e281c97` marks `quotaType`, `assetType`, `capacity` and `period` `probed`. `usage` and `usageResetTime` stay `documented`. The README counts 36 probed; it was 32. Its gate passed (4,989 tests).
+
 ## Tests
 
 ### Unit tests
