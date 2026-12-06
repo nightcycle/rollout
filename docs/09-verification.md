@@ -1902,6 +1902,13 @@ It named limits, none of them blocking:
 - **`$json` on a group.** `conditionalRules: { $json: x.json }` stopped the plan with "`$json` takes the whole value of one `json` property, and `conditionalRules` is not a property: it holds `conditionalRules.rules` and `conditionalRules.rulesOrder`. Write `$json` under one of them."
 - **Not run here:** a `rollout.yml` that import creates, which gets `init`'s line (the alternative is an import with state in the sandbox's data store); a Place's file through `assets`; `.rbxl` and `.rbxlx`.
 
+**Round 65 on the sandbox** (`f099308`, 2026-12-05, plans only, nothing applied). The `sandbox` environment was given an override that takes `configs.InExperienceConfig.entries` from a `$json` file. The base project writes `rolloutTest: "1"` inline, which is what Roblox has.
+- **Before the fix** (`3067142`, 18:04). The file held `"rolloutTest": "2"`. The plan showed `entries: {"rolloutTest":"1"} → {"rolloutTest":"1","$json":"configs/sandbox-entries-changed.json"}`: B1, live. It was not applied.
+- **After the fix** (18:27):
+  - **The file held what Roblox has.** "Plan: no changes.", exit 0.
+  - **The file held `"rolloutTest": "2"`.** `entries: {"rolloutTest":"1"} → {"rolloutTest":"2"}`, "Plan: 1 to update.", exit 0, with no `$json` anywhere in the output.
+  - **The file had `rolloutTest` written twice.** The load stopped with exit 1, before anything was read from Roblox: "environments.sandbox.overrides.configs.InExperienceConfig.entries.$json: configs/sandbox-entries-dup.json: duplicate key `rolloutTest` at line 3 column 15, in an object of the file; a value that is published whole cannot take one of two, so write each key once".
+
 ## Tests
 
 ### Unit tests

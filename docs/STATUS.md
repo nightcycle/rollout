@@ -1,6 +1,6 @@
 # Status
 
-Last updated: 2026-12-05 18:02
+Last updated: 2026-12-05 18:31
 
 ## Progress
 
@@ -51,11 +51,11 @@ The live results are in `docs/09-verification.md`.
 
 | Work | Implementer | Milestone | Started |
 |---|---|---|---|
-| Round 65: B1 (an override's `$json` left out by plan and apply) and the fifty-first reading's limits | Claude Sonnet (worker, own worktree) | M9 | 2026-12-05 18:02 |
+| The fifty-second reading: round 65 (`f099308`), against the same release bar, before 0.8.0 | Claude Opus (reviewer) | M9 | 2026-12-05 18:31 |
 
 ## Next
 
-1. **0.8.0.** The fiftieth reading's blocker is fixed (round 64). The fifty-first reading found another in round 63 (B1, `docs/09`), which round 65 fixes with its limits; then a fifty-second reading of round 65; then the CHANGELOG (drafted), the version bump, the pull request to `main`, and the release.
+1. **0.8.0.** The fiftieth reading's blocker is fixed (round 64), and so is the fifty-first's (B1, round 65, run on the sandbox). Then the fifty-second reading of round 65, the CHANGELOG (drafted), the version bump, the pull request to `main`, and the release.
 2. **M9's done-when test** (`docs/10`), never run as one piece: someone new installs 0.8.0 with Rokit, imports the sandbox and gets a plan with no changes, from the guide alone.
 3. **`docs/14` row 15**: chunked uploads (the JSON-file half is round 63, built). And rank 1, the asset quota report, which needs a way to give a definition the user's ID (`docs/14` §12).
 4. A dashboard, when one made in Creator Hub exists on the sandbox to import.
@@ -108,6 +108,7 @@ Newest first. One line per handoff.
 
 | Date | Agent | What changed | For the next agent |
 |---|---|---|---|
+| 2026-12-05 18:31 | Claude (director) | **Round 65 committed after the gate** (`f099308`, 4,912 tests). B1: `resolved_sections` takes the environment's name and merges the project's own environment, so an override's `$json` counts in plan, apply, check, doctor and state. Also: the extension refusal names the way out, and the way out's command names `--env`; import keeps the schema line after a byte-order mark; a duplicate key in a `$json` file is refused; the schema refuses a `$json` the loader refuses; the guide says `--publish` does not guard a Place-type asset. Run on the sandbox, plans only (`docs/09`): before the fix the plan would have published an entry named `$json`; after it, exactly the file's change. The fifty-second reading started at 18:31 (Claude Opus, on a snapshot of `f099308`). | Apply's own `state bind` advice still lacks `--env` (`docs/11`'s round 65 row). |
 | 2026-12-05 18:02 | Claude (director) | **The fifty-first reading found one blocker; 0.8.0 is held again.** B1: an environment override that names a `$json` file is read, then left out: plan and apply merge the override as written, so the guide's own example publishes a wrong config with exit 0. Sound otherwise; no regression (`docs/09`). Round 65 started for B1 and the reading's limits. | The reading's repros are under `target/w-c/review/fifty-first/` (`r51_cli_tests.rs`, `r51_tests.rs`). |
 | 2026-12-05 17:28 | Claude (director) | Round 64 run through the binary on the sandbox, reads only with local state (`docs/09`): an asset bound and imported as `file.bin` plans with no changes (F1); the decal's refused file change names `rollout state bind assets.decal <id> --file-is-current`, which then gives a plan with no changes (F2); import kept the schema line (L9); `$json` on `conditionalRules` gets the new message. | Waiting on the fifty-first reading. |
 | 2026-12-05 17:24 | Claude (director) | Round 64 committed after the gate (`3067142`, 4,890 tests). F1: a file's extension is judged only when the plan would send it, so the `file.bin` import names an asset's download no longer stops a plan. F2: a refused file change of a bound item names `rollout state bind <address> <id> --file-is-current`. L3: a Place's file change is allowed through `assets` (`.rbxl`, `.rbxlx`, not run live). L9: import keeps the schema line, and starts a new `rollout.yml` with it. Also a message for `$json` on a group of properties, and documents for L1 and L8. The fifty-first reading started on a snapshot of `3067142`. | The director's live check of round 64 is next, reads only, with local state in a scratch project. Then, if the reading passes, 0.8.0. |
