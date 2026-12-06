@@ -1959,6 +1959,18 @@ It named limits, none of them blocking:
 
   These are for a docs round.
 
+**M9's test again, after the docs round** (round 67, `7dc61e7`; 2026-12-05 21:22). A second agent was a new user under the same brief, with only the guide and the README. It wrote its script from the new getting-started page: `rokit init` and `rokit add`; `rollout init --env production --universe <id>`; `state: datastore` changed to `state: local`; the key alone in `.env`, with no cookie; then `rollout import --env production` without `--universe`, `rollout doctor --env production` and `rollout plan --env production`.
+- **The run.** The director ran the script unchanged, with the cookie unset. It took 33 seconds and exited 0.
+  - `init` wrote `rollout.yml` and `.gitignore`.
+  - The import wrote 149 values. It listed 29 skipped items, each with its reason. The 18 properties that only the cookie reads gave "this operation only accepts a cookie; set ROBLOSECURITY". Six localization kinds gave the same for the translators, or for the experience's language that the other kinds need. Analytics alerts and ads gave HTTP 403, as before.
+  - Doctor said "nothing this project sets needs a cookie" and `Result: ok`.
+  - The plan said "Plan: no changes."
+- **What this second user still found unclear** (14 points; the main ones):
+  - `rollout init` is described in step 3, after `.env` is written in step 2.
+  - The three `manage` scopes are listed under "read scopes".
+  - Doctor's exit code when the result is not ok is not given.
+  - `rokit add` asks at the terminal, so a script cannot answer it.
+
 ## Tests
 
 ### Unit tests
