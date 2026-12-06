@@ -134,7 +134,7 @@ Files: 2 downloaded
 Wrote rollout.yml (14 values added) and state for production.
 ```
 
-Each line is a kind of resource and what was found. `skipped` in place of `none` means rollout could not list that kind, usually because the key lacks a scope; a `Skipped:` block after the files says why. The rest of the import still goes ahead, and the exit code is 0 even when kinds or properties were skipped. A first import whose experience cannot be read exits 1 and writes nothing. A later import whose reads fail prints a warning for each and exits 0, so read its warnings.
+Each line is a kind of resource and what was found. `skipped` in place of `none` means rollout could not list that kind, usually because the key lacks a scope; a `Skipped:` block after the files says why. The rest of the import still goes ahead, and the exit code is 0 even when kinds or properties were skipped. An import exits 1, and writes nothing, when it cannot read or lock state: with data store state, a wrong universe ID or a key without access stops it there. Any other read that fails prints a warning, and the import still exits 0, even when every read fails. That includes a first import with `state: local`, which then writes only state, so read its warnings.
 
 `none in state` means Roblox has no list for that kind and rollout has no bindings to read: import reads the assets, plugins and Creator Store products already bound in state, and cannot discover others. A config repository is known by its name, so writing that name under `configs` in `rollout.yml` is enough: the next import reads it. One that has nothing published yet is left as you wrote it.
 

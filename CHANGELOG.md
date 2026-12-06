@@ -46,7 +46,7 @@ Update with `rokit update nightcycle/rollout`. State and project files are uncha
 - **In Windows PowerShell 5.1, a printed command fails for a name holding `'`, `"` or `’`.** The command is quoted for POSIX shells and PowerShell 7. A relative `--project` is printed as given, so run the command from the same folder.
 - **An additional import believes two empty answers.** When Roblox answers both the read and its confirmation ten seconds later with an empty config, import writes `entries: null` and `conditionalRules: null` for that environment. Later shared changes are then not offered to it. Check the plan after an import that reports far fewer values than you expect.
 - **`rollout doctor` without `--env` checks nothing where it cannot tell the environment,** for example outside a git repository. It prints `not run - no universe selected` and still ends with `Result: ok`. Give it `--env`.
-- **A later import whose reads all fail exits 0,** with a warning for each read. A first import whose experience cannot be read exits 1 and writes nothing.
+- **An import whose reads all fail exits 0,** with a warning for each read, unless it cannot read or lock state. With data store state, a wrong universe ID or a key without access stops it with exit 1. With `state: local`, even a first import exits 0 and writes only state. Read the warnings.
 
 ## 0.8.0 (2026-12-05)
 
