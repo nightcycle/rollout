@@ -55,7 +55,7 @@ Credentials
 With `state: local`:
 
 - Do not delete `.rollout/state/`. Without it, rollout no longer knows which IDs your labels stand for. See [If state is lost](#if-state-is-lost).
-- If you work on more than one machine, you have to share the folder yourself. Separate copies can disagree about what exists. Keep it in shared storage or version control, and take care that only one person applies at a time. `init` adds `.rollout/` to `.gitignore`.
+- If you work on more than one machine, you have to share the folder yourself. Separate copies can disagree about what exists. Keep it in shared storage or version control, and take care that only one person applies at a time. See [what to put in `.gitignore`](#gitignore-with-local-state).
 - `state ...` and `outputs` need no credentials and make no network requests, except for `state push` and `state pull`.
 
 The folder is one per environment:
@@ -69,6 +69,20 @@ The folder is one per environment:
 ```
 
 `state.lock` is never deleted, and it is safe to leave it out of version control. The system releases its lock when a process ends, even a killed one, so it never needs clearing. If another rollout process is changing the same folder, a command waits up to ten seconds and then stops, naming the file. A filesystem without file locking (some network shares) is refused with a message that suggests `state: datastore`. A `.guard` file left by an older rollout is no longer used and can be deleted.
+
+### `.gitignore` with local state
+
+`rollout init` adds `.env` and `.rollout/` to `.gitignore` (whichever is missing). What to do with the `.rollout/` line depends on how you work:
+
+- **One person at a desk:** keep the line, so the folder stays out of git, and never delete the folder. Back it up if you cannot afford to lose it (see [If state is lost](#if-state-is-lost)).
+- **Continuous deployment, or more than one machine:** commit `.rollout/state/<env>/state.json` and `history/`, and ignore only the lock files. Replace the `.rollout/` line with these lines (see [Commit the local folder](continuous-deployment.md#commit-the-local-folder)):
+
+```
+.rollout/*
+!.rollout/state/
+.rollout/state/*/lock.json
+.rollout/state/*/state.lock
+```
 
 With either backend, `plan` reads state without writing it; `import` and `apply` save state when needed. `plan`, `import`, `apply`, `outputs` and `rollout state` print where they found it on standard error:
 

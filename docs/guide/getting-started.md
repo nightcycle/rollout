@@ -10,13 +10,15 @@ Three terms first:
 
 ## 1. Install rollout
 
-With [Rokit](https://github.com/rojo-rbx/rokit), the toolchain manager for Roblox projects, add rollout to your project. In the project's folder (make the folder now if you have none, and run `rokit init` in it if it has no `rokit.toml`):
+Everything below happens in one **project folder**. It holds `rokit.toml`, `rollout.yml`, `.env` and the downloaded `assets/`. It may be a git repository, but it need not be. Make it now if you have none.
+
+With [Rokit](https://github.com/rojo-rbx/rokit), the toolchain manager for Roblox projects, add rollout to your project. In the project folder, run `rokit init` first if it has no `rokit.toml`:
 
 ```
 rokit add nightcycle/rollout
 ```
 
-Rokit asks once whether you trust the tool, installs the latest release, and adds `rollout = "nightcycle/rollout@<version>"` to `rokit.toml`, so that everyone who works on the project runs that version after `rokit install`. `rokit add --global nightcycle/rollout` installs it for every folder instead. Releases are built for Windows (x64), macOS (Intel and Apple silicon) and Linux (x64 and Arm64), and each release's `SHA256SUMS` lists the SHA-256 of its downloads.
+Rokit asks once, at the terminal, whether you trust the tool; answer yes. It then installs the latest release, and adds `rollout = "nightcycle/rollout@<version>"` to `rokit.toml`, so that everyone who works on the project runs that version after `rokit install`. `rokit add --global nightcycle/rollout` installs it for every folder instead. Releases are built for Windows (x64), macOS (Intel and Apple silicon) and Linux (x64 and Arm64), and each release's `SHA256SUMS` lists the SHA-256 of its downloads.
 
 Or build it from source with `cargo` (Rust 1.90 or later):
 
@@ -40,7 +42,35 @@ rollout --version
 
 ## 2. Create an API key and set credentials
 
-Create an Open Cloud API key for your experience by following [Roblox's guide](https://create.roblox.com/docs/cloud/auth/api-keys). The key needs access to your experience and the scopes for the things you manage. It also needs read and write on the experience's data stores, because rollout keeps its state there by default (see [State](state.md#where-it-is-kept)). You do not have to work out the scopes by hand. Once you have a key and a project, `rollout doctor` lists them (step 4).
+Create an Open Cloud API key for your experience by following [Roblox's guide](https://create.roblox.com/docs/cloud/auth/api-keys). Add your experience to the key, then add the scopes below.
+
+A first import and plan only read. Import reads every kind of resource rollout covers, so for a full first import give the key these read scopes. They are what `rollout doctor` listed for a test experience imported with rollout 0.8.0:
+
+```
+ad.campaign:read
+asset:read
+creator-store-product:read
+developer-product:read
+game-pass:read
+legacy-asset:manage
+legacy-team-collaboration:manage
+legacy-universe:manage
+universe.analytics.alert:read
+universe.analytics.dashboard:read
+universe.analytics:read
+universe.event:read
+universe.localization:read
+universe.matchmaking-configuration:read
+universe.notification-string:read
+universe.place:read
+universe.secret:read
+universe.thumbnail:read
+universe:read
+```
+
+A kind whose scope the key lacks is skipped, with the reason, and the rest goes ahead. Applying changes also needs write scopes, for the kinds the project changes. For that test experience they were `developer-product:write`, `game-pass:write`, `universe-places:write`, `universe.place:write` and `universe:write`. Once you have a project, `rollout doctor` prints the exact lists for it, read and apply separately (step 4), so use it to check the key you made.
+
+**Only with `state: datastore`** (the default; see [State](state.md#where-it-is-kept)), the key also needs read and write on the experience's data stores: `universe-datastores.objects:read`, `:create`, `:update` and `:delete`, and `universe-datastores.versions:list`. With `state: local` it needs none of these.
 
 Make a folder for your project, if you did not in step 1, and put the key in a file called `.env` inside it:
 
@@ -48,7 +78,9 @@ Make a folder for your project, if you did not in step 1, and put the key in a f
 ROLLOUT_API_KEY=<your API key>
 ```
 
-rollout reads `.env` from the folder you run it in, or a parent folder. A variable already set in your shell wins over `.env`. Add `.env` to your `.gitignore` now. The [authentication](authentication.md) page covers the optional cookie and what rollout prints.
+rollout reads `.env` from the folder you run it in, or a parent folder. A variable already set in your shell wins over `.env`. Add `.env` to your `.gitignore` now (`rollout init` does this for you; see step 3). The [authentication](authentication.md) page covers the optional cookie and what rollout prints.
+
+**The cookie is not needed for a first import.** A few properties can only be read with a `.ROBLOSECURITY` cookie, such as an experience's `genre` and localization. Without one, import skips each of them, lists it under `Skipped:` with the reason (for example `this operation only accepts a cookie; set ROBLOSECURITY`) and leaves it out of `rollout.yml`. The rest of the import goes ahead and exits 0. A later plan skips a cookie-only property that your file sets, with the same reason, and counts it on its last line (step 5). Set the cookie only if you want those properties managed.
 
 ## 3. Import your experience
 
@@ -58,7 +90,7 @@ rollout reads `.env` from the folder you run it in, or a parent folder. A variab
 rollout import --env production --universe 5678901234
 ```
 
-`--env` names the environment, which is one target experience in your project file. You pick the name. `--universe` is needed the first time, while the environment is not in `rollout.yml` yet.
+`--env` names the environment, which is one target experience in your project file. You pick the name. `--universe` is needed the first time, while the environment is not in `rollout.yml` yet. If `rollout.yml` already names the environment's universe (as `rollout init --universe` writes it), leave `--universe` out; giving it is allowed when it is the same number, and a different number stops the import with an error.
 
 Output:
 
@@ -103,7 +135,7 @@ Files: 2 downloaded
 Wrote rollout.yml (14 values added) and state for production.
 ```
 
-Each line is a kind of resource and what was found. `skipped` in place of `none` means rollout could not list that kind, usually because the key lacks a scope; a `Skipped:` block after the files says why. The rest of the import still goes ahead.
+Each line is a kind of resource and what was found. `skipped` in place of `none` means rollout could not list that kind, usually because the key lacks a scope; a `Skipped:` block after the files says why. The rest of the import still goes ahead, and the exit code is 0 even when kinds or properties were skipped. An import that fails outright exits 1.
 
 `none in state` means Roblox has no list for that kind and rollout has no bindings to read: import reads the assets, plugins and Creator Store products already bound in state, and cannot discover others. A config repository is known by its name, so writing that name under `configs` in `rollout.yml` is enough: the next import reads it. One that has nothing published yet is left as you wrote it.
 
@@ -148,7 +180,7 @@ On a first import, `vip` and `fiftyCoins` come from the names on Roblox, and the
 
 **`assets/`**, the files import downloaded: the place file and any icons. A line ending `(thumbnail copy)` means Roblox would only give a re-rendered, size-capped image, not the file that was uploaded.
 
-**The state for this environment**, in the data store `rollout` in the experience. It is not in the project folder, so there is nothing to commit and nothing here to delete. To keep state in the folder instead, put `state: local` in `rollout.yml` before the first import (`rollout init` writes a file to start from): the state is then `.rollout/state/production/`, and you must not delete it.
+**The state for this environment**, in the data store `rollout` in the experience. It is not in the project folder, so there is nothing to commit and nothing here to delete. To keep state in the folder instead, put `state: local` in `rollout.yml` before the first import (see `rollout init`, below): the state is then `.rollout/state/production/`, and you must not delete it.
 
 Import more environments the same way, with `--env staging --universe <id>`. Once the project describes one environment, importing another leaves the shared sections alone: only what differs from the project goes into `environments.staging.overrides`, and its downloaded files go under `assets/staging/` (a file identical to one the project already has is not kept twice). See [Importing a second environment](project-file.md#importing-a-second-environment).
 
@@ -161,27 +193,44 @@ environments:
     branches: [main]
 ```
 
+### `rollout init`, and local state
+
+`rollout import` writes `rollout.yml` itself, so you can skip this. Use `rollout init` when you want a starter file and a `.gitignore` before you import, or when you start a project with no experience to import:
+
+```
+rollout init --env production --universe 5678901234
+```
+
+`--env` (default `production`) names the environment, `--universe` is the experience's universe ID (without it the file holds the placeholder `YOUR_UNIVERSE_ID`, and init says to replace it), `--project <dir>` is the folder (default the current one, made if missing), and `--force` replaces an existing `rollout.yml`; without it, init stops with `rollout.yml already exists; use --force to replace it`. It writes:
+
+- `rollout.yml`: a schema line for your editor, the environment, `state: datastore` with a comment, `experience: {}` and commented examples;
+- `.gitignore`: made if missing, otherwise `.env` and `.rollout/` are added to it unless they are already there.
+
+To keep state in the folder instead of a data store, run `rollout init`, change `state: datastore` to `state: local` in `rollout.yml`, and then run `rollout import --env production`. With local state the key needs no data store scopes (step 2).
+
 ## 4. Check your setup
 
 ```
-rollout doctor
+rollout doctor --env production
 ```
 
-`rollout doctor` writes nothing. It makes one request with your API key to read the experience, one with the key to read the state entry in the data store, and one with the cookie if you have set one. It then prints the API key scopes your project needs, the properties that need a cookie, and whether any of your patches are stale (see [When Roblox changes](when-roblox-changes.md)). Its last line is the result:
+`rollout doctor` writes nothing. It makes one request with your API key to read the experience, with `state: datastore` one more with the key to read the state entry in the data store, and one with the cookie if you have set one. It then prints the API key scopes your project needs, the properties that need a cookie, and whether any of your patches are stale (see [When Roblox changes](when-roblox-changes.md)). Its last line is the result:
 
 ```
 Result: ok
 ```
+
+With `state: local`, doctor prints no `state:` line under `Credentials` and no `state: data store` line under its heading, lists no data store scopes, and reads nothing from the data store.
 
 It does not test which scopes your key has, apart from the state entry: if Roblox refuses the key for the data store, doctor fails and says to grant the key read and write on the experience's data stores, or to add `state: local`. For the rest it lists the scopes the project needs, so you can compare them with your key. If a read is refused for a missing scope, rollout retries with the cookie when the operation accepts it and the project allows it, and says so. Without a successful fallback, the property is skipped with the key's error, such as `HTTP 403: Scope not authorized.` Localization needs the cookie: no key can have the localization scopes Roblox's document asks for. See [Authentication](authentication.md).
 
 ## 5. Plan
 
 ```
-rollout plan
+rollout plan --env production
 ```
 
-With no `--env`, rollout picks the environment whose `branches` match your current git branch. If nothing matches the branch, rollout prints which branch it looked up and which environments exist, says there is nothing to do, and exits 0. When you are not in a git repository, or the branch is detached, rollout cannot tell which environment you mean and exits 1; use `--env production`.
+You can leave `--env` out once the folder is a git repository and the environment has `branches`: rollout then picks the environment whose `branches` match your current git branch (see [How an environment is chosen](project-file.md#how-an-environment-is-chosen)). In a folder that is not a git repository, or on a detached head, it cannot tell and exits 1; if no environment matches the branch, it says so, says there is nothing to do, and exits 0. `apply` and `doctor` choose the environment the same way and take `--env`; `import` always needs it.
 
 Right after an import the plan is clean:
 
@@ -191,7 +240,13 @@ rollout plan: production (universe 5678901234)
 Plan: no changes.
 ```
 
-That is the goal of this page: your file and Roblox agree.
+That is the goal of this page: your file and Roblox agree. When a plan has no changes but skipped some properties (for example cookie-only ones, with no cookie set), the last line says so, and that is still a clean plan:
+
+```
+Plan: no changes. 1 property skipped.
+```
+
+With more than one it reads `Plan: no changes. 3 properties skipped.`
 
 ## 6. Change one value and plan again
 
@@ -204,7 +259,7 @@ passes:
 ```
 
 ```
-rollout plan
+rollout plan --env production
 ```
 
 ```
@@ -269,7 +324,7 @@ error: passes.vip.pric: unknown property; did you mean `price`?
 **What has been tested.** The first live writes ran under supervision in one sandbox experience on 2026-12-01. The [coverage table](../../README.md#what-rollout-implements-today) marks completed write/read-back round trips as `verified`; everything else remains `documented` or `probed`. Some writes were refused, including the source-language icon and thumbnail calls; see the [verification report](../09-verification.md#first-live-writes-on-2026-12-01). State in a data store ran for one job at a time, and with two and three applies started at the same moment, where the lock let exactly one through each time. Run one job at a time, try your changes on a sandbox experience before using a live game, and run `rollout plan` afterwards to check the result.
 
 ```
-rollout apply
+rollout apply --env production
 ```
 
 Apply makes the same plan, prints it, and asks:
