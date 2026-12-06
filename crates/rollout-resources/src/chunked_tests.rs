@@ -74,8 +74,9 @@ fn the_built_in_asset_has_the_block_on_its_two_upload_targets_and_passes_the_con
     assert_eq!(create.start.size, "/file/filesize");
     assert_eq!(
         create.start.md5,
-        Some(("/file/md5Checksum".to_owned(), Md5Encoding::Base64))
+        Some(("/file/md5Checksum".to_owned(), Md5Encoding::Hex))
     );
+    assert_eq!(create.url.omitted_when_zero, ["offset"]);
     assert_eq!(create.start.chunk_plan, "/file/chunkPlan");
     assert_eq!(create.start.operation, "/operationPath");
     assert_eq!(
@@ -172,14 +173,19 @@ fn above_may_be_zero_so_that_every_file_goes_in_chunks() {
 }
 
 #[test]
-fn md5_may_be_left_out_and_hex_is_the_other_encoding() {
-    let hex = changed("md5-encoding: base64", "md5-encoding: hex");
+fn md5_may_be_left_out_and_base64_is_the_other_encoding() {
+    let base64 = changed(
+        "      md5-encoding: hex
+",
+        "      md5-encoding: base64
+",
+    );
     assert_eq!(
-        hex.create.unwrap().chunked.unwrap().start.md5,
-        Some(("/file/md5Checksum".to_owned(), Md5Encoding::Hex))
+        base64.create.unwrap().chunked.unwrap().start.md5,
+        Some(("/file/md5Checksum".to_owned(), Md5Encoding::Base64))
     );
     let without = changed(
-        "      md5: /file/md5Checksum\n      md5-encoding: base64\n",
+        "      md5: /file/md5Checksum\n      md5-encoding: hex\n",
         "",
     );
     assert_eq!(without.create.unwrap().chunked.unwrap().start.md5, None);
@@ -314,13 +320,13 @@ fn an_unknown_key_in_the_block_is_refused_where_it_is() {
 
 #[test]
 fn the_checksum_needs_its_encoding_and_the_encoding_its_checksum() {
-    let (at, message) = refused("      md5-encoding: base64\n", "");
+    let (at, message) = refused("      md5-encoding: hex\n", "");
     assert_eq!(at, "create.chunked.start.md5-encoding");
     assert!(message.contains("`md5` needs `md5-encoding`"), "{message}");
     let (at, message) = refused("      md5: /file/md5Checksum\n", "");
     assert_eq!(at, "create.chunked.start.md5");
     assert!(message.contains("`md5-encoding` needs `md5`"), "{message}");
-    let (at, message) = refused("md5-encoding: base64", "md5-encoding: base32");
+    let (at, message) = refused("      md5-encoding: hex\n", "      md5-encoding: base32\n");
     assert_eq!(at, "create.chunked.start.md5-encoding");
     assert!(message.contains("expected `base64` or `hex`"), "{message}");
 }
@@ -709,4 +715,83 @@ fn a_definition_that_puts_two_things_in_one_place_cannot_build_a_body() {
 fn the_encodings_have_names() {
     assert_eq!(Md5Encoding::Base64.name(), "base64");
     assert_eq!(Md5Encoding::Hex.name(), "hex");
+}
+
+#[test]
+fn omitted_when_zero_names_number_fields_of_the_url_and_may_be_left_out() {
+    for names in [
+        "[chunk]",
+        "[offset, length]",
+        "[chunk, offset, length]",
+        "[]",
+    ] {
+        let definition = changed(
+            "      omitted-when-zero: [offset]
+",
+            &format!(
+                "      omitted-when-zero: {names}
+"
+            ),
+        );
+        let url = definition.create.unwrap().chunked.unwrap().url;
+        let expected: Vec<&str> = names
+            .trim_matches(|c| c == '[' || c == ']')
+            .split(", ")
+            .filter(|n| !n.is_empty())
+            .collect();
+        assert_eq!(url.omitted_when_zero, expected, "{names}");
+    }
+    let without = changed(
+        "      omitted-when-zero: [offset]
+",
+        "",
+    );
+    assert!(
+        without
+            .create
+            .unwrap()
+            .chunked
+            .unwrap()
+            .url
+            .omitted_when_zero
+            .is_empty()
+    );
+}
+
+#[test]
+fn omitted_when_zero_refuses_a_name_that_is_not_a_number_field_and_a_value_that_is_not_a_list() {
+    for (to, message) in [
+        (
+            "omitted-when-zero: [verb]",
+            "expected `chunk`, `offset` or `length`, found",
+        ),
+        (
+            "omitted-when-zero: [1]",
+            "expected `chunk`, `offset` or `length`, found",
+        ),
+        (
+            "omitted-when-zero: [offset, offset]",
+            "`offset` is named twice",
+        ),
+        (
+            "omitted-when-zero: offset",
+            "expected a list of names, found",
+        ),
+        ("omitted-when-zero: true", "expected a list of names, found"),
+        (
+            "omitted-when-zero: { offset: 1 }",
+            "expected a list of names, found",
+        ),
+    ] {
+        let (at, found) = refused(
+            "      omitted-when-zero: [offset]
+",
+            &format!(
+                "      {to}
+"
+            ),
+        );
+        assert_eq!(at, "create.chunked.url.omitted-when-zero", "{to}");
+        assert!(found.contains(message), "{to}: {found}");
+    }
 }

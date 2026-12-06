@@ -500,10 +500,20 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
                     index + 1
                 )
             };
-            let chunk = reader
-                .unsigned(&names.chunk)
-                .known()
-                .ok_or_else(|| unusable("chunk number", &names.chunk))?;
+            // A number the answer leaves out when it is zero, where the definition says so: absent is 0. A null or a
+            // mistyped value is still unusable.
+            let zero = |name: &str, pointer: &str| {
+                names.omitted_when_zero.iter().any(|n| n == name)
+                    && element.pointer(pointer).is_none()
+            };
+            let chunk = if zero("chunk", &names.chunk) {
+                0
+            } else {
+                reader
+                    .unsigned(&names.chunk)
+                    .known()
+                    .ok_or_else(|| unusable("chunk number", &names.chunk))?
+            };
             let verb = reader
                 .string(&names.verb)
                 .known()
@@ -519,14 +529,22 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
                 .known()
                 .filter(|url| !url.trim().is_empty())
                 .ok_or_else(|| unusable("URL", &names.url))?;
-            let offset = reader
-                .unsigned(&names.offset)
-                .known()
-                .ok_or_else(|| unusable("start position", &names.offset))?;
-            let length = reader
-                .unsigned(&names.length)
-                .known()
-                .ok_or_else(|| unusable("length", &names.length))?;
+            let offset = if zero("offset", &names.offset) {
+                0
+            } else {
+                reader
+                    .unsigned(&names.offset)
+                    .known()
+                    .ok_or_else(|| unusable("start position", &names.offset))?
+            };
+            let length = if zero("length", &names.length) {
+                0
+            } else {
+                reader
+                    .unsigned(&names.length)
+                    .known()
+                    .ok_or_else(|| unusable("length", &names.length))?
+            };
             let expires = names
                 .expires
                 .as_deref()

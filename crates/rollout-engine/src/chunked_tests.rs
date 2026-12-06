@@ -248,9 +248,12 @@ fn project() -> Value {
     json!({"assets": {"logo": {"type": "decal", "name": "Logo", "creator": {"user": "1"}, "file": "logo.png"}}})
 }
 
-fn md5_base64(bytes: &[u8]) -> String {
-    use base64::Engine as _;
-    base64::engine::general_purpose::STANDARD.encode(Md5::digest(bytes))
+/// 32 lowercase hex digits: the encoding Roblox accepted live (base64 was refused as an invalid checksum).
+fn md5_hex(bytes: &[u8]) -> String {
+    Md5::digest(bytes)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
 }
 
 fn sha(bytes: &[u8]) -> String {
@@ -396,7 +399,7 @@ async fn a_whole_chunked_create_sends_every_request_in_order_with_the_bytes_the_
         json!({
             "contentType": "image/png",
             "filesize": 20,
-            "md5Checksum": md5_base64(FILE),
+            "md5Checksum": md5_hex(FILE),
             "chunkPlan": [8, 8, 4]
         })
     );
@@ -514,13 +517,13 @@ async fn the_start_bodys_checksum_is_the_md5_of_the_whole_file_as_the_definition
     let body = Env::json_body(&env.of(Method::Post, START_CREATE)[0]);
     assert_eq!(
         body["file"]["md5Checksum"],
-        json!("kAFQmDzST7DWlj99KOF/cg==")
+        json!("900150983cd24fb0d6963f7d28e17f72")
     );
     assert_eq!(body["file"]["chunkPlan"], json!([2, 1]));
     assert_eq!(body["file"]["filesize"], json!(3));
 
     // The other encoding is a change to the definition, and to nothing else.
-    let hex = json!({"create": {"chunked": {"above": 1, "chunk-size": 2, "start": {"md5-encoding": "hex"}}}});
+    let hex = json!({"create": {"chunked": {"above": 1, "chunk-size": 2, "start": {"md5-encoding": "base64"}}}});
     let definition = rollout_resources::builtin_with_patches(&[("asset", &hex)])
         .unwrap()
         .into_iter()
@@ -545,7 +548,7 @@ async fn the_start_bodys_checksum_is_the_md5_of_the_whole_file_as_the_definition
     let body = Env::json_body(&env.of(Method::Post, START_CREATE)[0]);
     assert_eq!(
         body["file"]["md5Checksum"],
-        json!("900150983cd24fb0d6963f7d28e17f72")
+        json!("kAFQmDzST7DWlj99KOF/cg==")
     );
 }
 
@@ -1801,5 +1804,226 @@ fn the_five_calls_are_not_among_the_calls_doctor_lists_and_ask_for_the_base_scop
     assert_eq!(
         write_scopes.into_iter().collect::<Vec<_>>(),
         ["asset:write"]
+    );
+}
+
+// ------------------------------------------------------------------- the start answer seen live
+
+/// The 6,005,299-byte file of the live run, patched to go in chunks of 5,242,880 bytes above 1,000,000.
+fn live_asset() -> Definition {
+    asset_with(1_000_000, 5_242_880)
+}
+
+fn live_bytes() -> Vec<u8> {
+    (0..6_005_299_u32)
+        .map(|i| u8::try_from(i % 251).unwrap_or(0))
+        .collect()
+}
+
+/// The start answer as Roblox gave it (the storage addresses are made up): numbers as text, chunks from 1, the operation
+/// path with its prefix, and NO `contentStart` on the first URL, because proto3 JSON leaves out a zero.
+fn live_answer() -> Value {
+    json!({
+        "operationPath": "operations/op-9",
+        "uploadUrls": [
+            {
+                "httpVerb": "PUT",
+                "url": format!("https://{STORAGE}/chunk/1?X-Sig=SIGNATURE1"),
+                "expirationTimeMs": "1797937794721",
+                "chunkNum": "1",
+                "contentLength": "5242880"
+            },
+            {
+                "httpVerb": "PUT",
+                "url": format!("https://{STORAGE}/chunk/2?X-Sig=SIGNATURE2"),
+                "expirationTimeMs": "1797937794721",
+                "chunkNum": "2",
+                "contentStart": "5242880",
+                "contentLength": "762419"
+            }
+        ]
+    })
+}
+
+fn live_env(name: &str, answer: Value) -> (Env, State, Vec<u8>) {
+    let env = Env::new(name);
+    let bytes = live_bytes();
+    let mut state = State::new();
+    state.bind("assets.logo", "555");
+    assert!(state.bind_file(
+        "assets.logo",
+        "file",
+        FileBinding::new(&sha(b"old bytes"), "1", false)
+    ));
+    env.file("logo.png", &bytes);
+    env.transport
+        .route_json(Method::Get, READ_555, 200, model_read("Logo", "1", "Model"));
+    env.transport
+        .route_json(Method::Patch, START_UPDATE, 200, answer);
+    env.route_chunk(1, 200, Some("\"etag-1\""));
+    env.route_chunk(2, 200, Some("\"etag-2\""));
+    env.transport
+        .route_json(Method::Post, OP_9_CHUNK_DONE, 200, json!({}));
+    env.transport
+        .route_json(Method::Post, OP_9_DONE, 200, pending("op-9"));
+    env.transport.route_json(
+        Method::Get,
+        OPERATION,
+        200,
+        json!({"operationId": "op-9", "done": true, "error": null, "response": {"assetId": "555", "revisionId": "3"}}),
+    );
+    env.transport
+        .route_json(Method::Delete, OP_9_ABORT, 200, json!({}));
+    (env, state, bytes)
+}
+
+#[tokio::test]
+async fn the_start_answer_seen_live_is_a_whole_chunked_update() {
+    let (env, state, bytes) = live_env("live-answer", live_answer());
+
+    let applied = run_apply(&env, live_asset(), model_project("Logo", "model"), state).await;
+
+    let logo = result(&applied, "assets.logo");
+    assert_eq!(logo.outcome, Outcome::Updated, "{:?}", logo.error);
+    assert_eq!(
+        env.sequence(),
+        [
+            "GET assets/v1/assets/555",
+            "PATCH assets/v1/assets/555:multipartUpload",
+            "PUT storage 1",
+            "POST assets/v1/operations/op-9:multipartUploadChunkComplete",
+            "PUT storage 2",
+            "POST assets/v1/operations/op-9:multipartUploadChunkComplete",
+            "POST assets/v1/operations/op-9:multipartUploadComplete",
+            "GET assets/v1/operations/op-9",
+        ]
+    );
+    // The start: the asset's ID and the facts of the file, with the checksum as 32 lowercase hex digits.
+    let body = Env::json_body(&env.of(Method::Patch, START_UPDATE)[0]);
+    assert_eq!(body["asset"], json!({"assetId": "555"}));
+    assert_eq!(body["file"]["filesize"], json!(6_005_299));
+    assert_eq!(body["file"]["chunkPlan"], json!([5_242_880, 762_419]));
+    assert_eq!(body["file"]["md5Checksum"], json!(md5_hex(&bytes)));
+    assert_eq!(body["file"]["md5Checksum"].as_str().unwrap().len(), 32);
+    // The first chunk starts at the byte the answer left out (0), the second where it says.
+    let chunks = env.storage();
+    let sent: Vec<&Vec<u8>> = chunks
+        .iter()
+        .map(|r| match r.body.as_ref().unwrap() {
+            Body::Bytes { data, .. } => data,
+            other => panic!("{other:?}"),
+        })
+        .collect();
+    assert_eq!(sent[0][..], bytes[..5_242_880]);
+    assert_eq!(sent[1][..], bytes[5_242_880..]);
+    // Each record has the number the URL named, as a number, and its ETag as received.
+    let records: Vec<Value> = env
+        .of(Method::Post, OP_9_CHUNK_DONE)
+        .iter()
+        .map(Env::json_body)
+        .collect();
+    assert_eq!(
+        records,
+        [
+            json!({"chunkNum": 1, "eTag": "\"etag-1\""}),
+            json!({"chunkNum": 2, "eTag": "\"etag-2\""}),
+        ]
+    );
+    assert!(env.of(Method::Post, OP_9_DONE)[0].body.is_none());
+    assert!(env.of(Method::Delete, "operations").is_empty());
+    let file = applied
+        .state
+        .resource("assets.logo")
+        .unwrap()
+        .files
+        .get("file")
+        .unwrap()
+        .clone();
+    assert_eq!(file.remote_id, "3");
+    assert_eq!(file.sha256, sha(&bytes));
+}
+
+#[tokio::test]
+async fn a_missing_start_position_is_refused_unless_the_definition_says_the_answer_omits_a_zero() {
+    // The same answer, with the definition's `omitted-when-zero` taken out by a patch: refused as it was before.
+    let block = json!({"chunked": {"above": 1_000_000, "chunk-size": 5_242_880, "url": {"omitted-when-zero": null}}});
+    let patch = json!({"create": block.clone(), "update": {"main": block}});
+    let definition = rollout_resources::builtin_with_patches(&[("asset", &patch)])
+        .unwrap()
+        .into_iter()
+        .find(|d| d.kind == "asset")
+        .unwrap();
+    let (env, state, _) = live_env("missing-offset", live_answer());
+
+    let applied = run_apply(&env, definition, model_project("Logo", "model"), state).await;
+
+    let logo = result(&applied, "assets.logo");
+    assert_eq!(logo.outcome, Outcome::Failed);
+    assert!(
+        logo.error
+            .as_deref()
+            .unwrap()
+            .contains("upload URL 1 of the answer has no usable start position (`/contentStart`)"),
+        "{:?}",
+        logo.error
+    );
+    assert_eq!(env.of(Method::Delete, OP_9_ABORT).len(), 1);
+    assert!(env.storage().is_empty());
+}
+
+#[tokio::test]
+async fn a_null_or_mistyped_start_position_is_refused_even_when_the_zero_may_be_omitted() {
+    for (value, name) in [
+        (Value::Null, "null"),
+        (json!("soon"), "text"),
+        (json!(-5), "negative"),
+        (json!([0]), "list"),
+    ] {
+        let mut answer = live_answer();
+        answer["uploadUrls"][0]["contentStart"] = value;
+        let (env, state, _) = live_env(&format!("bad-offset-{name}"), answer);
+
+        let applied = run_apply(&env, live_asset(), model_project("Logo", "model"), state).await;
+
+        let logo = result(&applied, "assets.logo");
+        assert_eq!(logo.outcome, Outcome::Failed, "{name}");
+        assert!(
+            logo.error.as_deref().unwrap().contains(
+                "upload URL 1 of the answer has no usable start position (`/contentStart`)"
+            ),
+            "{name}: {:?}",
+            logo.error
+        );
+        assert_eq!(env.of(Method::Delete, OP_9_ABORT).len(), 1, "{name}");
+        assert!(env.storage().is_empty(), "{name}");
+    }
+}
+
+#[tokio::test]
+async fn a_zero_that_is_present_and_a_length_that_is_absent_are_read_as_each_field_is_named() {
+    // A present zero is a zero.
+    let mut answer = live_answer();
+    answer["uploadUrls"][0]["contentStart"] = json!("0");
+    let (env, state, _) = live_env("present-zero", answer);
+    let applied = run_apply(&env, live_asset(), model_project("Logo", "model"), state).await;
+    assert_eq!(result(&applied, "assets.logo").outcome, Outcome::Updated);
+
+    // `length` is not named, so an answer that leaves it out is refused.
+    let mut answer = live_answer();
+    answer["uploadUrls"][1]
+        .as_object_mut()
+        .unwrap()
+        .remove("contentLength");
+    let (env, state, _) = live_env("no-length", answer);
+    let applied = run_apply(&env, live_asset(), model_project("Logo", "model"), state).await;
+    let logo = result(&applied, "assets.logo");
+    assert_eq!(logo.outcome, Outcome::Failed);
+    assert!(
+        logo.error
+            .as_deref()
+            .unwrap()
+            .contains("upload URL 2 of the answer has no usable length (`/contentLength`)"),
+        "{:?}",
+        logo.error
     );
 }

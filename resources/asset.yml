@@ -32,10 +32,12 @@ create:
   # not through the one call above ("A file sent in chunks" in docs/13). The guide says "For each call, you can only
   # create or update one asset with the file size up to 20 MB", https://create.roblox.com/docs/cloud/guides/usage-assets
   # (read 2026-12-05): 20000000 is that 20 MB taken as 10^6 bytes, the smaller reading, so that no file the limit
-  # refuses is sent in one call. `chunk-size` is rollout's choice (16 MiB); Roblox documents none. Not run live. The
-  # guide does not mention these calls, and the document does not say how `md5Checksum` is written: base64 of the
-  # 16-byte digest is the first guess (`md5-encoding: hex` is the other), and `operationPath` is called "ID of the
-  # operation", which may carry the `operations/` prefix of an operation's `path`.
+  # refuses is sent in one call. `chunk-size` is rollout's choice (16 MiB); Roblox documents none. The guide does not
+  # mention these calls, and the document does not say how `md5Checksum` is written. SEEN LIVE 2026-12-06 (a content
+  # update of a Model): base64 of the digest was refused (`HTTP 400: Invalid MD5 checksum.`) and 32 lowercase hex digits
+  # were accepted, so `md5-encoding: hex`. The answer's `operationPath` carries the `operations/` prefix, `chunkNum`
+  # starts at 1 and is text, and `expirationTimeMs` is an absolute time in milliseconds. The first URL has no
+  # `contentStart` (proto3 JSON leaves out a zero), so `omitted-when-zero: [offset]`. The create path is not run live.
   chunked:
     above: 20000000
     chunk-size: 16777216
@@ -46,7 +48,7 @@ create:
       content-type: /file/contentType
       size: /file/filesize
       md5: /file/md5Checksum
-      md5-encoding: base64
+      md5-encoding: hex
       chunk-plan: /file/chunkPlan
       operation: /operationPath
       operation-prefix: operations/
@@ -58,6 +60,7 @@ create:
       offset: /contentStart
       length: /contentLength
       expires: /expirationTimeMs
+      omitted-when-zero: [offset]
     chunk-done:
       op: POST apis/assets/v1/operations/{operationId}:multipartUploadChunkComplete
       param: operationId
@@ -106,7 +109,7 @@ update:
         content-type: /file/contentType
         size: /file/filesize
         md5: /file/md5Checksum
-        md5-encoding: base64
+        md5-encoding: hex
         chunk-plan: /file/chunkPlan
         operation: /operationPath
         operation-prefix: operations/
@@ -118,6 +121,7 @@ update:
         offset: /contentStart
         length: /contentLength
         expires: /expirationTimeMs
+        omitted-when-zero: [offset]
       chunk-done:
         op: POST apis/assets/v1/operations/{operationId}:multipartUploadChunkComplete
         param: operationId

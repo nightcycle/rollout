@@ -82,6 +82,9 @@ pub struct ChunkUrl {
     pub length: String,
     /// When the URL stops working. Not acted on: only said, in the reason a refused chunk gives.
     pub expires: Option<String>,
+    /// The number fields (`chunk`, `offset`, `length`) the answer leaves out when they are zero (proto3 JSON does):
+    /// one named here that is absent reads as 0. A null or mistyped value is still refused.
+    pub omitted_when_zero: Vec<String>,
 }
 
 /// The call that records one chunk as uploaded.
@@ -411,6 +414,39 @@ fn parse_url(value: &Value, loc: &str) -> Parsed<ChunkUrl> {
         None => None,
         Some(_) => Some(field(&mut o, "expires")?),
     };
+    let zero_loc = o.at("omitted-when-zero");
+    let omitted_when_zero = match o.raw("omitted-when-zero") {
+        None => Vec::new(),
+        Some(Value::Array(items)) => {
+            let mut names: Vec<String> = Vec::new();
+            for item in items {
+                match item.as_str() {
+                    Some(name @ ("chunk" | "offset" | "length")) => {
+                        if names.iter().any(|n| n == name) {
+                            return invalid(zero_loc, format!("`{name}` is named twice"));
+                        }
+                        names.push(name.to_owned());
+                    }
+                    _ => {
+                        return invalid(
+                            zero_loc,
+                            format!(
+                                "expected `chunk`, `offset` or `length`, found {}",
+                                describe(item)
+                            ),
+                        );
+                    }
+                }
+            }
+            names
+        }
+        Some(other) => {
+            return invalid(
+                zero_loc,
+                format!("expected a list of names, found {}", describe(other)),
+            );
+        }
+    };
     o.finish()?;
     Ok(ChunkUrl {
         verb,
@@ -419,6 +455,7 @@ fn parse_url(value: &Value, loc: &str) -> Parsed<ChunkUrl> {
         offset,
         length,
         expires,
+        omitted_when_zero,
     })
 }
 
