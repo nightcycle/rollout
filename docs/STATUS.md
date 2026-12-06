@@ -1,6 +1,6 @@
 # Status
 
-Last updated: 2026-12-06 01:39
+Last updated: 2026-12-06 01:47
 
 ## Progress
 
@@ -51,13 +51,14 @@ The live results are in `docs/09-verification.md`.
 
 | Work | Implementer | Milestone | Started |
 |---|---|---|---|
-| Nothing is running. 0.8.1 is out; the next items are under Next. | | | |
+| Round 71: `rollout doctor` chooses its environment as `check` does, a doctor that checked nothing against Roblox is not ok, and `rollout init` names `--env` (the fifty-fourth reading's first limit) | Claude Sonnet (worker) | M9 | 2026-12-06 01:47 |
+| Round 72: the asset quota report (`docs/14` §12, rank 1), with the user taken from the experience's owner through a context value that removes a prefix | Claude Sonnet (worker) | M8 | 2026-12-06 01:47 |
 
 ## Next
 
-1. **Doctor and init without an environment** (the fifty-fourth reading's first limit). Where doctor cannot tell the environment it checks no experience, yet ends with `Result: ok`; `rollout init` ends with "Next: set ROLLOUT_API_KEY, then run rollout doctor.", without `--env`.
+1. **Rounds 71 and 72** (In progress), then a reading of both, and a live read of the asset quotas on the sandbox.
 2. **`experience.visibility`, live**, only with the owner's go-ahead: testing the write means making the sandbox public for a moment.
-3. **`docs/14` row 15**: chunked uploads (the JSON-file half is round 63, built). And rank 1, the asset quota report, which needs a way to give a definition the user's ID (`docs/14` §12).
+3. **`docs/14` row 15**: chunked uploads (the JSON-file half is round 63, built).
 4. A dashboard, when one made in Creator Hub exists on the sandbox to import.
 
 ## Waiting on the project owner
