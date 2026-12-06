@@ -899,6 +899,8 @@ fn scratch(name: &str, inside_the_repository: bool) -> std::path::PathBuf {
     dir
 }
 
+/// Runs git in `dir`, with an identity and git's automatic maintenance off (as `git` in the CLI's
+/// `apply_tests.rs`: after a commit git may start it in the background and write a lock while the test runs).
 fn git(dir: &Path, args: &[&str]) {
     let output = std::process::Command::new("git")
         .args([
@@ -906,6 +908,10 @@ fn git(dir: &Path, args: &[&str]) {
             "user.name=rollout-test",
             "-c",
             "user.email=test@example.invalid",
+            "-c",
+            "maintenance.auto=false",
+            "-c",
+            "gc.auto=0",
         ])
         .args(args)
         .current_dir(dir)

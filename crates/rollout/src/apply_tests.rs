@@ -1837,7 +1837,10 @@ fn post_confirmation_errors_keep_json_stdout_machine_readable() {
 
 // ------------------------------------------------ choosing the environment by git branch
 
-/// Runs git in `dir`, with an identity, so a test can make its own repository.
+/// Runs git in `dir`, with an identity, so a test can make its own repository. Git's automatic maintenance is off: after
+/// a commit, git may start it in the background (on Linux and macOS it detaches), and it then writes
+/// `.git/objects/maintenance.lock` while the test runs (seen in CI on 2026-12-06, where doctor's check that it writes
+/// no file failed on that lock).
 pub(crate) fn git(dir: &Path, args: &[&str]) {
     let output = std::process::Command::new("git")
         .args([
@@ -1845,6 +1848,10 @@ pub(crate) fn git(dir: &Path, args: &[&str]) {
             "user.name=rollout-test",
             "-c",
             "user.email=test@example.invalid",
+            "-c",
+            "maintenance.auto=false",
+            "-c",
+            "gc.auto=0",
         ])
         .args(args)
         .current_dir(dir)
