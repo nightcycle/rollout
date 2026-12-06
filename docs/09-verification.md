@@ -2008,6 +2008,20 @@ It named limits, none of them blocking:
 
 So no key can make this read, and the cookie can. Until now rollout sent only the key, so the value was always unknown, and `rollout doctor` listed `universe.localization:read`, which no key can be given. Round 70 adds a patch file.
 
+**Rounds 69 and 70 on `dev`** (`c5b975d`, `3e5da7e`; 2026-12-05). The two rounds were written in parallel, on separate files. The director's gate passed on round 69 alone (4,946 tests), and again on the two together (4,949 tests, 22:43), each in the round's own worktree and target directory.
+- **Round 69: the fifty-third reading's F1, F2, L1, L5 and L6.**
+  - **F1.** Import judges a group by its values as the project loads them. When a member comes from a `$json` file that holds `null` and Roblox has none of the group's values, import leaves the group as written and prints a note.
+  - **F2.** The schema line ends at every line break the YAML reader knows. A test over every character pins the set.
+  - **L5.** A way-out argument that starts with `-` is joined to its flag.
+  - **L6.** A group's `null` is counted once.
+  - **L1.** It is documented.
+  - **A residual the worker named:** a whole group written as `{ $json: … }`. This cannot reach import: the loader refuses `$json` on a group (`docs/guide/project-file.md`).
+- **Round 70: the new pin's corrections.**
+  - **`target-languages-read-cookie`.** The target-language read takes the cookie, from the probe above. So `language.automaticTranslationAllowed` is 🍪, and doctor lists no `universe.localization` scope.
+  - **`asset-scopes-are-alternatives`.** The asset update and the asset operation poll keep `asset:write` only, as 0.8.0 asked.
+  - **`experience.visibility`.** It has a `doubt:` that quotes the new document. The README counts 31 in doubt; it was 30.
+  - **The director's corrections.** The new patch file's reason had said the `firstPartyOAuthOnly` flag means no key can have the scope; the evidence is the key-scope catalog and the 403. The guide's sentence on the scope list now holds for 0.8.0 and after. An extra blank line in `docs/11` was removed when the two rounds were joined.
+
 ## Tests
 
 ### Unit tests
