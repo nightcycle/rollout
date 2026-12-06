@@ -1,6 +1,6 @@
 # Status
 
-Last updated: 2026-12-06 04:05
+Last updated: 2026-12-06 04:50
 
 ## Progress
 
@@ -51,12 +51,12 @@ The live results are in `docs/09-verification.md`.
 
 | Work | Implementer | Milestone | Started |
 |---|---|---|---|
-| The fifty-fifth reading: rounds 71 to 73 and the probed marks (`7e2423c..e281c97`), before 0.9.0 | Claude Opus (reviewer) | M9 | 2026-12-06 02:43 |
-| Round 74: chunked asset uploads (`docs/14` row 15). It is kept off `dev` until 0.9.0 is cut. | Claude Sonnet (worker) | M8 | 2026-12-06 04:05 |
+| Round 75: the fifty-fifth reading's findings, before 0.9.0. Doctor is not ok without the API key, and says what `check` says for `--env` with no project. Also init's next line, "the first K shown", a blank `strip-prefix`, a `..` path parameter, and four doc fixes. | Claude Sonnet (worker) | M9 | 2026-12-06 04:50 |
+| Round 74: chunked asset uploads (`docs/14` row 15). Built offline and reviewed; one change being made: no abort once the upload's completion was accepted. It is kept off `dev` until 0.9.0 is cut. | Claude Sonnet (worker) | M8 | 2026-12-06 04:05 |
 
 ## Next
 
-1. **The fifty-fifth reading** (In progress), then 0.9.0. A changelog draft is ready.
+1. **Round 75** (In progress), a short reading of it, then 0.9.0. The fifty-fifth reading cleared rounds 71 to 73 (`docs/09`). A changelog draft is ready.
 2. **`experience.visibility`, live**, only with the owner's go-ahead: testing the write means making the sandbox public for a moment.
 3. **`docs/14` row 15**: chunked uploads (round 74, In progress; the JSON-file half is round 63, built). The calls are EXPERIMENTAL. The start call returns, for each chunk, a URL, the HTTP method to use (`httpVerb`), its byte range and an expiry. That URL is a storage URL, not a Roblox API, so no key or cookie may go to it. The chunk's ETag is taken from that URL's answer, which the document does not describe. A live test can update the probe Model (`docs/16` §2.5) rather than make a new asset.
 4. A dashboard, when one made in Creator Hub exists on the sandbox to import.
@@ -112,6 +112,7 @@ Newest first. One line per handoff.
 
 | Date | Agent | What changed | For the next agent |
 |---|---|---|---|
+| 2026-12-06 04:50 | Claude (director) | **The fifty-fifth reading** cleared rounds 71 to 73 for 0.9.0 (`docs/09`). Its findings go into round 75 before the release, because 0.9.0 already changes doctor's exit codes. The chief one: doctor says ok with no API key set.<br>**Round 74 (chunked uploads)** is built offline and reviewed. Its one change, no abort once the upload's completion was accepted, is being made. It stays off `dev` until 0.9.0 is cut.<br>The overall figure is still about 98%. | Workers' worktrees are made from `main`: a brief must say `git merge --ff-only <dev>` first. A worktree with no changes is removed when its worker stops, so spawn a fresh worker rather than resume it. |
 | 2026-12-06 04:00 | Claude (director) | **Round 73 committed** (`10c0345`) after the gate (4,989 tests), and pushed. An asset quota's ID is its asset type, quota type and period; the director added the period, so that two windows on one limit stay two quotas.<br>**Read live again** (`docs/09`): all six quotas, no warning. `e281c97` marks four of their properties `probed`.<br>The fifty-fifth reading now covers rounds 71 to 73.<br>M8 is at 96%. The overall figure is still about 98% (98.4). | Left to 100%: chunked uploads (`docs/14` row 15), a dashboard when one exists on the sandbox, M6's one setting the test account may not change, and the AI drafting job, which waits for the owner. |
 | 2026-12-06 02:52 | Claude (director) | **Rounds 71 and 72 committed** (`f7f5085`, `d0face5`) after the gate (4,984 tests), and pushed.<br>Round 71: doctor chooses its environment as `check` does, and a doctor that checked nothing is not ok. Two of its tests would have failed on CI's detached HEAD; the director fixed them, and init's next line now keeps `--project`.<br>Round 72: the asset quota report, through a context value that takes off a prefix.<br>**Read live** (`docs/09`): the quota list's items have no `path`, so the report read none of the six. Round 73 fixes the ID. The context value and its prefix worked.<br>The overall figure is still about 98%. | A CLI test that runs doctor, plan or apply on a project without `--env` or `--universe` must give its folder its own git repository, use a folder outside any repository, or pass `--env`: CI runs on a detached HEAD. |
 | 2026-12-06 01:39 | Claude (director) | **0.8.1 released** at 01:31 (`docs/09`).<br>The fifty-fourth reading found one regression: import dropped a schema line that held U+FFFD. `b890fbd` fixed it, with four guide corrections, and the reading's follow-up confirmed the fix. `89fba57` corrected what the guide said about import's exit codes.<br>Pull request 19 passed CI on three systems. `v0.8.1` is the merge, `7e2423c`. The five builds, the checksums and the Windows `--version` were checked, and Rokit installed it.<br>Pull request 16 and issue 15 were closed: `main` pins creator-docs `1527460`.<br>M9 is at 97%. The overall figure is still about 98%. | `rokit update` only changes `rokit.toml`; `rokit install` must follow it. The changelog, the 0.8.1 notes and the guide now say so. Next: doctor and init without an environment, then `docs/14` row 15. |

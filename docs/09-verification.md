@@ -2099,6 +2099,30 @@ So no key can make this read, and the cookie can. Until now rollout sent only th
 - `--json` gave the six with `usage` and `usageResetTime` null, `unknown` empty, and `"warnings": []`.
 - `e281c97` marks `quotaType`, `assetType`, `capacity` and `period` `probed`. `usage` and `usageResetTime` stay `documented`. The README counts 36 probed; it was 32. Its gate passed (4,989 tests).
 
+**The fifty-fifth reading** (Opus, offline; 2026-12-06). It read rounds 71 to 73 and `e281c97` against 0.8.1 (`7e2423c`), from fresh archives of `7e2423c`, `d0face5`, `10c0345` and `e281c97`, each with its own target directory. **Verdict: 0.9.0 can be cut from `e281c97` plus a version bump.** No finding meets the bar, and nothing regressed from 0.8.1.
+- **Checks.** `d0face5` passed every check (4,984 tests), and `e281c97` with git hidden (4,989 tests).
+  - The CLI and engine tests gave the same results with git hidden, on a detached HEAD and on a branch.
+  - The 49 predecessor probes failed with the same names on 0.8.1 and on `d0face5`. The r49 sweep's 84 summaries were the same on both, with HARM 0.
+  - The repros of r50 to r54 differ only where intended: the asset-quotas operation in the operation lists, doctor's new result lines and exit codes, and init's next line.
+- **Finding 1, intended:** doctor's exit codes change. Without `--env`, outside git or on a detached HEAD, it exits 1, `--offline` included. On a branch no environment names, it says nothing was checked and exits 1. A CI step that runs doctor without `--env` on a detached checkout passed on 0.8.1 and fails on 0.9.0. The changelog must say so.
+- **Finding 2, the same in 0.8.1:** doctor says ok when no credential is set. With `state: local`, or with no project, it prints `API key: not run - ROLLOUT_API_KEY is not set` and `Result: ok`, having sent no request. In CI, a missing secret makes doctor pass.
+- **Finding 3:** in a folder with no `rollout.yml`, doctor ignores `--env` and says to pass `--universe`. `check` says that `--env` needs a project with that environment.
+- **Finding 4, the asset quotas, limits only.** The live answer gave the same result through plan, `--json`, import, outputs, `state show`, check and a second import.
+  - Before the first import, a second label for one limit follows the order of Roblox's answer.
+  - A label moves (`imageRateLimitUpload3`) if a quota's period changes.
+  - A type holding `/` could join two rows into one ID.
+  - A missing type or period skips the item, with a warning.
+  - An empty list sent as `{}` is read as "none read".
+  - The universe is read twice on a run that observes the quotas.
+  - A group-owned experience also prints the context warning and the `rollout patch new` hint.
+  - A context value of `users/..` would send a path with `..` in it.
+  - Past twenty items, the heading says "the newest", though the list has no order.
+  - The sweep's 56 damaged answers each exit 0, with the plan still offering its change. A failed universe read stops before the quota call.
+- **Finding 5:** `strip-prefix` takes a prefix off a number's text, where `docs/13` said a number does not start with the prefix. A blank prefix loads.
+- **Finding 6:** init's next line ends in a full stop, which breaks the command if it is pasted with it.
+- **Finding 7:** the project-file guide's table of how an environment is chosen gives doctor plan's row, and has no `check`. `docs/14` §12 still says every property is `documented`; the director's `e281c97` missed it.
+- **The director's choice.** 0.9.0 already changes doctor's exit codes, so findings 2, 3, 5, 6 and 7, the heading's "newest", the `..` path and the label order go into round 75 before the release. The rest are recorded as known limits.
+
 ## Tests
 
 ### Unit tests
