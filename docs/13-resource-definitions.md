@@ -2032,7 +2032,7 @@ properties:
 
 ### A file sent in chunks
 
-Status: **Proposed**, written 2026-12-06 (round 74), built offline and not run against Roblox. Roblox's guide limits one upload call to 20 MB. A file larger than that goes through five EXPERIMENTAL calls: one that starts the upload and names the pre-signed storage URLs, one `PUT` of each chunk's bytes to its URL, one call per chunk that records the `ETag` the storage answered with, one that completes the upload and answers the operation to wait for, and one that aborts. A `chunked` block on `create` or an update target says how; the target must be `body: multipart` and have a `wait` (the completion answers the same operation the one call would), and `remove` may not have it.
+Status: **Proposed**, written 2026-12-06 (round 74) and built offline. A content update in two chunks was run against Roblox the same day (`docs/09`); the create path was not. Roblox's guide limits one upload call to 20 MB. A file larger than that goes through five EXPERIMENTAL calls: one that starts the upload and names the pre-signed storage URLs, one `PUT` of each chunk's bytes to its URL, one call per chunk that records the `ETag` the storage answered with, one that completes the upload and answers the operation to wait for, and one that aborts. A `chunked` block on `create` or an update target says how; the target must be `body: multipart` and have a `wait` (the completion answers the same operation the one call would), and `remove` may not have it.
 
 ```yaml
 create:

@@ -37,7 +37,9 @@ create:
   # update of a Model): base64 of the digest was refused (`HTTP 400: Invalid MD5 checksum.`) and 32 lowercase hex digits
   # were accepted, so `md5-encoding: hex`. The answer's `operationPath` carries the `operations/` prefix, `chunkNum`
   # starts at 1 and is text, and `expirationTimeMs` is an absolute time in milliseconds. The first URL has no
-  # `contentStart` (proto3 JSON leaves out a zero), so `omitted-when-zero: [offset]`. The create path is not run live.
+  # `contentStart` (proto3 JSON leaves out a zero), so `omitted-when-zero: [offset]`. With both, the same update went
+  # through: two chunks, each `PUT` with no `Content-Type` and its `ETag` sent back as received, quotes included, and
+  # version 8 read back through asset delivery was the file, byte for byte. The create path is not run live.
   chunked:
     above: 20000000
     chunk-size: 16777216
