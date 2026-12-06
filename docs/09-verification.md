@@ -2142,6 +2142,37 @@ So no key can make this read, and the cookie can. Until now rollout sent only th
 - **Checked.** The next plan had no changes, and showed version 8, moderation approved. Version 8, read back through asset delivery (`GET apis/asset-delivery-api/v1/assetId/{assetId}/version/{versionNumber}`, gzip), was 6,005,299 bytes with the local file's SHA-256.
 - **Not run:** the create path, since one test Model is allowed. Chunks smaller than 5 MiB were not tried. `9729f62` records the run in `asset.yml`, `docs/13`, `docs/14`, the project-file guide and the README. Marks are unchanged: `file` was already `verified` through the one call.
 
+**The fifty-fifth reading's follow-up** (Opus, offline; 2026-12-06, 05:19 to 06:44). It read round 75 (`ca70ee8`) against `e281c97`, each from a fresh snapshot with its own target folder, and read the first version bump (`aef56f0`) without building it. **Verdict: 0.9.0 can be cut from `ca70ee8` plus a version bump.** No finding meets the bar, the reading's findings 2 to 7 are fixed, and every difference from `e281c97` is one round 75 intended.
+- **Checks.** The gate on `ca70ee8` with git hidden passed (4,995 tests). The `rollout` crate (823 tests) and the engine (1,889) gave the same results with git hidden, on a detached HEAD and on a branch. The 49 predecessor probes, the r49 sweep's 84 summaries and the repros of r50 to r55 match `e281c97`, except where round 75 meant them to differ.
+- **Doctor's matrix with credentials**, 960 rows a build: four git states, three projects, four credential sets (key and cookie, key only, cookie only, neither), four flag sets and four modes, and `check`. 208 doctor rows changed and no `check` row. 128 are `--env` with no project, which now exit 1 with `check`'s error; 80 have no key and no `--offline`, which now exit 1 with the no-key line. No row without `--offline` ends ok without the key's read. With `--offline` no row sends a request, and credentials do not change the result. A machine with only a cookie now fails doctor, as designed; `plan` still runs there.
+- **The dot-segment refusal.** Only `.` and `..` are refused. An empty value, `...`, `a.b`, `%2e%2e`, `.%2e`, `a/..` and the other values tried are sent as before. `e281c97` sent `PATCH` and `DELETE .../secrets/..` with the key, a URL that resolves to `.../universes/100/`.
+- **Finding 1, intended:** the two new doctor exit codes. A CI job with only a cookie secret that runs doctor passes on 0.8.1 and fails on 0.9.0. The changelog says so.
+- **Finding 2:** no test of apply's mapping of the refusal to "not sent".
+- **Finding 3:** `docs/07` could be read as if `--offline` excused `--env` with no project, and the changelog did not say.
+- **Findings 4 and 5, limits unchanged from `e281c97`:** with `--offline`, a missing key is ok while a missing cookie for a project that needs one is not; the asset-quota limits recorded before; import binds only the 20 quotas shown of 30.
+- **The director's choice.** Findings 2 and 3 were fixed before the release, in round 75b.
+
+**Round 75b on `dev`** (`fdad174`; 2026-12-06). `round75_tests.rs`, made from the reading's probe, with kinds over real spec operations:
+- an update or removal of an item whose ID is `.` or `..` fails with the refusal, sends no write, keeps the binding and leaves nothing pending;
+- a create of a kind whose IDs Roblox assigns, with `..` in its path, leaves no pending entry;
+- a create of an `id: label` kind named `..` is not sent;
+- `...`, `a.b` and `%2e%2e` are written and removed as before.
+
+**The director's check:** with the mapping broken (the refusal counted as an unknown outcome), only the pending-entry test failed. For an update, a removal or an `id: label` create the two outcomes look the same from outside; only a create that is written down as pending before it is sent tells them apart, so the test the reading suggested (an update and a removal) would not have caught it. `docs/07`, `docs/11` and the changelog now say that `--env` with no `rollout.yml` exits 1, `--offline` included.
+
+**0.9.0 released** (2026-12-06).
+- The version bump, `6082a7e`, changed only the ten workspace crates' versions in `Cargo.lock`, `Cargo.toml` and the changelog. The gate passed on a clean snapshot on a detached HEAD (4,999 tests).
+- The new build ran doctor and plan on the sandbox, read only: the key, cookie and state checks were ok, `Result: ok`, and `Plan: no changes.`
+- **Pull request 20's first CI run failed on Linux and macOS**, in one test: doctor's check that it writes no file in its project found a new `.git/objects/maintenance.lock`. Doctor wrote nothing. The test's own `git commit` had started `git maintenance run --auto --detach`, which on those systems runs on in the background and took its lock while doctor ran; Windows passed. `ea636ac` turns git's automatic maintenance off in the two test helpers that make commits: with git's trace, a commit then starts none. The gate passed again (4,999 tests).
+- The second run passed on Linux, macOS and Windows (28, 34 and 42 minutes), and the pull request was merged at 08:50. `v0.9.0` was tagged on the merge, `fd17d89`, whose tree is `ea636ac`'s.
+- The release workflow ran from 08:50 to 09:35: Verify, then five builds and a draft.
+- Every checksum in `SHA256SUMS` matched. The Windows binary printed `rollout 0.9.0` and the spec `15274606f1`.
+- The notes were set from `CHANGELOG.md`, and the release was published as the latest at 09:36.
+- The schema URL that `rollout init` writes for 0.9.0 served the file (HTTP 200), identical to `schema/rollout.schema.json`.
+- **Rokit 1.0.0, in the second new user's project:** `rokit update nightcycle/rollout` changed `rokit.toml` from 0.8.1 to 0.9.0, `rokit install` installed it, and `rollout --version` printed `rollout 0.9.0`.
+
+**Round 74 on `dev`** (`31977a1` to `9761ebd`; 2026-12-06). Rebased onto the release's merge; its tree is the one gated on `ea636ac` (5,069 tests). It brings chunked uploads (`docs/13`, "A file sent in chunks"), run live on the probe Model the same morning (above). It is in no release yet.
+
 ## Tests
 
 ### Unit tests
