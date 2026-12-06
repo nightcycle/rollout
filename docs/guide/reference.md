@@ -1346,10 +1346,10 @@ observe: [assetQuotas]
 |---|---|---|---|---|
 | `quotaType` | enum | `unspecified`, `rateLimitUpload`, `rateLimitCreatorStoreDistribute` |  | read-only |
 | `assetType` | enum | `unspecified`, `image`, `tshirt`, `audio`, `mesh`, `lua`, `hat`, `place`, `model`, `shirt`, `pants`, `decal`, `head`, `face`, `gear`, `animation`, `torso`, `rightArm`, `leftArm`, `leftLeg`, `rightLeg`, `youtubeVideo`, `app`, `code`, `plugin`, `solidModel`, `meshPart`, `hairAccessory`, `faceAccessory`, `neckAccessory`, `shoulderAccessory`, `frontAccessory`, `backAccessory`, `waistAccessory`, `climbAnimation`, `deathAnimation`, `fallAnimation`, `idleAnimation`, `jumpAnimation`, `runAnimation`, `swimAnimation`, `walkAnimation`, `poseAnimation`, `localizationTableManifest`, `localizationTableTranslation`, `emoteAnimation`, `video`, `texturePack`, `tshirtAccessory`, `shirtAccessory`, `pantsAccessory`, `jacketAccessory`, `sweaterAccessory`, `shortsAccessory`, `leftShoeAccessory`, `rightShoeAccessory`, `dressSkirtAccessory`, `fontFamily`, `fontFace`, `meshHiddenSurfaceRemoval`, `eyebrowAccessory`, `eyelashAccessory`, `moodAnimation`, `dynamicHead`, `codeSnippet`, `adsVideo` |  | read-only |
-| `usage` | string |  |  | read-only |
+| `usage` | string |  |  | read-only; Roblox leaves it out while unset |
 | `capacity` | string |  |  | read-only |
 | `period` | enum | `unspecified`, `month`, `day` |  | read-only |
-| `usageResetTime` | string |  |  | read-only |
+| `usageResetTime` | string |  |  | read-only; Roblox leaves it out while unset |
 
 ## Not in this page
 

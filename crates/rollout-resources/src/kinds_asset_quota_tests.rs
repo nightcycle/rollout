@@ -204,20 +204,13 @@ fn a_missing_or_mistyped_field_makes_that_property_unknown_with_a_warning() {
     let (out, warnings) = read(
         &quotas(),
         json!({
-            "path": "users/123/asset-quotas/q1",
             "quotaType": 7,
             "assetType": "NOT_A_TYPE",
             "usage": {"a": 1},
             "capacity": "100",
         }),
     );
-    for name in [
-        "quotaType",
-        "assetType",
-        "usage",
-        "period",
-        "usageResetTime",
-    ] {
+    for name in ["quotaType", "assetType", "usage", "period"] {
         assert!(matches!(get(&out, name), Observed::Unknown), "{name}");
     }
     assert_eq!(get(&out, "capacity"), &Observed::Known(json!("100")));
@@ -395,4 +388,50 @@ fn the_contract_refuses_a_prefix_on_a_field_that_is_not_text() {
         "{found:?}"
     );
     assert!(found[0].message.contains("taken off text"), "{found:?}");
+}
+
+// ---------------------------------------------------------------------- what Roblox sent live (2026-12-06)
+
+#[test]
+fn the_id_is_made_of_the_two_types_and_the_period_and_nothing_reads_path() {
+    let definition = quotas();
+    let list = definition.list.as_ref().unwrap();
+    let parts: Vec<&IdPart> = list.id.parts().iter().collect();
+    assert_eq!(
+        parts,
+        [
+            &IdPart::Pointer("/assetType".to_owned()),
+            &IdPart::Pointer("/quotaType".to_owned()),
+            &IdPart::Pointer("/period".to_owned())
+        ]
+    );
+    assert!(!list.pieces, "wire values have no `/`: not `id: pieces`");
+    let reads_path = definition
+        .properties
+        .iter()
+        .flat_map(|(_, p)| p.read.iter())
+        .any(|r| r.pointer == "/path");
+    assert!(!reads_path);
+}
+
+#[test]
+fn an_item_as_roblox_sent_it_live_reads_with_usage_and_reset_time_not_set_and_no_warning() {
+    let (out, warnings) = read(
+        &quotas(),
+        json!({
+            "quotaType": "RATE_LIMIT_CREATOR_STORE_DISTRIBUTE",
+            "assetType": "MESH_PART",
+            "capacity": "10",
+            "period": "MONTH",
+        }),
+    );
+    assert!(warnings.is_empty(), "{warnings:?}");
+    assert_eq!(get(&out, "usage"), &Observed::Absent);
+    assert_eq!(get(&out, "usageResetTime"), &Observed::Absent);
+    assert_eq!(get(&out, "capacity"), &Observed::Known(json!("10")));
+    assert_eq!(get(&out, "assetType"), &Observed::Known(json!("meshPart")));
+    // Only those two are left out: a missing `capacity` is still unknown, with a warning.
+    let (out, warnings) = read(&quotas(), json!({"quotaType": "RATE_LIMIT_UPLOAD"}));
+    assert!(matches!(get(&out, "capacity"), Observed::Unknown));
+    assert!(!warnings.is_empty());
 }

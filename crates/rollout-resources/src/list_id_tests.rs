@@ -83,6 +83,8 @@ fn an_id_written_as_one_piece_is_what_it_was() {
             "customSignal" => assert_eq!(list.id.parts().len(), 2),
             "localizationEntry" => assert_eq!(list.id.parts().len(), 4),
             "configRevision" => assert_eq!(list.id.parts().len(), 2),
+            // An asset quota's is its asset type, its quota type and its period: Roblox sends no `path`.
+            "assetQuota" => assert_eq!(list.id.parts().len(), 3),
             _ => assert!(list.id.parts().len() == 1, "{}", definition.kind),
         }
     }

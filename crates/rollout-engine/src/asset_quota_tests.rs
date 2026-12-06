@@ -80,13 +80,14 @@ impl Env {
             .route_json(Method::Get, MEDIA, 200, json!({"data": [video(1)]}));
     }
 
-    /// Two pages of quotas: the second is asked for with the first one's token, so its route comes first.
+    /// Two pages of quotas: the second is asked for with the first one's token, so its route comes first. The items
+    /// are made as Roblox made them live: no `path`, and `usage` and `usageResetTime` only where something is used.
     fn two_pages(&self) {
         self.transport.route_json(
             Method::Get,
             "pageToken=next2",
             200,
-            json!({"assetQuotas": [quota("audio", "RATE_LIMIT_UPLOAD", "AUDIO", "1")]}),
+            json!({"assetQuotas": [live("AUDIO", "RATE_LIMIT_UPLOAD", "100", "MONTH")]}),
         );
         self.transport.route_json(
             Method::Get,
@@ -94,12 +95,19 @@ impl Env {
             200,
             json!({
                 "assetQuotas": [
-                    quota("image", "RATE_LIMIT_UPLOAD", "IMAGE", "7"),
-                    quota("mesh", "RATE_LIMIT_UPLOAD", "MESH", "2"),
+                    used("IMAGE", "RATE_LIMIT_UPLOAD", "7"),
+                    live("MESH", "RATE_LIMIT_UPLOAD", "100", "MONTH"),
                 ],
                 "nextPageToken": "next2",
             }),
         );
+    }
+
+    /// The answer the sandbox owner's quotas gave on 2026-12-06: six items, one page, no `nextPageToken`.
+    fn live_answer(&self) {
+        let items: Vec<Value> = LIVE.iter().map(|(a, q, c, p)| live(a, q, c, p)).collect();
+        self.transport
+            .route_json(Method::Get, QUOTAS, 200, json!({ "assetQuotas": items }));
     }
 
     fn requests(&self) -> Vec<HttpRequest> {
@@ -146,17 +154,53 @@ impl Env {
     }
 }
 
-/// A quota as the document's `AssetQuota` has it, every field.
-fn quota(id: &str, quota_type: &str, asset_type: &str, usage: &str) -> Value {
+/// The six quotas the sandbox owner's list gave live: asset type, quota type, capacity and period.
+const LIVE: [(&str, &str, &str, &str); 6] = [
+    ("AUDIO", "RATE_LIMIT_UPLOAD", "100", "MONTH"),
+    ("VIDEO", "RATE_LIMIT_UPLOAD", "20", "DAY"),
+    (
+        "DECAL",
+        "RATE_LIMIT_CREATOR_STORE_DISTRIBUTE",
+        "10",
+        "MONTH",
+    ),
+    (
+        "MESH_PART",
+        "RATE_LIMIT_CREATOR_STORE_DISTRIBUTE",
+        "10",
+        "MONTH",
+    ),
+    (
+        "MODEL",
+        "RATE_LIMIT_CREATOR_STORE_DISTRIBUTE",
+        "10",
+        "MONTH",
+    ),
+    (
+        "PLUGIN",
+        "RATE_LIMIT_CREATOR_STORE_DISTRIBUTE",
+        "2",
+        "MONTH",
+    ),
+];
+
+/// A quota as Roblox sent it live: four fields. No `path`, and no `usage` or `usageResetTime`, which it leaves out
+/// where nothing is used.
+fn live(asset_type: &str, quota_type: &str, capacity: &str, period: &str) -> Value {
     json!({
-        "path": format!("users/123/asset-quotas/{id}"),
         "quotaType": quota_type,
         "assetType": asset_type,
-        "usage": usage,
-        "capacity": "100",
-        "period": "MONTH",
-        "usageResetTime": "2026-12-31T00:00:00Z",
+        "capacity": capacity,
+        "period": period,
     })
+}
+
+/// A quota that has something used, so it carries `usage` and `usageResetTime` as well (the document's other fields).
+fn used(asset_type: &str, quota_type: &str, usage: &str) -> Value {
+    let mut item = live(asset_type, quota_type, "100", "MONTH");
+    item["usage"] = json!(usage);
+    item["usageResetTime"] = json!("2026-12-31T00:00:00Z");
+    item
 }
 
 fn video(n: u64) -> Value {
@@ -253,9 +297,9 @@ async fn a_user_owned_experience_lists_its_owners_quotas_over_two_pages() {
     assert_eq!(
         ids,
         [
-            "users/123/asset-quotas/image",
-            "users/123/asset-quotas/mesh",
-            "users/123/asset-quotas/audio"
+            "IMAGE/RATE_LIMIT_UPLOAD/MONTH",
+            "MESH/RATE_LIMIT_UPLOAD/MONTH",
+            "AUDIO/RATE_LIMIT_UPLOAD/MONTH"
         ]
     );
     // The label is made of the asset type and the quota type.
@@ -271,6 +315,9 @@ async fn a_user_owned_experience_lists_its_owners_quotas_over_two_pages() {
     ] {
         assert_eq!(value(quotas, 0, name), &known(wanted), "{name}");
     }
+    // An item without them has them not set, and says nothing.
+    assert_eq!(value(quotas, 1, "usage"), &Observed::Absent);
+    assert_eq!(value(quotas, 1, "usageResetTime"), &Observed::Absent);
     assert!(plan.warnings.is_empty(), "{:?}", plan.warnings);
     // The user's ID is the owner's path without `users/`, and the list is asked for 100 at a time, then with
     // the token the first page gave.
@@ -345,11 +392,11 @@ async fn a_quota_with_a_field_missing_or_mistyped_makes_only_that_value_unknown(
         QUOTAS,
         200,
         json!({"assetQuotas": [{
-            "path": "users/123/asset-quotas/odd",
             "quotaType": "RATE_LIMIT_UPLOAD",
             "assetType": 5,
             "usage": {"a": 1},
             "capacity": "100",
+            "period": "MONTH",
         }]}),
     );
     let plan = run_plan(&env, &State::new(), &["assetQuotas"]).await;
@@ -361,35 +408,215 @@ async fn a_quota_with_a_field_missing_or_mistyped_makes_only_that_value_unknown(
         value(quotas, 0, "quotaType"),
         &known(json!("rateLimitUpload"))
     );
-    for name in ["assetType", "usage", "period", "usageResetTime"] {
+    for name in ["assetType", "usage"] {
         assert!(
             matches!(value(quotas, 0, name), Observed::Unknown),
             "{name}: {:?}",
             value(quotas, 0, name)
         );
     }
+    // The field Roblox leaves out is not set, which is not a damaged one.
+    assert_eq!(value(quotas, 0, "usageResetTime"), &Observed::Absent);
     assert!(!plan.warnings.is_empty());
     env.assert_no_writes();
 }
 
 #[tokio::test]
-async fn a_quota_with_no_path_is_skipped_with_a_warning_and_the_count_says_so() {
-    let env = Env::new("no-path");
+async fn the_live_answer_of_six_quotas_with_no_path_is_read_whole_and_without_a_warning() {
+    let env = Env::new("live");
     env.owned_by_user();
-    let mut bare = quota("x", "RATE_LIMIT_UPLOAD", "AUDIO", "1");
-    bare.as_object_mut().unwrap().remove("path");
+    env.live_answer();
+    let plan = run_plan(&env, &State::new(), &["assetQuotas"]).await;
+    let quotas = of(&plan.observed, "assetQuotas");
+    assert_eq!(quotas.failed, None);
+    assert_eq!(quotas.incomplete, None, "{quotas:?}");
+    assert_eq!(quotas.total, 6);
+    assert_eq!(quotas.lines()[0], "  assetQuotas: 6 in all");
+    let ids: Vec<&str> = quotas.shown.iter().map(|i| i.id.as_str()).collect();
+    assert_eq!(
+        ids,
+        [
+            "AUDIO/RATE_LIMIT_UPLOAD/MONTH",
+            "VIDEO/RATE_LIMIT_UPLOAD/DAY",
+            "DECAL/RATE_LIMIT_CREATOR_STORE_DISTRIBUTE/MONTH",
+            "MESH_PART/RATE_LIMIT_CREATOR_STORE_DISTRIBUTE/MONTH",
+            "MODEL/RATE_LIMIT_CREATOR_STORE_DISTRIBUTE/MONTH",
+            "PLUGIN/RATE_LIMIT_CREATOR_STORE_DISTRIBUTE/MONTH",
+        ]
+    );
+    let labels: Vec<&str> = quotas.shown.iter().map(|i| i.label.as_str()).collect();
+    assert_eq!(
+        labels,
+        [
+            "audioRateLimitUpload",
+            "videoRateLimitUpload",
+            "decalRateLimitCreatorStoreDistribute",
+            "meshPartRateLimitCreatorStoreDistribute",
+            "modelRateLimitCreatorStoreDistribute",
+            "pluginRateLimitCreatorStoreDistribute",
+        ]
+    );
+    assert_eq!(value(quotas, 1, "period"), &known(json!("day")));
+    assert_eq!(value(quotas, 1, "capacity"), &known(json!("20")));
+    // Left out by Roblox where nothing is used: not set, and no warning.
+    for index in 0..6 {
+        assert_eq!(value(quotas, index, "usage"), &Observed::Absent);
+        assert_eq!(value(quotas, index, "usageResetTime"), &Observed::Absent);
+    }
+    assert!(plan.warnings.is_empty(), "{:?}", plan.warnings);
+    assert_eq!(env.asked_for("asset-quotas").len(), 1);
+    env.assert_no_writes();
+}
+
+#[tokio::test]
+async fn one_limit_over_two_periods_is_two_quotas_in_the_plan_and_in_import() {
+    // A daily and a monthly limit on the same uploads: the period is part of the ID, so both are listed.
+    let env = Env::new("two-periods");
+    env.owned_by_user();
     env.transport.route_json(
         Method::Get,
         QUOTAS,
         200,
-        json!({"assetQuotas": [quota("a", "RATE_LIMIT_UPLOAD", "IMAGE", "1"), bare]}),
+        json!({"assetQuotas": [
+            live("IMAGE", "RATE_LIMIT_UPLOAD", "100", "MONTH"),
+            live("IMAGE", "RATE_LIMIT_UPLOAD", "5", "DAY"),
+        ]}),
+    );
+    let plan = run_plan(&env, &State::new(), &["assetQuotas"]).await;
+    let quotas = of(&plan.observed, "assetQuotas");
+    assert_eq!(quotas.total, 2);
+    assert_eq!(quotas.incomplete, None, "{quotas:?}");
+    let ids: Vec<&str> = quotas.shown.iter().map(|i| i.id.as_str()).collect();
+    assert_eq!(
+        ids,
+        [
+            "IMAGE/RATE_LIMIT_UPLOAD/MONTH",
+            "IMAGE/RATE_LIMIT_UPLOAD/DAY"
+        ]
+    );
+    // The label is the two types, so the second is numbered, as any label that is taken is.
+    let labels: Vec<&str> = quotas.shown.iter().map(|i| i.label.as_str()).collect();
+    assert_eq!(labels, ["imageRateLimitUpload", "imageRateLimitUpload2"]);
+    assert_eq!(value(quotas, 0, "capacity"), &known(json!("100")));
+    assert_eq!(value(quotas, 0, "period"), &known(json!("month")));
+    assert_eq!(value(quotas, 1, "capacity"), &known(json!("5")));
+    assert_eq!(value(quotas, 1, "period"), &known(json!("day")));
+    assert!(plan.warnings.is_empty(), "{:?}", plan.warnings);
+    env.assert_no_writes();
+
+    // Import binds the same two, under the same labels.
+    let env = Env::new("two-periods-import");
+    env.owned_by_user();
+    env.transport.route_json(
+        Method::Get,
+        QUOTAS,
+        200,
+        json!({"assetQuotas": [
+            live("IMAGE", "RATE_LIMIT_UPLOAD", "100", "MONTH"),
+            live("IMAGE", "RATE_LIMIT_UPLOAD", "5", "DAY"),
+        ]}),
+    );
+    let result = run_import(&env, &State::new(), &["assetQuotas"]).await;
+    let bound: Vec<(&str, &str)> = result
+        .bindings
+        .iter()
+        .filter(|b| b.address.starts_with("assetQuotas."))
+        .map(|b| (b.address.as_str(), b.id.as_str()))
+        .collect();
+    assert_eq!(
+        bound,
+        [
+            (
+                "assetQuotas.imageRateLimitUpload",
+                "IMAGE/RATE_LIMIT_UPLOAD/MONTH"
+            ),
+            (
+                "assetQuotas.imageRateLimitUpload2",
+                "IMAGE/RATE_LIMIT_UPLOAD/DAY"
+            ),
+        ]
+    );
+    env.assert_only_reads();
+}
+
+#[tokio::test]
+async fn a_repeated_triple_is_the_row_already_listed_and_the_first_one_is_kept() {
+    // The reader's rule for any list: a row with the ID of one already listed is that row again, whatever else it
+    // holds (only the list's `where` and `except` fields could tell two rows of one ID apart, and this list has
+    // none). The first is kept, the later one is dropped with no warning, and the count does not include it.
+    let env = Env::new("repeat");
+    env.owned_by_user();
+    env.transport.route_json(
+        Method::Get,
+        QUOTAS,
+        200,
+        json!({"assetQuotas": [
+            live("AUDIO", "RATE_LIMIT_UPLOAD", "100", "MONTH"),
+            live("AUDIO", "RATE_LIMIT_UPLOAD", "100", "MONTH"),
+            live("IMAGE", "RATE_LIMIT_UPLOAD", "100", "MONTH"),
+            live("IMAGE", "RATE_LIMIT_UPLOAD", "5", "MONTH"),
+        ]}),
+    );
+    let plan = run_plan(&env, &State::new(), &["assetQuotas"]).await;
+    let quotas = of(&plan.observed, "assetQuotas");
+    assert_eq!(quotas.total, 2);
+    let ids: Vec<&str> = quotas.shown.iter().map(|i| i.id.as_str()).collect();
+    assert_eq!(
+        ids,
+        [
+            "AUDIO/RATE_LIMIT_UPLOAD/MONTH",
+            "IMAGE/RATE_LIMIT_UPLOAD/MONTH"
+        ]
+    );
+    assert_eq!(value(quotas, 1, "capacity"), &known(json!("100")));
+    assert_eq!(quotas.incomplete, None, "{quotas:?}");
+    assert!(plan.warnings.is_empty(), "{:?}", plan.warnings);
+    env.assert_no_writes();
+}
+
+#[tokio::test]
+async fn a_damaged_item_is_skipped_with_a_warning_and_the_rest_is_read() {
+    let env = Env::new("damaged");
+    env.owned_by_user();
+    let mut no_asset = live("AUDIO", "RATE_LIMIT_UPLOAD", "100", "MONTH");
+    no_asset.as_object_mut().unwrap().remove("assetType");
+    let mut no_period = live("PLUGIN", "RATE_LIMIT_UPLOAD", "2", "MONTH");
+    no_period.as_object_mut().unwrap().remove("period");
+    let mut bad_quota = live("VIDEO", "RATE_LIMIT_UPLOAD", "20", "DAY");
+    // A whole number is text for an ID piece, so the mistyped one is an object.
+    bad_quota["quotaType"] = json!({"a": 1});
+    env.transport.route_json(
+        Method::Get,
+        QUOTAS,
+        200,
+        json!({"assetQuotas": [
+            live("DECAL", "RATE_LIMIT_UPLOAD", "10", "MONTH"),
+            no_asset,
+            bad_quota,
+            no_period,
+            live("MODEL", "RATE_LIMIT_UPLOAD", "10", "MONTH"),
+        ]}),
     );
     let plan = run_plan(&env, &State::new(), &["assetQuotas"]).await;
     let quotas = of(&plan.observed, "assetQuotas");
     assert_eq!(quotas.failed, None);
-    assert_eq!(quotas.total, 1);
+    assert_eq!(quotas.total, 2);
+    let ids: Vec<&str> = quotas.shown.iter().map(|i| i.id.as_str()).collect();
+    assert_eq!(
+        ids,
+        [
+            "DECAL/RATE_LIMIT_UPLOAD/MONTH",
+            "MODEL/RATE_LIMIT_UPLOAD/MONTH"
+        ]
+    );
     assert!(quotas.incomplete.is_some(), "{quotas:?}");
+    assert!(
+        quotas.lines()[0].contains("at least 2 in all"),
+        "{:?}",
+        quotas.lines()
+    );
     assert!(!plan.warnings.is_empty());
+    env.assert_no_writes();
 }
 
 // --------------------------------------------------------------------------------- on request only
@@ -433,15 +660,15 @@ async fn import_binds_the_quotas_the_plan_shows_and_writes_none_of_them_to_the_p
         [
             (
                 "assetQuotas.imageRateLimitUpload",
-                "users/123/asset-quotas/image"
+                "IMAGE/RATE_LIMIT_UPLOAD/MONTH"
             ),
             (
                 "assetQuotas.meshRateLimitUpload",
-                "users/123/asset-quotas/mesh"
+                "MESH/RATE_LIMIT_UPLOAD/MONTH"
             ),
             (
                 "assetQuotas.audioRateLimitUpload",
-                "users/123/asset-quotas/audio"
+                "AUDIO/RATE_LIMIT_UPLOAD/MONTH"
             ),
         ]
     );
@@ -476,7 +703,7 @@ async fn import_that_does_not_ask_lets_go_of_the_bindings_and_reads_nothing_for_
     let mut state = State::new();
     state.bind(
         "assetQuotas.audioRateLimitUpload",
-        "users/123/asset-quotas/audio",
+        "AUDIO/RATE_LIMIT_UPLOAD/MONTH",
     );
     let result = run_import(&env, &state, &[]).await;
     assert!(

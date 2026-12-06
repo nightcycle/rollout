@@ -15,7 +15,21 @@
 # It is read only on request: a project names `assetQuotas` in its top-level `observe` list. A plan that does not
 # ask for it makes no call for it, so the universe is not read for it either.
 #
-# `usage` and `capacity` are text in the document (int64 values written as text), and are kept as text.
+# Seen live on 2026-12-06 (the sandbox owner, read only): the answer had six items, no `nextPageToken`, and each
+# item had four fields, `quotaType`, `assetType`, `capacity` and `period`: no `path`, no `usage` and no
+# `usageResetTime`. The document marks no field of `AssetQuota` required, and its model is shared with another
+# call, so a `path` is not promised. The ID is therefore made of the item's own three fields,
+# `AUDIO/RATE_LIMIT_UPLOAD/MONTH`: what the quota limits, how, and over what window. The period is part of it so
+# that a daily and a monthly limit on the same uploads stay two quotas and not one (a real quota always carries
+# its period: the spec's `Period` has `UNSPECIFIED` as invalid, and every live item had one). An enum's wire value
+# has no `/`, so it is not `id: pieces`, and nothing here reads `path`. The label is the two types only; import
+# numbers a label that is taken, and the plan shows each item's period. An item that lacks any of the three has no
+# ID: it is skipped with a warning and the count says "at least".
+#
+# All six items lacked `usage` and `usageResetTime`, probably because none of these quotas was in use (proto3 JSON
+# leaves out a zero); a quota that is in use has not been read. Either way a field that is missing is not set, so
+# both are `omitted-when-unset`: no warning. `usage` and `capacity` are text in the document (int64 values written
+# as text), and are kept as text.
 kind: assetQuota
 section: assetQuotas
 parent: experience
@@ -40,7 +54,7 @@ list:
   # The most the document allows (1 to 100; it defaults to 10).
   params: { user_id: $context.user, maxPageSize: 100 }
   items: /assetQuotas
-  id: /path
+  id: [/assetType, /quotaType, /period]
   page: { param: pageToken, next: /nextPageToken }
 
 # The plan shows the first twenty quotas and counts the rest.
@@ -129,6 +143,7 @@ properties:
   usage:
     type: string
     read: item:/usage
+    omitted-when-unset: true
     read-only: true
   capacity:
     type: string
@@ -145,4 +160,5 @@ properties:
   usageResetTime:
     type: string
     read: item:/usageResetTime
+    omitted-when-unset: true
     read-only: true
