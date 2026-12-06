@@ -1,6 +1,6 @@
 # Status
 
-Last updated: 2026-12-06 04:00
+Last updated: 2026-12-06 04:05
 
 ## Progress
 
@@ -52,12 +52,13 @@ The live results are in `docs/09-verification.md`.
 | Work | Implementer | Milestone | Started |
 |---|---|---|---|
 | The fifty-fifth reading: rounds 71 to 73 and the probed marks (`7e2423c..e281c97`), before 0.9.0 | Claude Opus (reviewer) | M9 | 2026-12-06 02:43 |
+| Round 74: chunked asset uploads (`docs/14` row 15). It is kept off `dev` until 0.9.0 is cut. | Claude Sonnet (worker) | M8 | 2026-12-06 04:05 |
 
 ## Next
 
 1. **The fifty-fifth reading** (In progress), then 0.9.0. A changelog draft is ready.
 2. **`experience.visibility`, live**, only with the owner's go-ahead: testing the write means making the sandbox public for a moment.
-3. **`docs/14` row 15**: chunked uploads (the JSON-file half is round 63, built). The calls are EXPERIMENTAL. The start call returns, for each chunk, a URL, the HTTP method to use (`httpVerb`), its byte range and an expiry. That URL is a storage URL, not a Roblox API, so no key or cookie may go to it. The chunk's ETag is taken from that URL's answer, which the document does not describe. A live test can update the probe Model (`docs/16` §2.5) rather than make a new asset.
+3. **`docs/14` row 15**: chunked uploads (round 74, In progress; the JSON-file half is round 63, built). The calls are EXPERIMENTAL. The start call returns, for each chunk, a URL, the HTTP method to use (`httpVerb`), its byte range and an expiry. That URL is a storage URL, not a Roblox API, so no key or cookie may go to it. The chunk's ETag is taken from that URL's answer, which the document does not describe. A live test can update the probe Model (`docs/16` §2.5) rather than make a new asset.
 4. A dashboard, when one made in Creator Hub exists on the sandbox to import.
 
 ## Waiting on the project owner
