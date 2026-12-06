@@ -45,7 +45,14 @@ experience: {} # Remove {} when uncommenting settings below.
 "
 );
 const GITIGNORE: &str = "# Local credentials.\n.env\n# Local rollout state and cache.\n.rollout/\n";
-const NEXT: &str = "Next: set ROLLOUT_API_KEY, then run rollout doctor.\n";
+/// Init's last line for a run given `--project <dir>`, as every run here is: the command names the project, so that it
+/// works when pasted in the folder init was run from. A scratch path always has a separator, so it is quoted.
+fn next(dir: &Dir, env: &str) -> String {
+    format!(
+        "Next: set ROLLOUT_API_KEY, then run rollout doctor --env {env} --project '{}'.\n",
+        dir.0.display()
+    )
+}
 const PLACEHOLDER_NOTE: &str =
     "First: replace YOUR_UNIVERSE_ID in rollout.yml with your universe ID.\n";
 
@@ -137,7 +144,10 @@ fn defaults_write_the_exact_starter_and_gitignore() {
     assert_eq!(dir.read(".gitignore"), GITIGNORE);
     assert_eq!(
         outcome.out,
-        format!("Wrote rollout.yml\nWrote .gitignore\n{PLACEHOLDER_NOTE}{NEXT}")
+        format!(
+            "Wrote rollout.yml\nWrote .gitignore\n{PLACEHOLDER_NOTE}{}",
+            next(&dir, "production")
+        )
     );
     let yaml: Value = serde_yaml_ng::from_str(&dir.read("rollout.yml")).unwrap();
     assert_eq!(
@@ -159,7 +169,10 @@ fn explicit_environment_and_universe_write_an_exact_valid_project() {
     );
     assert_eq!(
         outcome.out,
-        format!("Wrote rollout.yml\nWrote .gitignore\n{NEXT}")
+        format!(
+            "Wrote rollout.yml\nWrote .gitignore\n{}",
+            next(&dir, "staging")
+        )
     );
     let project = context::load_project(&dir.0).unwrap();
     let environment = select_environment(&project, Some("staging"), None)
@@ -418,7 +431,10 @@ fn gitignore_adds_only_missing_patterns_and_keeps_every_existing_byte() {
         let outcome = dir.init(&["--universe", "123"]);
         ok(&outcome);
         assert_eq!(dir.read(".gitignore"), format!("{original}{addition}"));
-        assert_eq!(outcome.out, format!("Wrote rollout.yml\n{message}{NEXT}"));
+        assert_eq!(
+            outcome.out,
+            format!("Wrote rollout.yml\n{message}{}", next(&dir, "production"))
+        );
     }
 }
 
@@ -440,7 +456,10 @@ fn complete_gitignore_is_left_alone_including_missing_final_newline_and_non_utf8
             std::fs::metadata(&path).unwrap().modified().unwrap(),
             modified
         );
-        assert_eq!(outcome.out, format!("Wrote rollout.yml\n{NEXT}"));
+        assert_eq!(
+            outcome.out,
+            format!("Wrote rollout.yml\n{}", next(&dir, "production"))
+        );
     }
 }
 
@@ -564,4 +583,88 @@ fn what_init_writes_is_accepted_by_the_schema() {
         errors[0].contains("environments.production.universe"),
         "{errors:?}"
     );
+}
+
+/// The command init's last line says to run, as the words a POSIX shell gives `rollout`.
+fn next_command(out: &str) -> Vec<String> {
+    let line = out.lines().last().unwrap();
+    let command = line
+        .strip_prefix("Next: set ROLLOUT_API_KEY, then run ")
+        .and_then(|rest| rest.strip_suffix('.'))
+        .unwrap_or_else(|| panic!("not the Next line: {line}"));
+    crate::round69_tests::posix_words(command)
+}
+
+#[test]
+fn the_next_line_names_the_environment_and_quotes_it_for_a_shell() {
+    for (name, line) in [
+        (
+            "production",
+            "Next: set ROLLOUT_API_KEY, then run rollout doctor --env production.",
+        ),
+        (
+            "-x",
+            "Next: set ROLLOUT_API_KEY, then run rollout doctor --env=-x.",
+        ),
+        (
+            "qa env",
+            "Next: set ROLLOUT_API_KEY, then run rollout doctor --env 'qa env'.",
+        ),
+        (
+            "it's",
+            r"Next: set ROLLOUT_API_KEY, then run rollout doctor --env 'it'\''s'.",
+        ),
+    ] {
+        let dir = Dir::new();
+        let outcome = dir.init(&[&format!("--env={name}")]);
+        ok(&outcome);
+        let line = format!(
+            "{} --project '{}'.",
+            line.strip_suffix('.').unwrap(),
+            dir.0.display()
+        );
+        assert_eq!(outcome.out.lines().last().unwrap(), line);
+        let words = next_command(&outcome.out);
+        let cli = Cli::try_parse_from(&words)
+            .unwrap_or_else(|error| panic!("{name:?}: {words:?}\n{error}"));
+        let text = format!("{cli:?}");
+        assert!(text.contains(&format!("{name:?}")), "{name:?}: {text}");
+        assert!(text.contains("Doctor"), "{text}");
+        assert!(text.contains(&format!("{:?}", dir.0)), "{text}");
+    }
+}
+
+/// The project is named only when init was given one, and in the way-out commands' form.
+#[test]
+fn the_next_line_names_the_project_only_when_init_was_given_one() {
+    for (env, project, line) in [
+        (
+            "production",
+            ".",
+            "Next: set ROLLOUT_API_KEY, then run rollout doctor --env production.",
+        ),
+        (
+            "production",
+            "game",
+            "Next: set ROLLOUT_API_KEY, then run rollout doctor --env production --project game.",
+        ),
+        (
+            "staging",
+            "-proj",
+            "Next: set ROLLOUT_API_KEY, then run rollout doctor --env staging --project=-proj.",
+        ),
+        (
+            "qa env",
+            "my game",
+            "Next: set ROLLOUT_API_KEY, then run rollout doctor --env 'qa env' --project 'my game'.",
+        ),
+    ] {
+        assert_eq!(crate::init::next_line(env, Path::new(project)), line);
+        let words = next_command(line);
+        let cli = Cli::try_parse_from(&words)
+            .unwrap_or_else(|error| panic!("{line}: {words:?}\n{error}"));
+        let text = format!("{cli:?}");
+        assert!(text.contains(&format!("{env:?}")), "{text}");
+        assert!(text.contains(&format!("{project:?}")), "{text}");
+    }
 }

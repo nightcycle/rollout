@@ -6,12 +6,15 @@ use rollout_http::testing::{FakeClock, FakeTransport};
 use serde_json::{Value, json};
 
 use super::*;
+use crate::apply_tests::{directory_outside_any_repository, git, git_detached, git_on_branch};
 use crate::run_with_patches;
 
 const KEY: &str = "doctor-test-key-placeholder";
 const COOKIE: &str = "doctor-test-cookie-placeholder";
 const USER_NAME: &str = "doctor-private-test-identity";
 const USER_ID: u64 = 987_654_321;
+const NOTHING_NO_PROJECT: &str = "Result: nothing was checked against Roblox: no universe is selected. Pass --universe to choose an experience.\n";
+const NOTHING_PROJECT: &str = "Result: nothing was checked against Roblox: no universe is selected. Pass --env to choose an environment.\n";
 const BASE: &str = "\
 environments:
   production:
@@ -207,18 +210,18 @@ fn header<'a>(request: &'a HttpRequest, name: &str) -> Option<&'a str> {
 }
 
 #[test]
-fn no_project_or_universe_is_healthy_and_both_checks_are_not_run() {
+fn no_project_or_universe_checks_nothing_so_it_is_not_ok_unless_offline() {
     let project = Project::new();
     for lookup in [
         &no_credentials as &dyn Fn(&str) -> Option<String>,
         &both_credentials,
     ] {
         let result = project.doctor(&["--json"], FakeTransport::new(), lookup);
-        assert_eq!(result.code, 0, "{}", result.err);
+        assert_eq!(result.code, 1, "{}", result.err);
         assert!(result.requests.is_empty());
         assert!(result.err.is_empty());
         let value = result.json();
-        assert_eq!(value["healthy"], true);
+        assert_eq!(value["healthy"], false);
         assert_eq!(value["environment"], Value::Null);
         assert_eq!(value["universe"], Value::Null);
         for check in ["apiKey", "cookie"] {
@@ -242,7 +245,17 @@ fn no_project_or_universe_is_healthy_and_both_checks_are_not_run() {
             .out
             .contains("places.*.serverFill - GET develop/v2/places/{placeId}")
     );
+    assert!(result.out.ends_with(NOTHING_NO_PROJECT));
+    assert_eq!(result.code, 1);
+    // Offline, the result is about the files alone.
+    let result = project.doctor(&["--offline"], FakeTransport::new(), &no_credentials);
+    assert_eq!(result.code, 0, "{}", result.err);
     assert!(result.out.ends_with("Result: ok\n"));
+    let offline = ["--offline", "--json"];
+    let value = project
+        .doctor(&offline, FakeTransport::new(), &no_credentials)
+        .json();
+    assert_eq!(value["healthy"], true);
 }
 
 #[test]
@@ -518,7 +531,12 @@ fn stale_overlays_are_listed_as_warnings_with_a_success_exit() {
     );
     assert!(result.out.ends_with("Result: ok, with 1 stale overlay\n"));
     project.write("patches/stale-too.yml", STALE);
-    let result = project.doctor(&["--offline"], FakeTransport::new(), &no_credentials);
+    // Doctor needs the environment named: the scratch folder is in the checkout, whose HEAD is detached in CI.
+    let result = project.doctor(
+        &["--env", "production", "--offline"],
+        FakeTransport::new(),
+        &no_credentials,
+    );
     assert!(result.out.ends_with("Result: ok, with 2 stale overlays\n"));
 }
 
@@ -576,9 +594,12 @@ fn json_is_only_the_engine_report_plus_environment_universe_overlays_and_health(
 #[test]
 fn no_matching_environment_uses_base_sections_and_no_universe() {
     let project = Project::with_sections("experience:\n  genre: adventure\n");
+    // A branch of its own that no environment names, whatever the checkout is on.
+    git_on_branch(&project.0, "no-environment-here");
     let result = project.doctor(&["--json"], FakeTransport::new(), &no_credentials);
     assert_eq!(result.code, 1);
     let value = result.json();
+    assert_eq!(value["healthy"], false);
     assert_eq!(value["environment"], Value::Null);
     assert_eq!(value["universe"], Value::Null);
     assert_eq!(value["cookieProperties"][0]["property"], "genre");
@@ -637,7 +658,7 @@ fn unknown_operations_take_priority_over_failed_credentials_and_cookie_needs() {
             .ends_with("Result: unknown operation `GET missing/v1/operation`\n")
     );
     let result = project.doctor(
-        &["--offline", "--json"],
+        &["--env", "production", "--offline", "--json"],
         FakeTransport::new(),
         &no_credentials,
     );
@@ -777,6 +798,7 @@ fn empty_scope_and_cookie_lists_have_explicit_text() {
         write_scopes: Vec::new(),
         cookie_writes: Vec::new(),
         has_project: false,
+        nothing_checked: false,
         has_cookie: false,
         policy: CookiePolicy::Allow,
     };
@@ -1035,6 +1057,7 @@ fn empty_apply_sections_are_omitted() {
         write_scopes: vec!["a:read".to_owned()],
         cookie_writes: Vec::new(),
         has_project: true,
+        nothing_checked: false,
         has_cookie: false,
         policy: CookiePolicy::Allow,
     };
@@ -1390,7 +1413,7 @@ fn offline_or_with_no_universe_the_data_store_is_not_asked() {
         .unwrap();
     assert!(init.status.success());
     let result = project.doctor_up_to(3, &["--json"], FakeTransport::new(), &key_only);
-    assert_eq!(result.code, 0, "{}", result.err);
+    assert_eq!(result.code, 1, "{}", result.err);
     assert!(result.requests.is_empty());
     let value = result.json();
     assert_eq!(value["credentials"]["stateStore"]["status"], "notRun");
@@ -1522,4 +1545,113 @@ fn the_overlays_are_all_active_and_doctor_lists_no_localization_scope_for_a_key(
         }
     }
     assert!(keyed.is_empty(), "{keyed:?}");
+}
+
+// ---------------------------------------------- choosing the environment, as `check` does
+
+const NO_GIT: &str = "error: cannot tell which environment to use: this directory is not in a git repository, or git could not be run. Pass --env to choose one";
+const DETACHED: &str = "error: cannot tell which environment to use: git is on a detached HEAD, so there is no branch to look up. Pass --env to choose one";
+
+/// A project in a folder that is in no repository.
+fn outside_git(name: &str) -> Project {
+    let dir = directory_outside_any_repository(name);
+    let project = Project(dir.clone());
+    assert!(
+        matches!(
+            rollout_engine::git_head(&dir),
+            rollout_engine::Head::Unavailable
+        ),
+        "{} is in a repository",
+        dir.display()
+    );
+    project.write("rollout.yml", &format!("{BASE}state: local\n"));
+    project
+}
+
+fn remove_outside(project: Project) {
+    let _ = std::fs::remove_dir_all(&project.0);
+}
+
+#[test]
+fn outside_git_without_env_or_universe_doctor_stops_with_the_error_plan_gives() {
+    let project = outside_git("doctor-no-git");
+    for args in [
+        &[][..],
+        &["--offline"],
+        &["--json"],
+        &["--offline", "--json"],
+    ] {
+        let result = project.doctor(args, success(true), &both_credentials);
+        assert_eq!(result.code, 1, "{args:?}");
+        assert!(result.err.contains(NO_GIT), "{}", result.err);
+        assert!(result.out.is_empty(), "{}", result.out);
+        assert!(result.requests.is_empty());
+    }
+    remove_outside(project);
+}
+
+#[test]
+fn outside_git_the_env_flag_or_the_universe_flag_lets_doctor_run() {
+    let project = outside_git("doctor-no-git-flags");
+    let result = project.doctor(&["--env", "production"], success(false), &key_only);
+    assert_eq!(result.code, 0, "{}", result.err);
+    assert!(result.requests[0].url.ends_with("/100"));
+    let result = project.doctor(&["--universe", "300"], success(false), &key_only);
+    assert_eq!(result.code, 0, "{}", result.err);
+    assert!(result.requests[0].url.ends_with("/300"));
+    remove_outside(project);
+}
+
+#[test]
+fn on_a_detached_head_without_env_or_universe_doctor_stops_with_the_error_plan_gives() {
+    let project = Project::with_sections("experience:\n  visibility: public\n");
+    git_detached(&project.0);
+    for args in [&[][..], &["--offline"]] {
+        let result = project.doctor(args, success(true), &both_credentials);
+        assert_eq!(result.code, 1, "{args:?}");
+        assert!(result.err.contains(DETACHED), "{}", result.err);
+        assert!(result.out.is_empty(), "{}", result.out);
+        assert!(result.requests.is_empty());
+    }
+    let result = project.doctor(&["--env", "production"], success(false), &key_only);
+    assert_eq!(result.code, 0, "{}", result.err);
+    let result = project.doctor(&["--universe", "300"], success(false), &key_only);
+    assert_eq!(result.code, 0, "{}", result.err);
+}
+
+#[test]
+fn a_branch_no_environment_names_checks_nothing_so_doctor_is_not_ok() {
+    let project = Project::with_sections("experience:\n  visibility: public\n");
+    git_on_branch(&project.0, "no-environment-here");
+    git(
+        &project.0,
+        &["commit", "--quiet", "--allow-empty", "-m", "first"],
+    );
+    let result = project.doctor(&[], success(true), &both_credentials);
+    assert_eq!(result.code, 1, "{}", result.err);
+    assert!(result.requests.is_empty());
+    assert!(result.out.contains("API key: not run - no universe"));
+    assert!(result.out.ends_with(NOTHING_PROJECT), "{}", result.out);
+    let value = project
+        .doctor(&["--json"], success(true), &both_credentials)
+        .json();
+    assert_eq!(value["healthy"], false);
+    // Offline, it is about the files alone.
+    let result = project.doctor(&["--offline"], FakeTransport::new(), &both_credentials);
+    assert_eq!(result.code, 0, "{}", result.err);
+    assert!(result.out.ends_with("Result: ok\n"));
+    // A universe on the command line is something to check.
+    let result = project.doctor(&["--universe", "100"], success(false), &key_only);
+    assert_eq!(result.code, 0, "{}", result.err);
+    assert_eq!(result.requests.len(), 1);
+}
+
+#[test]
+fn a_matching_branch_still_picks_its_environment_without_flags() {
+    let project = Project::with_sections("experience:\n  visibility: public\n");
+    git_on_branch(&project.0, "doctor-test-branch");
+    let result = project.doctor(&["--json"], success(false), &key_only);
+    assert_eq!(result.code, 0, "{}", result.err);
+    assert_eq!(result.json()["environment"], "production");
+    assert_eq!(result.json()["universe"], "100");
 }
