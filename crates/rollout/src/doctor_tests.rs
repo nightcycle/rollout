@@ -245,8 +245,15 @@ fn no_project_or_universe_checks_nothing_so_it_is_not_ok_unless_offline() {
             .out
             .contains("places.*.serverFill - GET develop/v2/places/{placeId}")
     );
-    assert!(result.out.ends_with(NOTHING_NO_PROJECT));
+    // No key and no universe: one line says both.
+    assert!(
+        result
+            .out
+            .contains("ROLLOUT_API_KEY is not set and no universe is selected")
+    );
     assert_eq!(result.code, 1);
+    let result = project.doctor(&[], FakeTransport::new(), &both_credentials);
+    assert!(result.out.ends_with(NOTHING_NO_PROJECT), "{}", result.out);
     // Offline, the result is about the files alone.
     let result = project.doctor(&["--offline"], FakeTransport::new(), &no_credentials);
     assert_eq!(result.code, 0, "{}", result.err);
@@ -764,7 +771,8 @@ fn absent_key_skips_only_the_key_check_when_a_cookie_is_available() {
     let result = project.doctor(&["--universe", "100", "--json"], transport, &|name| {
         (name == "ROBLOSECURITY").then(|| COOKIE.to_owned())
     });
-    assert_eq!(result.code, 0);
+    // The cookie is still checked, but without the key the result is not ok.
+    assert_eq!(result.code, 1);
     assert_eq!(result.requests.len(), 1);
     assert!(result.requests[0].url.ends_with("/authenticated"));
     assert_eq!(result.json()["credentials"]["apiKey"]["status"], "notRun");
@@ -799,6 +807,7 @@ fn empty_scope_and_cookie_lists_have_explicit_text() {
         cookie_writes: Vec::new(),
         has_project: false,
         nothing_checked: false,
+        no_key: false,
         has_cookie: false,
         policy: CookiePolicy::Allow,
     };
@@ -1058,6 +1067,7 @@ fn empty_apply_sections_are_omitted() {
         cookie_writes: Vec::new(),
         has_project: true,
         nothing_checked: false,
+        no_key: false,
         has_cookie: false,
         policy: CookiePolicy::Allow,
     };
@@ -1644,6 +1654,98 @@ fn a_branch_no_environment_names_checks_nothing_so_doctor_is_not_ok() {
     let result = project.doctor(&["--universe", "100"], success(false), &key_only);
     assert_eq!(result.code, 0, "{}", result.err);
     assert_eq!(result.requests.len(), 1);
+}
+
+const NO_KEY: &str = "Result: ROLLOUT_API_KEY is not set, so nothing that needs it was checked against Roblox: set it, or pass --offline.\n";
+
+fn cookie_only(name: &str) -> Option<String> {
+    (name == "ROBLOSECURITY").then(|| COOKIE.to_owned())
+}
+
+#[test]
+fn without_the_api_key_doctor_is_not_ok_unless_offline() {
+    let project = Project::with_sections("experience:\n  visibility: public\n");
+    for lookup in [
+        &no_credentials as &dyn Fn(&str) -> Option<String>,
+        &cookie_only,
+    ] {
+        let result = project.doctor(&["--env", "production"], success(true), lookup);
+        assert_eq!(result.code, 1, "{}", result.err);
+        assert!(
+            result
+                .out
+                .contains("API key: not run - ROLLOUT_API_KEY is not set")
+        );
+        assert!(result.out.ends_with(NO_KEY), "{}", result.out);
+        let value = project
+            .doctor(&["--env", "production", "--json"], success(true), lookup)
+            .json();
+        assert_eq!(value["healthy"], false);
+    }
+    // A cookie that is set is still checked and reported.
+    let result = project.doctor(&["--env", "production"], success(true), &cookie_only);
+    assert_eq!(result.requests.len(), 1);
+    assert!(result.out.contains("cookie:"));
+    // Offline is about the files alone.
+    let result = project.doctor(
+        &["--env", "production", "--offline"],
+        FakeTransport::new(),
+        &no_credentials,
+    );
+    assert_eq!(result.code, 0, "{}", result.err);
+    // With the key, it is ok.
+    let result = project.doctor(&["--env", "production"], success(false), &key_only);
+    assert_eq!(result.code, 0, "{}", result.err);
+    // With no project, a universe and no key.
+    let bare = Project::new();
+    let result = bare.doctor(
+        &["--universe", "100"],
+        FakeTransport::new(),
+        &no_credentials,
+    );
+    assert_eq!(result.code, 1);
+    assert!(result.out.ends_with(NO_KEY), "{}", result.out);
+}
+
+#[test]
+fn with_no_key_and_no_universe_one_line_says_both() {
+    let project = Project::with_sections("experience:\n  visibility: public\n");
+    git_on_branch(&project.0, "no-environment-here");
+    let result = project.doctor(&[], FakeTransport::new(), &no_credentials);
+    assert_eq!(result.code, 1, "{}", result.err);
+    assert!(
+        result.out.ends_with("Result: ROLLOUT_API_KEY is not set and no universe is selected, so nothing was checked against Roblox: set the key and pass --env to choose an environment, or pass --offline.\n"),
+        "{}",
+        result.out
+    );
+    let bare = Project::new();
+    let result = bare.doctor(&[], FakeTransport::new(), &no_credentials);
+    assert!(
+        result.out.ends_with("Result: ROLLOUT_API_KEY is not set and no universe is selected, so nothing was checked against Roblox: set the key and pass --universe to choose an experience, or pass --offline.\n"),
+        "{}",
+        result.out
+    );
+    // With the key set, the line is the one about the universe alone.
+    let result = bare.doctor(&[], FakeTransport::new(), &key_only);
+    assert!(result.out.ends_with(NOTHING_NO_PROJECT), "{}", result.out);
+}
+
+#[test]
+fn env_with_no_project_is_the_error_check_gives_and_exits_1() {
+    let bare = Project::new();
+    for args in [
+        &["--env", "production"][..],
+        &["--env", "production", "--offline"],
+    ] {
+        let result = bare.doctor(args, FakeTransport::new(), &key_only);
+        assert_eq!(result.code, 1);
+        assert!(result.out.is_empty(), "{}", result.out);
+        assert_eq!(
+            result.err,
+            "error: --env requires a project with that environment\n"
+        );
+        assert!(result.requests.is_empty());
+    }
 }
 
 #[test]

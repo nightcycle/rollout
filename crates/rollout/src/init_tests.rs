@@ -49,7 +49,7 @@ const GITIGNORE: &str = "# Local credentials.\n.env\n# Local rollout state and c
 /// works when pasted in the folder init was run from. A scratch path always has a separator, so it is quoted.
 fn next(dir: &Dir, env: &str) -> String {
     format!(
-        "Next: set ROLLOUT_API_KEY, then run rollout doctor --env {env} --project '{}'.\n",
+        "Next: set ROLLOUT_API_KEY, then run: rollout doctor --env {env} --project '{}'\n",
         dir.0.display()
     )
 }
@@ -589,8 +589,7 @@ fn what_init_writes_is_accepted_by_the_schema() {
 fn next_command(out: &str) -> Vec<String> {
     let line = out.lines().last().unwrap();
     let command = line
-        .strip_prefix("Next: set ROLLOUT_API_KEY, then run ")
-        .and_then(|rest| rest.strip_suffix('.'))
+        .strip_prefix("Next: set ROLLOUT_API_KEY, then run: ")
         .unwrap_or_else(|| panic!("not the Next line: {line}"));
     crate::round69_tests::posix_words(command)
 }
@@ -600,29 +599,25 @@ fn the_next_line_names_the_environment_and_quotes_it_for_a_shell() {
     for (name, line) in [
         (
             "production",
-            "Next: set ROLLOUT_API_KEY, then run rollout doctor --env production.",
+            "Next: set ROLLOUT_API_KEY, then run: rollout doctor --env production",
         ),
         (
             "-x",
-            "Next: set ROLLOUT_API_KEY, then run rollout doctor --env=-x.",
+            "Next: set ROLLOUT_API_KEY, then run: rollout doctor --env=-x",
         ),
         (
             "qa env",
-            "Next: set ROLLOUT_API_KEY, then run rollout doctor --env 'qa env'.",
+            "Next: set ROLLOUT_API_KEY, then run: rollout doctor --env 'qa env'",
         ),
         (
             "it's",
-            r"Next: set ROLLOUT_API_KEY, then run rollout doctor --env 'it'\''s'.",
+            r"Next: set ROLLOUT_API_KEY, then run: rollout doctor --env 'it'\''s'",
         ),
     ] {
         let dir = Dir::new();
         let outcome = dir.init(&[&format!("--env={name}")]);
         ok(&outcome);
-        let line = format!(
-            "{} --project '{}'.",
-            line.strip_suffix('.').unwrap(),
-            dir.0.display()
-        );
+        let line = format!("{line} --project '{}'", dir.0.display());
         assert_eq!(outcome.out.lines().last().unwrap(), line);
         let words = next_command(&outcome.out);
         let cli = Cli::try_parse_from(&words)
@@ -641,22 +636,22 @@ fn the_next_line_names_the_project_only_when_init_was_given_one() {
         (
             "production",
             ".",
-            "Next: set ROLLOUT_API_KEY, then run rollout doctor --env production.",
+            "Next: set ROLLOUT_API_KEY, then run: rollout doctor --env production",
         ),
         (
             "production",
             "game",
-            "Next: set ROLLOUT_API_KEY, then run rollout doctor --env production --project game.",
+            "Next: set ROLLOUT_API_KEY, then run: rollout doctor --env production --project game",
         ),
         (
             "staging",
             "-proj",
-            "Next: set ROLLOUT_API_KEY, then run rollout doctor --env staging --project=-proj.",
+            "Next: set ROLLOUT_API_KEY, then run: rollout doctor --env staging --project=-proj",
         ),
         (
             "qa env",
             "my game",
-            "Next: set ROLLOUT_API_KEY, then run rollout doctor --env 'qa env' --project 'my game'.",
+            "Next: set ROLLOUT_API_KEY, then run: rollout doctor --env 'qa env' --project 'my game'",
         ),
     ] {
         assert_eq!(crate::init::next_line(env, Path::new(project)), line);

@@ -23,7 +23,9 @@
 # that a daily and a monthly limit on the same uploads stay two quotas and not one (a real quota always carries
 # its period: the spec's `Period` has `UNSPECIFIED` as invalid, and every live item had one). An enum's wire value
 # has no `/`, so it is not `id: pieces`, and nothing here reads `path`. The label is the two types only; import
-# numbers a label that is taken, and the plan shows each item's period. An item that lacks any of the three has no
+# numbers a label that is taken (`imageRateLimitUpload2`), and the plan shows each item's period. Before a quota is
+# first imported, which of two quotas with one label gets the number follows the order of Roblox's answer; after
+# import, each label stays with its ID. An item that lacks any of the three has no
 # ID: it is skipped with a warning and the count says "at least".
 #
 # All six items lacked `usage` and `usageResetTime`, probably because none of these quotas was in use (proto3 JSON

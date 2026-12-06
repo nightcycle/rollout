@@ -289,6 +289,41 @@ fn name_matching_rules() {
 }
 
 #[test]
+fn a_path_parameter_that_is_a_dot_segment_is_refused_and_one_that_only_holds_dots_is_not() {
+    let (client, _, _) = simple();
+    for dots in [".", ".."] {
+        let err = plan_with(&client, ITEM, json!({"itemId": dots, "sub_id": 1})).unwrap_err();
+        match &err {
+            ClientError::DotSegment { name, value, .. } => {
+                assert_eq!(name, "itemId");
+                assert_eq!(value, dots);
+            }
+            other => panic!("{other:?}"),
+        }
+        let text = err.to_string();
+        assert!(
+            text.contains("`itemId`") && text.contains(&format!("`{dots}`")),
+            "{text}"
+        );
+        assert!(!err.may_have_been_carried_out());
+    }
+    // The second parameter is checked too.
+    let err = plan_with(&client, ITEM, json!({"itemId": 1, "sub_id": ".."})).unwrap_err();
+    assert!(matches!(err, ClientError::DotSegment { .. }));
+    // Text that is more than a dot segment is encoded as before: nothing resolves it.
+    let ok = plan_with(&client, ITEM, json!({"itemId": "...", "sub_id": "a.b"})).unwrap();
+    assert_eq!(
+        ok.request.url,
+        "https://svc.roblox.com/v1/items/.../sub/a.b"
+    );
+    let ok = plan_with(&client, ITEM, json!({"itemId": "%2e%2e", "sub_id": 1})).unwrap();
+    assert_eq!(
+        ok.request.url,
+        "https://svc.roblox.com/v1/items/%252e%252e/sub/1"
+    );
+}
+
+#[test]
 fn missing_path_parameter() {
     let (client, _, _) = simple();
     let err = plan_with(&client, ITEM, json!({"itemId": 1})).unwrap_err();

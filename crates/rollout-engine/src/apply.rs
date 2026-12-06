@@ -6203,6 +6203,7 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
                     // The request was never built, so it was never sent.
                     ClientError::UnknownOperation { .. }
                     | ClientError::MissingParameter { .. }
+                    | ClientError::DotSegment { .. }
                     | ClientError::Body { .. } => (None, Fate::NotSent),
                     _ => (None, Fate::Unknown),
                 };

@@ -751,3 +751,51 @@ fn the_report_adds_no_read_scope_to_the_list_doctor_gives() {
     );
     assert_eq!(scopes_needed(&uses), ["asset:read"], "{uses:?}");
 }
+
+fn counted(ordered: bool, incomplete: bool) -> Observation {
+    use crate::observed::ObservedItem;
+    Observation {
+        section: "assetQuotas".to_owned(),
+        kind: "assetQuota".to_owned(),
+        place: None,
+        total: 7,
+        shown: (0..2)
+            .map(|n| ObservedItem {
+                label: format!("q{n}"),
+                id: n.to_string(),
+                values: Vec::new(),
+            })
+            .collect(),
+        items: Vec::new(),
+        failed: None,
+        incomplete: incomplete.then(|| "why".to_owned()),
+        newest_known: false,
+        ordered,
+    }
+}
+
+#[test]
+fn a_kind_with_no_sort_shows_the_first_not_the_newest() {
+    // The built-in definition has no `observed.sort`, so the items are in Roblox's order.
+    let quota = definition("assetQuota");
+    assert!(quota.observed.as_ref().unwrap().sort.is_none());
+    assert_eq!(
+        counted(false, false).lines()[0],
+        "  assetQuotas: 7 in all, the first 2 shown"
+    );
+    assert_eq!(
+        counted(false, true).lines()[0],
+        "  assetQuotas: at least 7 in all (why), the first 2 of those read shown"
+    );
+    // A kind with a `sort` keeps "newest".
+    assert_eq!(
+        counted(true, false).lines()[0],
+        "  assetQuotas: 7 in all, the newest 2 shown"
+    );
+}
+
+/// The plan's own report for the built-in kind says "first" when it has more than it shows.
+#[test]
+fn the_built_in_quota_kind_has_no_sort_and_the_version_kind_has_one() {
+    assert!(definition("assetVersion").observed.unwrap().sort.is_some());
+}

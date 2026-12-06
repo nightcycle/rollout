@@ -3995,7 +3995,7 @@ async fn plan_checked<T: Transport, C: Clock>(
                 return Err(EngineError::Invalid {
                     location: section_key.to_owned(),
                     message: format!(
-                        "{section_key} is what Roblox reports of each {parent} rollout manages, and rollout never writes it: remove the section from rollout.yml (`rollout plan` shows the newest {kind} items, and `rollout import` binds them in state)",
+                        "{section_key} is what Roblox reports of each {parent} rollout manages, and rollout never writes it: remove the section from rollout.yml (`rollout plan` shows the {kind} items it reads, and `rollout import` binds them in state)",
                         parent = definition.parent.as_deref().unwrap_or("item"),
                         kind = definition.kind,
                     ),

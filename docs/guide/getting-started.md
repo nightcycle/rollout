@@ -219,7 +219,7 @@ rollout doctor --env production
 Result: ok
 ```
 
-Doctor exits 0 when the result is `ok` (or `ok, with 1 stale overlay`), and 1 for any other result: a credential Roblox refused, a cookie the project needs and does not have, or nothing checked against Roblox because no experience was chosen. With `--offline` it makes no request, and its result is about the files alone.
+Doctor exits 0 when the result is `ok` (or `ok, with 1 stale overlay`), and 1 for any other result: a credential Roblox refused, a cookie the project needs and does not have, `ROLLOUT_API_KEY` not set (`Result: ROLLOUT_API_KEY is not set, so nothing that needs it was checked against Roblox: set it, or pass --offline.`, so a CI job whose secret is missing fails), or nothing checked against Roblox because no experience was chosen. When both are true, one line says both. With `--offline` it makes no request, and its result is about the files alone.
 
 With `state: local`, doctor prints no `state:` line under `Credentials` and no `state: data store` line under its heading, lists no data store scopes, and reads nothing from the data store.
 
@@ -231,7 +231,7 @@ It does not test which scopes your key has, apart from the state entry: if Roblo
 rollout plan --env production
 ```
 
-You can leave `--env` out once the folder is a git repository and the environment has `branches`: rollout then picks the environment whose `branches` match your current git branch (see [How an environment is chosen](project-file.md#how-an-environment-is-chosen)). In a folder that is not a git repository, or on a detached head, it cannot tell and exits 1; if no environment matches the branch, it says so, says there is nothing to do, and exits 0. `apply` chooses the environment the same way and takes `--env`; `import` always needs it. `doctor` chooses the same way and takes `--env` too: in a folder that is not a git repository, or on a detached head, it stops with the same error and exits 1. If no environment matches the branch, it has no experience to check, so it prints `not run - no universe selected`, ends with `Result: nothing was checked against Roblox: no universe is selected. Pass --env to choose an environment.` and exits 1. So give it `--env`.
+You can leave `--env` out once the folder is a git repository and the environment has `branches`: rollout then picks the environment whose `branches` match your current git branch (see [How an environment is chosen](project-file.md#how-an-environment-is-chosen)). In a folder that is not a git repository, or on a detached head, it cannot tell and exits 1; if no environment matches the branch, it says so, says there is nothing to do, and exits 0. `apply` chooses the environment the same way and takes `--env`; `import` always needs it. `doctor` chooses the same way and takes `--env` too (with no `rollout.yml` in the folder, `--env` is an error, as for `check`): in a folder that is not a git repository, or on a detached head, it stops with the same error and exits 1. If no environment matches the branch, it has no experience to check, so it prints `not run - no universe selected`, ends with `Result: nothing was checked against Roblox: no universe is selected. Pass --env to choose an environment.` and exits 1. So give it `--env`.
 
 Right after an import the plan is clean:
 

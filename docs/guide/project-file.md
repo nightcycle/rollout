@@ -73,12 +73,12 @@ rollout does not create experiences. Create the experience on Roblox, then name 
 
 | Command | How it picks |
 |---|---|
-| `plan`, `apply`, `doctor` | `--env <name>` if given. Otherwise the first environment, in file order, with a `branches` pattern that matches the current git branch. |
+| `plan`, `apply`, `doctor`, `check` | `--env <name>` if given. Otherwise the first environment, in file order, with a `branches` pattern that matches the current git branch. `doctor` and `check` also take `--universe <id>` in its place, and with it work outside git. |
 | `import`, `outputs`, `state ...` | `--env <name>` is required. These never use the branch. |
 
 A branch pattern matches the whole branch name. `*` matches any run of characters, including `/` and nothing. `?` matches exactly one character. Everything else matches itself. So `dev/*` matches `dev/login/fix`, and `main` does not match `main2`.
 
-When the branch is known and no environment matches it, `plan` and `apply` print ``No environment deploys from branch `x` (environments: production, staging). Nothing to do. Pass --env to choose one.`` and exit 0. When the branch cannot be known, they exit 1 with an error that says to pass `--env`: the folder is not in a git repository (or git cannot be run), or git is on a detached HEAD, as in many CI checkouts. In scripts, always pass `--env`.
+When the branch is known and no environment matches it, `plan` and `apply` print ``No environment deploys from branch `x` (environments: production, staging). Nothing to do. Pass --env to choose one.`` and exit 0. `doctor` has no universe to check then, so it checks nothing against Roblox: its result says so and it exits 1 (unless `--offline`, which is about the files alone). `check` exits 1 with `no universe selected; pass --universe or select a project environment with --env`. When the branch cannot be known, all four exit 1 with an error that says to pass `--env`: the folder is not in a git repository (or git cannot be run), or git is on a detached HEAD, as in many CI checkouts (`doctor` and `check` also work there with `--universe`). In scripts, always pass `--env`.
 
 Branch detection runs git in the project folder. `--env` naming an environment that is not in the file is an error that lists the known ones.
 

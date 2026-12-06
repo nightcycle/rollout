@@ -93,6 +93,8 @@ struct Report {
     policy: CookiePolicy,
     /// Doctor was to check against Roblox, but no universe was selected, so it checked nothing.
     nothing_checked: bool,
+    /// Doctor was to check against Roblox, but `ROLLOUT_API_KEY` is not set: every Open Cloud call needs it.
+    no_key: bool,
 }
 
 impl Report {
@@ -105,6 +107,7 @@ impl Report {
             && (cookie_available || self.cookie_writes.is_empty())
             && state_store_works
             && !self.nothing_checked
+            && !self.no_key
     }
 
     fn result(&self) -> String {
@@ -121,15 +124,21 @@ impl Report {
         if let Some(Check::Failed(message)) = &self.state_store {
             return message.clone();
         }
-        if self.nothing_checked {
+        if self.nothing_checked || self.no_key {
             let pass = if self.has_project {
                 "--env to choose an environment"
             } else {
                 "--universe to choose an experience"
             };
-            return format!(
-                "nothing was checked against Roblox: no universe is selected. Pass {pass}."
-            );
+            return match (self.no_key, self.nothing_checked) {
+                (true, true) => format!(
+                    "ROLLOUT_API_KEY is not set and no universe is selected, so nothing was checked against Roblox: set the key and pass {pass}, or pass --offline."
+                ),
+                (true, false) => "ROLLOUT_API_KEY is not set, so nothing that needs it was checked against Roblox: set it, or pass --offline.".to_owned(),
+                _ => format!(
+                    "nothing was checked against Roblox: no universe is selected. Pass {pass}."
+                ),
+            };
         }
         if self.has_project
             && !(self.doctor.cookie_properties.is_empty() && self.cookie_writes.is_empty())
@@ -168,6 +177,9 @@ async fn diagnose<T: Transport, C: Clock>(
         return Err("--universe must be a string of digits".to_owned());
     }
     let project = read_project(&args.project)?;
+    if project.is_none() && args.env.is_some() {
+        return Err("--env requires a project with that environment".to_owned());
+    }
     let environment = if let Some(project) = &project {
         // As `check` chooses: an explicit universe also works outside git, and without one the
         // environment must be tellable, as it must be for `plan` and `apply`.
@@ -194,6 +206,7 @@ async fn diagnose<T: Transport, C: Clock>(
         .clone()
         .or_else(|| environment.map(|environment| environment.universe.clone()));
     let nothing_checked = !args.offline && universe.is_none();
+    let no_key = !args.offline && credentials.api_key.is_none();
     let policy = if project
         .as_ref()
         .is_some_and(|project| project.auth == AuthMode::KeyOnly)
@@ -321,6 +334,7 @@ async fn diagnose<T: Transport, C: Clock>(
         has_cookie,
         policy,
         nothing_checked,
+        no_key,
     })
 }
 

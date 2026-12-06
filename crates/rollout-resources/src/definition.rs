@@ -2127,7 +2127,11 @@ fn parse_context(value: &Value) -> Parsed<ContextEntries> {
                 Some(v) => read_ref_value(v, &read_loc, false)?,
                 None => return invalid(read_loc, "required key is missing"),
             };
+            let prefix_loc = o.at("strip-prefix");
             let prefix = o.string("strip-prefix")?;
+            if prefix.as_deref().is_some_and(|text| text.trim().is_empty()) {
+                return invalid(prefix_loc, "must not be only whitespace");
+            }
             o.finish()?;
             out.push((name.clone(), reference));
             if let Some(prefix) = prefix {

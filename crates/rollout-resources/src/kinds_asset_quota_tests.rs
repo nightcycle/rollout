@@ -250,6 +250,12 @@ fn the_prefix_is_kept_with_the_value_it_belongs_to() {
 fn a_bad_strip_prefix_entry_is_a_located_error() {
     // An empty prefix, a prefix that is not text, a read that is missing, a key nobody asked for, a bad read.
     assert_eq!(parse_err(&stripping("''")).0, "context.user.strip-prefix");
+    // A prefix of only whitespace is as good as none: refused, as an empty one is.
+    assert_eq!(parse_err(&stripping("' '")).0, "context.user.strip-prefix");
+    assert_eq!(
+        parse_err(&stripping("\"\t \"")).0,
+        "context.user.strip-prefix"
+    );
     assert_eq!(parse_err(&stripping("7")).0, "context.user.strip-prefix");
     assert_eq!(parse_err(&stripping("[a]")).0, "context.user.strip-prefix");
     assert_eq!(

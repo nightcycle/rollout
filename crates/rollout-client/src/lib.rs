@@ -211,6 +211,16 @@ pub enum ClientError {
     UnknownOperation { id: String },
     #[error("{operation}: missing path parameter `{name}`")]
     MissingParameter { operation: String, name: String },
+    /// A path parameter that is exactly `.` or `..`: a URL parser resolves such a segment, and the request would go
+    /// to another path with the credential.
+    #[error(
+        "{operation}: path parameter `{name}` is `{value}`, which is a dot segment a URL would resolve to another path; not sent"
+    )]
+    DotSegment {
+        operation: String,
+        name: String,
+        value: String,
+    },
     /// No usable way to authenticate. `reason` says what would make it work.
     #[error("{operation}: no usable credential: {reason}")]
     NeedsCredential { operation: String, reason: String },
@@ -284,6 +294,7 @@ impl ClientError {
             Self::Transport { source, .. } => source.may_have_been_carried_out(),
             Self::UnknownOperation { .. }
             | Self::MissingParameter { .. }
+            | Self::DotSegment { .. }
             | Self::NeedsCredential { .. }
             | Self::Body { .. }
             | Self::Download { .. } => false,
@@ -425,7 +436,15 @@ impl<T: Transport, C: Clock> Client<T, C> {
                 });
             };
             used.insert(key.as_str());
-            url.push_str(&encode(&scalar_text(value)));
+            let text = scalar_text(value);
+            if text == "." || text == ".." {
+                return Err(ClientError::DotSegment {
+                    operation: op.id.clone(),
+                    name: name.to_owned(),
+                    value: text,
+                });
+            }
+            url.push_str(&encode(&text));
             rest = tail;
         }
         url.push_str(rest);

@@ -153,7 +153,7 @@ pub(crate) fn next_line(env: &str, project: &Path) -> String {
             &project.to_string_lossy(),
         ));
     }
-    format!("Next: set ROLLOUT_API_KEY, then run rollout doctor {command}.")
+    format!("Next: set ROLLOUT_API_KEY, then run: rollout doctor {command}")
 }
 
 fn complete_gitignore(project: &Path) -> Result<Option<String>, String> {
