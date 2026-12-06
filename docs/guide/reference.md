@@ -74,7 +74,7 @@ experience:
 |---|---|---|---|---|
 | `name` | string |  |  | read-only |
 | `description` | string |  |  | read-only |
-| `visibility` | enum | `public`, `private` |  |  |
+| `visibility` | enum | `public`, `private` |  | in doubt: Roblox's document lists the fields the universe update applies, and visibility is not among them: "Other Universe fields are accepted but not applied." It also marks the field read-only. |
 | `active` | boolean |  |  |  |
 | `devices` | flags | `desktop`, `mobile`, `tablet`, `console`, `vr` |  |  |
 | `voiceChat` | boolean |  |  | caution: Roblox's document says updating this value will not affect active servers. |
@@ -781,7 +781,7 @@ languages:
 | `automaticTranslation` | boolean |  |  |  |
 | `imageTranslation` | boolean |  |  |  |
 | `nameTranslation` | boolean |  |  |  |
-| `automaticTranslationAllowed` | boolean |  |  | read-only |
+| `automaticTranslationAllowed` | boolean |  |  | read-only; needs a cookie to read |
 
 ## `translations`
 

@@ -361,12 +361,14 @@ fn remove_deletes_only_the_labelled_language_without_a_body() {
 #[test]
 fn the_operations_accept_the_credentials_and_scopes_advertised_by_the_spec() {
     let spec = Spec::embedded().unwrap();
-    for (id, scope, cookie) in [
-        (LIST, "legacy-universe:manage", true),
-        (UPLOAD, "legacy-universe:manage", true),
-        (REMOVE, "legacy-universe:manage", true),
-        (LANGUAGE, "universe.localization:read", false),
-        (DOWNLOAD, "legacy-asset:manage", false),
+    // The language read's scope is first-party OAuth only in the pin of creator-docs 1527460, and
+    // the document no longer lists OAuth 2 for the read.
+    for (id, scope, cookie, oauth2) in [
+        (LIST, "legacy-universe:manage", true, true),
+        (UPLOAD, "legacy-universe:manage", true, true),
+        (REMOVE, "legacy-universe:manage", true, true),
+        (LANGUAGE, "universe.localization:read", false, false),
+        (DOWNLOAD, "legacy-asset:manage", false, true),
     ] {
         let operation = spec.operation(id).unwrap();
         let key = operation
@@ -374,7 +376,7 @@ fn the_operations_accept_the_credentials_and_scopes_advertised_by_the_spec() {
             .iter()
             .find(|t| t.auth.api_key)
             .unwrap();
-        assert!(key.auth.oauth2, "{id}");
+        assert_eq!(key.auth.oauth2, oauth2, "{id}");
         assert_eq!(key.scopes, [scope], "{id}");
         assert_eq!(
             operation.transports.iter().any(|t| t.auth.cookie),

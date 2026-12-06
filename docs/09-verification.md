@@ -1933,6 +1933,103 @@ It named limits, none of them blocking:
 
 **0.8.0** was prepared at 19:28 on 2026-12-05 from the fifty-second reading's commit plus its documents: the version is 0.8.0 and `CHANGELOG.md` has its section.
 
+**0.8.0 released** (2026-12-05).
+- Pull request 18 passed CI on Linux, macOS and Windows (26, 29 and 33 minutes) and was merged at 20:10. `v0.8.0` was tagged on the merge, `99dabab`, whose tree is the reviewed `fd5a21a`'s.
+- The release workflow ran from 20:10 to 20:53: Verify, then five builds and a draft.
+- Every checksum in `SHA256SUMS` matched. The Windows binary printed `rollout 0.8.0` and the spec `92a113929b`.
+- The notes were set from `CHANGELOG.md`, and the release was published as the latest at 20:55.
+- The schema URL that `rollout init` writes, `https://raw.githubusercontent.com/nightcycle/rollout/v0.8.0/schema/rollout.schema.json`, served the file (HTTP 200), identical to `schema/rollout.schema.json`.
+
+**M9's done-when test** (`docs/10`: "a new user can install rollout, import an existing experience and run a clean `plan` by following the documentation alone"). **Passed on 2026-12-05 at 20:56.**
+- **The new user.** A Claude Sonnet agent that had never seen rollout was allowed to read only `README.md` and `docs/guide/`, and to run nothing. It wrote a bash script for a person on Windows with Git Bash and Rokit: install into a new folder, set credentials, import an existing experience, check the setup, and plan. It was told to keep state in local files, because the sandbox's data store holds another project's state.
+- **The run.** The director ran the script as written, in a new folder outside the repository, with the sandbox's IDs and the credentials from `.env`. Nothing on Roblox was written.
+  - **The first run** stopped after `rokit add` with exit 141. The script piped `yes` into `rokit add` under `set -o pipefail`, and Rokit, already trusting the tool, read nothing. That is a scripting slip, not a gap in the guide: Rokit had already installed 0.8.0. That one line was changed to the guide's own command, `rokit add nightcycle/rollout`.
+  - **The second run** took 37 seconds and exited 0:
+    - Rokit installed 0.8.0 from the published release, and `rollout --version` printed `rollout 0.8.0`.
+    - The script wrote `rollout.yml` by hand with `state: local` and the environment, as the state page says. `rollout import --env production --universe <id>` then read 19 experience properties, the start place, a pass, a product, a thumbnail and 16 experiments. It downloaded three files and wrote 167 values and local state. It skipped three kinds that the sandbox itself refuses: analytics alerts (not enrolled) and ad creatives and campaigns (no ad account), each HTTP 403 with the key and with the cookie.
+    - `rollout doctor --env production` said `Result: ok`, and listed 19 scopes to read and 5 to apply.
+    - `rollout plan --env production` said "Plan: no changes."
+- **What the new user found hard** (12 points; the main ones):
+  - The guide names `rollout init` but never shows its usage.
+  - The page where the key is made does not list the key's scopes. It points to `rollout doctor`, which needs a key first.
+  - Step 5's bare `rollout plan` fails in a folder made by steps 1 to 4: it is not a git repository and has no `branches`.
+  - Whether a project needs the cookie before its first import is not said.
+  - The guidance on `.rollout/` in `.gitignore` differs between the state page and the continuous-deployment page.
+  - `rokit add`'s trust prompt has no scripted form.
+
+  These are for a docs round.
+
+**M9's test again, after the docs round** (round 67, `7dc61e7`; 2026-12-05 21:22). A second agent was a new user under the same brief, with only the guide and the README. It wrote its script from the new getting-started page: `rokit init` and `rokit add`; `rollout init --env production --universe <id>`; `state: datastore` changed to `state: local`; the key alone in `.env`, with no cookie; then `rollout import --env production` without `--universe`, `rollout doctor --env production` and `rollout plan --env production`.
+- **The run.** The director ran the script unchanged, with the cookie unset. It took 33 seconds and exited 0.
+  - `init` wrote `rollout.yml` and `.gitignore`.
+  - The import wrote 149 values. It listed 29 skipped items, each with its reason. The 18 properties that only the cookie reads gave "this operation only accepts a cookie; set ROBLOSECURITY". Six localization kinds gave the same for the translators, or for the experience's language that the other kinds need. Analytics alerts and ads gave HTTP 403, as before.
+  - Doctor said "nothing this project sets needs a cookie" and `Result: ok`.
+  - The plan said "Plan: no changes."
+- **What this second user still found unclear** (14 points; the main ones):
+  - `rollout init` is described in step 3, after `.env` is written in step 2.
+  - The three `manage` scopes are listed under "read scopes".
+  - Doctor's exit code when the result is not ok is not given.
+  - `rokit add` asks at the terminal, so a script cannot answer it.
+
+**The fifty-third reading** (Opus, offline; 2026-12-05). It read `4107846` (round 66 and the pin of creator-docs `1527460`) against 0.8.0's `99dabab`. **Verdict: not as it stood.** It found the five failing tests (round 68 fixes them) and F1.
+- **F1.** A second-environment import can still leave the project unloadable, with no wrong answer from Roblox. It is not a regression: 0.8.0 does the same.
+  - Take a group with two members, where the environment's override gives one member from a `$json` file that holds `null`, and Roblox has nothing for the group.
+  - Import writes `null` for the other member. The group is then empty, and every later command for that environment stops with the empty-group message.
+  - The guide said that this import "still loads". Round 69 fixes it.
+- **F2.** A schema line ended by U+0085, U+2028 or U+2029, which the YAML reader takes as line breaks, still gives an unloadable file after import. No editor writes such a file. Round 69 fixes it.
+- **What round 66 fixed, shown on both commits.**
+  - **`put`.** On 0.8.0, an ordinary second-environment import dropped the environment's overrides for the whole section, whenever the override held `null` on the path import wrote.
+    - The next `apply --env staging --yes` exited 0. It took a config entry away on Roblox and changed the section's other config.
+    - In a nested case, `visibility: private` was lost, and the next plan offered to make staging public.
+    - On `4107846` everything is kept, and apply sends nothing.
+  - **Files.** Lone-CR files and rules-`null` files now load after import.
+  - **Way-out commands.** In a POSIX shell, all 22 pastes give the intended arguments.
+- **The new pin.** Of the 148 operations the definitions and patch files name, the requests rollout builds are the same for every credential, and no response field a definition reads was removed, renamed or retyped. Doctor's 19 read scopes are unchanged. Two limits come from the pin, and round 70 handles both:
+  - **L2.** The universe update's `updateMask` now says fields outside a list "are accepted but not applied", and `visibility` is outside it.
+  - **L3.** The asset update and the asset operation poll now list `universe-places:write` and `universe:publish`, each "accepted instead of `asset:write`". Doctor asks for all three.
+- **Other limits.**
+  - **L1 (to document).** Two empty answers at an additional import, at the read and at its confirmation ten seconds later, make import write `entries: null` and `conditionalRules: null` for that environment. Later shared changes are then not offered to it.
+  - **L5 (round 69).** Way-out commands in PowerShell 5.1 fail for a name holding `"` or `’`. A relative `--project` fails from another folder. An environment named `-x` is printed so that clap refuses it.
+  - **L6 (round 69).** Import's "N values added" counts a group `null` and the members it replaced.
+
+**Round 68 on `dev`** (`610e63d`). It makes the suite pass with the new pin.
+- **Tests.** The five tests now assert the new document's facts: the localization operations, reads and writes, list no OAuth 2, and a field description is longer. Their scope, key and cookie assertions are unchanged.
+- **Patch files.** The two localization patch files no longer add OAuth 2 back: the new pin dropped it from all 26 operations they cover. All 14 are still active.
+- **The decision.** A scope marked `firstPartyOAuthOnly` stays a scope of the transport, as a Proposed row in `docs/11`. The pin marks 196 operations, 40 of them used by the definitions.
+- **The director's corrections to the round.**
+  - The used count is 40: the worker counted 33.
+  - OAuth 2 was dropped on the writes as well as the reads.
+  - The guide's scope list is introduced as doctor's list less one.
+- **Gate.** The director ran it in the round's own worktree and target directory.
+
+**The target-language read, probed** (2026-12-05 21:42; read-only, on the sandbox, by `rollout api call`). The document lists `GET gameinternationalization/v1/automatic-translation/languages/{languageCode}/target-languages` for an API key only, with scope `universe.localization:read`. It feeds the `language` kind's `targets` read.
+- **With the key only:** HTTP 403, `Scope not authorized.`
+- **With the cookie only,** through a project patch file in a scratch folder: HTTP 200, with `sourceLanguage` `en` and a `targetLanguages` list.
+
+So no key can make this read, and the cookie can. Until now rollout sent only the key, so the value was always unknown, and `rollout doctor` listed `universe.localization:read`, which no key can be given. Round 70 adds a patch file.
+
+**Rounds 69 and 70 on `dev`** (`c5b975d`, `3e5da7e`; 2026-12-05). The two rounds were written in parallel, on separate files. The director's gate passed on round 69 alone (4,946 tests), and again on the two together (4,949 tests, 22:43), each in the round's own worktree and target directory.
+- **Round 69: the fifty-third reading's F1, F2, L1, L5 and L6.**
+  - **F1.** Import judges a group by its values as the project loads them. When a member comes from a `$json` file that holds `null` and Roblox has none of the group's values, import leaves the group as written and prints a note.
+  - **F2.** The schema line ends at every line break the YAML reader knows. A test over every character pins the set.
+  - **L5.** A way-out argument that starts with `-` is joined to its flag.
+  - **L6.** A group's `null` is counted once.
+  - **L1.** It is documented.
+  - **A residual the worker named:** a whole group written as `{ $json: … }`. This cannot reach import: the loader refuses `$json` on a group (`docs/guide/project-file.md`).
+- **Round 70: the new pin's corrections.**
+  - **`target-languages-read-cookie`.** The target-language read takes the cookie, from the probe above. So `language.automaticTranslationAllowed` is 🍪, and doctor lists no `universe.localization` scope.
+  - **`asset-scopes-are-alternatives`.** The asset update and the asset operation poll keep `asset:write` only, as 0.8.0 asked.
+  - **`experience.visibility`.** It has a `doubt:` that quotes the new document. The README counts 31 in doubt; it was 30.
+  - **The director's corrections.** The new patch file's reason had said the `firstPartyOAuthOnly` flag means no key can have the scope; the evidence is the key-scope catalog and the 403. The guide's sentence on the scope list now holds for 0.8.0 and after. An extra blank line in `docs/11` was removed when the two rounds were joined.
+
+**The new build on the sandbox** (`3e5da7e`, the pin of creator-docs `1527460`; 2026-12-05, 22:44 to 22:46). Read only: `doctor` and `plan`.
+- **In the director's scratch project** (data store state, the key and the cookie):
+  - Doctor listed 23 scopes for the key: the guide's 18 and the five data store scopes. None of them is a localization scope.
+  - The apply scopes were `asset:write`, `developer-product:write`, `game-pass:write`, `universe.place:write` and `universe:write`. `universe:publish` was not among them, so the asset patch file works.
+  - The patch files read "Overlays (16 built-in, 0 project) all active", and the result was `Result: ok`.
+  - The plan said `Plan: no changes.` and exited 0.
+- **In the second new user's project** (local state, the key only): doctor listed 18 read scopes, exactly the list in the guide's getting-started, and `Result: ok`.
+
 ## Tests
 
 ### Unit tests

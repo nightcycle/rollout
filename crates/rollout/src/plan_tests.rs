@@ -223,6 +223,7 @@ rollout plan: production (universe 100)
 
 ~ experience
     visibility: private \u{2192} public
+        in doubt: Roblox's document lists the fields the universe update applies, and visibility is not among them: \"Other Universe fields are accepted but not applied.\" It also marks the field read-only.
     devices: [desktop, mobile] \u{2192} [desktop, mobile, tablet]
     ? active: skipped (HTTP 403: Scope not authorized.)
 
@@ -237,6 +238,7 @@ rollout plan: production (universe 100)
 - badges.oldBadge (remove)
 
 Plan: 1 to create, 2 to update, 1 to remove. 1 property skipped.
+Some of these writes are in doubt and have not been tried against Roblox; each says why.
 ";
 
 // ---------------------------------------------------------- errors

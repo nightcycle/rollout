@@ -90,6 +90,7 @@ properties:
     verified: probed
     read: cloud:/visibility
     write: cloud:/visibility
+    doubt: "Roblox's document lists the fields the universe update applies, and visibility is not among them: \"Other Universe fields are accepted but not applied.\" It also marks the field read-only."
     values:
       - { name: public, wire: PUBLIC }
       - { name: private, wire: PRIVATE }

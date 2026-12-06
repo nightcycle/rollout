@@ -793,7 +793,7 @@ fn patch_check_lists_builtin_origin_reason_and_active_status() {
                 .contains(&format!("{name} (built-in): active - "))
         );
     }
-    assert_eq!(result.out().lines().count(), 14);
+    assert_eq!(result.out().lines().count(), 16);
     // Built-in overlays are listed in file-name order.
     let first = rollout_overlay::builtin().unwrap()[0].name.clone();
     assert!(

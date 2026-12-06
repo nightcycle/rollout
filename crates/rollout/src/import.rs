@@ -189,6 +189,9 @@ async fn run_inner<T: Transport, C: Clock>(
             (&context.environment, written_overrides.as_ref()),
             &result,
         );
+        // A group import left as it was, because Roblox's empty group cannot be written over a `$json` map: said, so
+        // that the person writes it by hand.
+        left_alone.clone_from(&update.notes);
         if !update.written.is_empty()
             && let Some(target) = project
                 .environments
@@ -545,22 +548,36 @@ fn write_bytes_atomically(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
 /// keeps the editor checking the file, so it is kept. A file that starts with such a line (after a byte-order mark,
 /// when it has one) keeps that line's text; a file that does not gets none; a new file gets the line `rollout init`
 /// writes. The line is written as import writes everything else: UTF-8 with no byte-order mark, and the line ends in
-/// `\n` whatever ended it before (`\r\n` included).
-fn schema_line_for(before: Option<&[u8]>) -> String {
+/// `\n` whatever ended it before (`\r\n` and a lone `\r` included): the first line ends at the first `\r`, `\n`, U+0085, U+2028 or U+2029, the breaks the YAML reader knows.
+pub(crate) fn schema_line_for(before: Option<&[u8]>) -> String {
     let Some(before) = before else {
         return crate::init::SCHEMA_LINE.to_owned();
     };
     let before = before.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(before);
-    let end = before
-        .iter()
-        .position(|byte| *byte == b'\n')
-        .unwrap_or(before.len());
-    match std::str::from_utf8(&before[..end]) {
-        Ok(line) if line.starts_with("# yaml-language-server:") => {
-            format!("{}\n", line.strip_suffix('\r').unwrap_or(line))
-        }
-        _ => String::new(),
+    // The text up to the first byte that is not UTF-8. The loader refuses such a file, so in practice this is the whole
+    // file; a line that such a byte cuts short is not kept. A U+FFFD written in the file is a character like any other.
+    let (text, whole) = match std::str::from_utf8(before) {
+        Ok(text) => (text, true),
+        Err(error) => (
+            std::str::from_utf8(&before[..error.valid_up_to()]).unwrap_or_default(),
+            false,
+        ),
+    };
+    // The line ends where the YAML reader ends it: at CR, LF, NEL (U+0085), LS (U+2028) or PS (U+2029).
+    let (line, complete) = match text.find(is_yaml_line_break) {
+        Some(end) => (&text[..end], true),
+        None => (text, whole),
+    };
+    if complete && line.starts_with("# yaml-language-server:") {
+        format!("{line}\n")
+    } else {
+        String::new()
     }
+}
+
+/// A character the YAML reader ends a line at. A test pins the set against the reader the project uses.
+pub(crate) fn is_yaml_line_break(c: char) -> bool {
+    matches!(c, '\r' | '\n' | '\u{85}' | '\u{2028}' | '\u{2029}')
 }
 
 /// Put `rollout.yml` back as import read it: its bytes, or no file when there was none.

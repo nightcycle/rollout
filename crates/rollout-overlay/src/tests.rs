@@ -613,6 +613,7 @@ fn builtins_load_and_every_one_changes_the_embedded_spec() {
         [
             "analytics-alert-create-required",
             "asset-create-required",
+            "asset-scopes-are-alternatives",
             "conditional-rule-empty-is-dropped",
             "config-revision-skip-does-not-page",
             "event-create-required",
@@ -624,6 +625,7 @@ fn builtins_load_and_every_one_changes_the_embedded_spec() {
             "place-list-items",
             "public-reads",
             "repository-names-roblox-allows",
+            "target-languages-read-cookie",
             "translation-quota-refresh-text",
         ]
     );
@@ -637,7 +639,10 @@ fn builtins_load_and_every_one_changes_the_embedded_spec() {
             || overlay.name == "repository-names-roblox-allows"
         {
             Some("2026-12-04")
-        } else if overlay.name == "translation-quota-refresh-text" {
+        } else if overlay.name == "translation-quota-refresh-text"
+            || overlay.name == "target-languages-read-cookie"
+            || overlay.name == "asset-scopes-are-alternatives"
+        {
             Some("2026-12-05")
         } else {
             Some("2026-12-01")
@@ -659,6 +664,7 @@ fn builtins_load_and_every_one_changes_the_embedded_spec() {
     // It changes a model two responses share, and no operation's own entry.
     assert_eq!(changed("analytics-alert-create-required"), Some(1));
     assert_eq!(changed("asset-create-required"), Some(1));
+    assert_eq!(changed("asset-scopes-are-alternatives"), Some(2));
     assert_eq!(changed("conditional-rule-empty-is-dropped"), Some(0));
     assert_eq!(changed("config-revision-skip-does-not-page"), Some(1));
     assert_eq!(changed("event-create-required"), Some(1));
@@ -670,6 +676,7 @@ fn builtins_load_and_every_one_changes_the_embedded_spec() {
     assert_eq!(changed("place-list-items"), Some(1));
     assert_eq!(changed("public-reads"), Some(6));
     assert_eq!(changed("repository-names-roblox-allows"), Some(0));
+    assert_eq!(changed("target-languages-read-cookie"), Some(1));
     assert_eq!(changed("translation-quota-refresh-text"), Some(0));
 }
 
@@ -836,7 +843,7 @@ fn event_create_requirements_change_only_its_request_and_become_stale() {
 }
 
 #[test]
-fn localization_reads_add_cookie_and_preserve_key_oauth_and_scopes() {
+fn localization_reads_add_cookie_and_preserve_key_and_scopes_without_adding_oauth() {
     let before = Spec::embedded().unwrap();
     let overlay = builtin()
         .unwrap()
@@ -854,16 +861,12 @@ fn localization_reads_add_cookie_and_preserve_key_oauth_and_scopes() {
         for transport in &operation.transports {
             assert!(transport.auth.api_key, "{id}");
             assert!(transport.auth.cookie, "{id}");
-            assert!(transport.auth.oauth2, "{id}");
+            // The pin of creator-docs 1527460 marks the scope first-party OAuth only and lists
+            // no OAuth 2 for these reads; the overlay does not put it back.
+            assert!(!transport.auth.oauth2, "{id}");
             assert_eq!(transport.scopes, ["universe.localization:read"]);
             let mut expected = before.pointer(&transport.pointer).unwrap().clone();
-            assert_eq!(
-                expected["security"],
-                json!([
-                    {"roblox-api-key": []},
-                    {"roblox-oauth2": ["universe.localization:read"]},
-                ])
-            );
+            assert_eq!(expected["security"], json!([{"roblox-api-key": []}]));
             expected["security"]
                 .as_array_mut()
                 .unwrap()
@@ -970,6 +973,87 @@ fn unavailable_localization_scope_removes_keys_preserves_other_auth_and_becomes_
     let reports = apply_to_spec(&mut after, std::slice::from_ref(patch)).unwrap();
     assert!(reports[0].is_stale() && !reports[0].changed);
     assert!(reports[0].changed_operations.is_empty());
+}
+
+#[test]
+fn the_target_language_read_takes_the_cookie_instead_of_the_key_and_becomes_stale() {
+    const ID: &str = "GET gameinternationalization/v1/automatic-translation/languages/{languageCode}/target-languages";
+    let before = Spec::embedded().unwrap();
+    let patch = builtin()
+        .unwrap()
+        .into_iter()
+        .find(|overlay| overlay.name == "target-languages-read-cookie")
+        .unwrap();
+    assert_eq!(patch.verified.as_deref(), Some("2026-12-05"));
+    assert!(patch.reason.contains("403"));
+    assert!(patch.reason.contains("200"));
+    let was = before.operation(ID).unwrap();
+    assert_eq!(was.transports.len(), 1);
+    assert!(was.transports[0].auth.api_key && !was.transports[0].auth.cookie);
+    assert_eq!(was.transports[0].scopes, ["universe.localization:read"]);
+
+    let mut after = before.clone();
+    let reports = apply_to_spec(&mut after, std::slice::from_ref(&patch)).unwrap();
+    assert!(reports[0].changed && !reports[0].is_stale());
+    assert_eq!(reports[0].changed_operations, [ID]);
+    let now = after.operation(ID).unwrap();
+    let auth = &now.transports[0].auth;
+    assert!(auth.cookie && !auth.api_key && !auth.oauth2);
+    let mut expected = before.pointer(&was.transports[0].pointer).unwrap().clone();
+    expected["security"] = json!([{"roblox-legacy-cookie": []}]);
+    assert_eq!(after.pointer(&now.transports[0].pointer), Some(&expected));
+
+    // Once the document lists the cookie and no key, the patch changes nothing: stale.
+    let reports = apply_to_spec(&mut after, std::slice::from_ref(&patch)).unwrap();
+    assert!(reports[0].is_stale() && !reports[0].changed);
+}
+
+#[test]
+fn the_asset_update_keeps_its_base_scope_and_becomes_stale() {
+    const IDS: [(&str, &str); 2] = [
+        ("PATCH apis/assets/v1/assets/{assetId}", "asset:write"),
+        ("GET apis/assets/v1/operations/{operationId}", "asset:write"),
+    ];
+    let before = Spec::embedded().unwrap();
+    let patch = builtin()
+        .unwrap()
+        .into_iter()
+        .find(|overlay| overlay.name == "asset-scopes-are-alternatives")
+        .unwrap();
+    assert_eq!(patch.verified.as_deref(), Some("2026-12-05"));
+    assert!(patch.reason.contains("alternatives"));
+    for (id, _) in IDS {
+        let scopes = &before.operation(id).unwrap().transports[0].scopes;
+        assert_eq!(
+            scopes,
+            &["asset:write", "universe-places:write", "universe:publish"],
+            "{id}"
+        );
+    }
+    let mut after = before.clone();
+    let reports = apply_to_spec(&mut after, std::slice::from_ref(&patch)).unwrap();
+    assert!(reports[0].changed && !reports[0].is_stale());
+    let mut changed = reports[0].changed_operations.clone();
+    changed.sort();
+    let mut wanted: Vec<String> = IDS.iter().map(|(id, _)| id.to_string()).collect();
+    wanted.sort();
+    assert_eq!(changed, wanted);
+    for (id, scope) in IDS {
+        let operation = after.operation(id).unwrap();
+        assert_eq!(operation.transports[0].scopes, [scope], "{id}");
+        // Only the scope list changes: the key and OAuth 2 stay.
+        let auth = &operation.transports[0].auth;
+        assert!(auth.api_key && auth.oauth2, "{id}");
+    }
+    // The sibling reads and writes keep what the document gives.
+    for id in [
+        "POST apis/assets/v1/assets",
+        "GET apis/assets/v1/assets/{assetId}",
+    ] {
+        assert_eq!(after.operation(id), before.operation(id), "{id}");
+    }
+    let reports = apply_to_spec(&mut after, std::slice::from_ref(&patch)).unwrap();
+    assert!(reports[0].is_stale() && !reports[0].changed);
 }
 
 #[test]

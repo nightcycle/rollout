@@ -3,7 +3,7 @@
 
 use std::collections::BTreeSet;
 use std::io::Write;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use clap::Args;
 use rollout_client::Credentials;
@@ -121,7 +121,7 @@ pub(crate) async fn run<T: Transport, C: Clock>(
             let _ = writeln!(
                 err,
                 "error: {}",
-                engine_message(&error, &context.origins, &context.environment)
+                engine_message(&error, &context.origins, &context.environment, &context.dir)
             );
             return error_code(&error);
         }
@@ -206,6 +206,7 @@ pub(crate) fn engine_message(
     error: &EngineError,
     origins: &rollout_engine::Origins,
     environment: &rollout_engine::Environment,
+    project: &Path,
 ) -> String {
     let text = match error {
         EngineError::Invalid { location, message } => {
@@ -214,11 +215,44 @@ pub(crate) fn engine_message(
         }
         other => other.to_string(),
     };
-    // A command in the text that needs `--env` says which environment this run is for.
-    text.replace(
-        rollout_engine::THIS_ENVIRONMENT_FLAG,
-        &format!("--env {}", environment.name),
-    )
+    // A command in the text that needs `--env` says which environment this run is for, and which project when this run
+    // was given one: the command runs in whatever folder the person is in, so it must be able to be pasted as printed.
+    let mut flags = flag_with("--env", &environment.name);
+    if project != Path::new(".") {
+        flags.push(' ');
+        flags.push_str(&flag_with("--project", &project.to_string_lossy()));
+    }
+    text.replace(rollout_engine::THIS_ENVIRONMENT_FLAG, &flags)
+}
+
+/// A flag and its value as a person can paste them. A value that starts with `-` is joined to the flag, `--env=-x`,
+/// because the command line reader takes `--env -x` for two flags; any other value follows the flag after a space.
+pub(crate) fn flag_with(flag: &str, value: &str) -> String {
+    if value.starts_with('-') {
+        format!("{flag}={}", shell_word(value))
+    } else {
+        format!("{flag} {}", shell_word(value))
+    }
+}
+
+/// A word of a command line that a person can paste as printed. A name of only ASCII letters, digits, `.`, `_` and `-`
+/// is as it is; anything else is in single quotes, which POSIX shells read literally, and so does PowerShell (7, and
+/// Windows PowerShell 5.1 for a word that has neither a double quote nor a typographic single quote). A single quote
+/// inside is written the POSIX way, `'\''` (close the quote, an escaped quote, open it again); PowerShell reads that
+/// form differently. So the word is right for a POSIX shell always, and for PowerShell except when the word holds a
+/// single quote, a double quote (Windows PowerShell 5.1 splits the argument there) or U+2019 (PowerShell takes it for
+/// a single quote, and the line does not parse). The guide says so ("Assets you upload" in
+/// `docs/guide/project-file.md`).
+fn shell_word(word: &str) -> String {
+    let plain = !word.is_empty()
+        && word
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'));
+    if plain {
+        word.to_owned()
+    } else {
+        format!("'{}'", word.replace('\'', r"'\''"))
+    }
 }
 
 /// What the plan says to a job that applies unattended: what reading the project had to say, and each record of a

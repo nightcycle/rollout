@@ -4,7 +4,7 @@ Infrastructure-as-code for Roblox experiences. You describe an experience in a f
 
 rollout is inspired by [Mantle](https://github.com/blake-mealey/mantle), which is no longer maintained.
 
-> **Status: early.** rollout's writes have run against Roblox since 2026-12-01, under supervision, in one sandbox experience. The table under [What rollout implements today](#what-rollout-implements-today) says how far each property has been proven: `verified` means it was written to Roblox and read back as written; the rest are `documented` or `probed`. **Three things do not work, because Roblox refuses them**: uploading the experience's icon, and ordering, describing or deleting its thumbnails, for the experience's own language. Its documented calls answer "You can't update translations for source language". A few other writes are **in doubt**; the table marks each one and says why, and `rollout plan` says so under any change that would make one. Anything that can spend Robux or ad credit is held unless `rollout apply` is given the flag that allows it (`--allow-purchases`, `--allow-spending`), and ad campaigns have not been run against Roblox at all. **Run it from one job at a time.** Independent reviews of the write engine have each found faults, fixed in the rounds that followed. From the eighth, on 2026-12-01, each has judged `plan` and `apply` fit to run unattended in one arrangement only: state kept in a data store, and your CI system running one rollout job at a time for an environment, with every writer in that one group (the deploy job, `rollout import`, the `rollout state` commands, and anyone running it by hand). It is not fit for jobs that overlap: rollout's lock is a backstop, and no lock can recall a request Roblox has already been sent. [Verification](docs/09-verification.md) lists every finding of every review, the conditions each judgement was made on, and what happened in each live run. To use rollout, start with the [user guide](docs/guide/README.md).
+> **Status: early.** rollout's writes have run against Roblox since 2026-12-01, under supervision, in one sandbox experience. The table under [What rollout implements today](#what-rollout-implements-today) says how far each property has been proven: `verified` means it was written to Roblox and read back as written; the rest are `documented` or `probed`. **Three things do not work, because Roblox refuses them**: uploading the experience's icon, and ordering, describing or deleting its thumbnails, for the experience's own language. Its documented calls answer "You can't update translations for source language". A few other writes are **in doubt**; the table marks each one and says why, and `rollout plan` says so under any change that would make one. Anything that can spend Robux or ad credit is held unless `rollout apply` is given the flag that allows it (`--allow-purchases`, `--allow-spending`), and ad campaigns have not been run against Roblox at all. **Run it from one job at a time.** Independent reviews of the write engine have each found faults, fixed in the rounds that followed. From the eighth, on 2026-12-01, each has judged `plan` and `apply` fit to run unattended in one arrangement only: state kept in a data store, and your CI system running one rollout job at a time for an environment, with every writer in that one group (the deploy job, `rollout import`, the `rollout state` commands, and anyone running it by hand). It is not fit for jobs that overlap: rollout's lock is a backstop, and no lock can recall a request Roblox has already been sent. That judgement is about unattended jobs only. A person running rollout at a desk can keep state in the project folder with `state: local`. [Verification](docs/09-verification.md) lists every finding of every review, the conditions each judgement was made on, and what happened in each live run. To use rollout, start with the [user guide](docs/guide/README.md).
 
 ## Install
 
@@ -53,7 +53,7 @@ Three phrases recur in the notes:
 
 These tables are generated from the definitions in `resources/`. The marks follow the legend above: ✅ works with an API key or with no credential, 🍪 needs a `.ROBLOSECURITY` cookie, and ❌ is not available. **Checked** says how far each property has been proven: `documented` means it matches Roblox's document and has not been run, `probed` means the read has been run against Roblox, and `verified` means a full round trip has been run. A level followed by `in doubt` marks a write that Roblox's document, or a read of the live API, gives a reason to think will be refused, and that no live write has settled; the list at the end of the tables says why.
 
-39 kinds, 329 properties: 213 documented, 32 probed, 84 verified, 30 in doubt.
+39 kinds, 329 properties: 213 documented, 32 probed, 84 verified, 31 in doubt.
 
 #### `experience`
 
@@ -63,7 +63,7 @@ Can be updated. rollout cannot list this kind. rollout cannot create one. Removi
 |---|---|---|---|---|---|
 | `name` | string | ❌ | ✅ | ❌ | probed |
 | `description` | string | ❌ | ✅ | ❌ | probed |
-| `visibility` | enum | ✅ | ✅ | ✅ | probed |
+| `visibility` | enum | ✅ | ✅ | ✅ | probed, in doubt |
 | `active` | boolean | ✅ | ✅ | ✅ | probed |
 | `devices` | flags | ✅ | ✅ | ✅ | verified |
 | `voiceChat` | boolean | ✅ | ✅ | ✅ | probed |
@@ -409,7 +409,7 @@ Can be listed, created and updated. Removing one calls Roblox, then drops it fro
 | `automaticTranslation` | boolean | ✅ | ✅ | ✅ | documented |
 | `imageTranslation` | boolean | ✅ | ✅ | ✅ | documented |
 | `nameTranslation` | boolean | ✅ | ✅ | ✅ | documented |
-| `automaticTranslationAllowed` | boolean | ❌ | ✅ | ❌ | documented |
+| `automaticTranslationAllowed` | boolean | ❌ | 🍪 | ❌ | documented |
 
 #### `translations`
 
@@ -661,6 +661,7 @@ Can be listed. Reported only, and read only when asked for: rollout reads these 
 
 **In doubt.**
 
+- `experience.visibility`: Roblox's document lists the fields the universe update applies, and visibility is not among them: "Other Universe fields are accepted but not applied." It also marks the field read-only.
 - `places.scoringConfiguration`: Roblox's document gives the assign call a summary and no list of errors, marks the configuration's ID nullable without saying what null does, and does not say whether it replaces a configuration the place already has; rollout takes a configuration away with the unassign call, and never sends null.
 - `scoringConfigurations.customSignalWeights`: Seen live on 2026-12-02: the update sets the weight of each signal the map names, and a signal the map leaves out keeps the weight it had (a map of no entries, sent for a signal at weight 1, left it at 1; a map naming only a, sent to a configuration with signals a and b, left b's weight as it was), so rollout compares the map as a merge and sends the entries that differ; not tried: an entry for a signal that does not exist yet.
 - `customSignals.type`: Roblox's document gives these calls a summary and no description, lists no error for them, lists Invalid among the types, and does not say what an update does to a field it leaves out, whether a type can be changed, or whether the configuration of another type than the signal's may be sent; seen live on 2026-12-02 only for a player-numerical signal, whose update took the whole signal, so a change of type and the fields of the other types have not been written, and neither has an update that leaves out a weight the scoring configuration set (rollout never sends the weight).
