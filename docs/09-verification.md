@@ -2030,6 +2030,40 @@ So no key can make this read, and the cookie can. Until now rollout sent only th
   - The plan said `Plan: no changes.` and exited 0.
 - **In the second new user's project** (local state, the key only): doctor listed 18 read scopes, exactly the list in the guide's getting-started, and `Result: ok`.
 
+**The fifty-fourth reading** (Opus, offline; 2026-12-05). It read `3e5da7e` (rounds 67 to 70) against 0.8.0 (`99dabab`), each from a fresh archive with its own target directory, and compared both with `4107846`. The gate passed on `3e5da7e` (4,949 tests). **Verdict: not by the letter of the bar, because of one finding.**
+- **Finding 1, a regression from 0.8.0.** Import dropped the `# yaml-language-server:` first line when the line held U+FFFD. Round 69's `schema_line_for` read the file with a lossy decode and refused a line that held U+FFFD, to catch bytes that are not UTF-8. The loader already refuses such a file, so the test only ever caught a real U+FFFD. 0.8.0 and `4107846` kept the line. The project still loaded and meant the same; the editor lost its schema hint.
+- **The fifty-third's findings are fixed:** F1 in both shapes; F2 (the NEL, LS and PS shapes load after import); L5 (all 8 way-out pastes give the intended arguments, in Git Bash and in PowerShell 5.1); L6 (a collapsed group is counted once); and L3 (an asset project's apply scope is `asset:write` alone, as in 0.8.0).
+- **Round 69's group collapse**, in 16 additional-import shapes through the CLI. No shape that loaded before import is unloadable after it, no override that should stay is dropped, production's plan is unchanged, and a second import changes nothing. On 0.8.0, 9 of the 14 shapes that loaded before were left unloadable for staging.
+- **Requests by credential**, over the 168 operations either release names: only the target-language read changes, from the key to the cookie. Doctor's read scopes go from 19 to 18, exactly the guide's list.
+- **`experience.visibility`'s doubt** is printed by plan and apply, and given in `--json`. The request and the exit codes are unchanged.
+- **No other regression.** The r49 sweep's 84 summaries still read HARM 0, SILENT 0, STUCK 0.
+- **Limits not in the documents:**
+  - doctor without `--env`, outside a git repository, checks nothing and still ends with `Result: ok`;
+  - the F1 note advises a `null` even where the plan already shows no changes;
+  - a shared `$json` file that holds `null` leaves the project refused, as in 0.8.0;
+  - with `state: local`, an import whose every read fails exits 0;
+  - the continuous-deployment `.gitignore` lines left a stopped write's `.tmp` file trackable.
+
+**Fixed by the director in `b890fbd`** (2026-12-05).
+- `schema_line_for` decodes up to the first byte that is not UTF-8, as `4107846` did, and still ends the line at CR, LF, NEL, LS and PS. A test pins U+FFFD, an accented letter, trailing spaces, a file of one line, and a line cut short by a byte that is not UTF-8.
+- The guide now says what doctor does without `--env` and when import exits 1. It also ignores `.rollout/state/**/*.tmp`, checked with `git check-ignore`.
+- The gate passed (4,950 tests).
+
+**The reading's follow-up** (of `b890fbd`, offline).
+- Finding 1 is fixed: the U+FFFD line is kept, and import and the next plan exit 0. A first line with a Latin-1 byte is still refused with exit 1, and the file is left unchanged. The 15 file shapes of F2 behave as on `3e5da7e`.
+- Three of the four guide passages were true. The fourth, on import's exit codes, held only for data store state. With `state: local`, a first import whose universe read answers 404, 403 or 503 exits 0 with warnings and writes only state. `89fba57` corrected the guide and the changelog.
+- A footnote: an import that is killed can leave `rollout.yml.tmp` in the project folder, and the `.gitignore` lines do not cover it. A deploy job does not run import.
+
+**0.8.1 released** (2026-12-06).
+- The version bump, `817f395`, changed only the ten workspace crates' versions in `Cargo.lock`. The gate passed (4,950 tests).
+- Pull request 19 passed CI on Linux, macOS and Windows (30, 16 and 46 minutes) and was merged at 00:59. `v0.8.1` was tagged on the merge, `7e2423c`, whose tree is the reviewed `89fba57`'s.
+- The release workflow ran from 00:59 to 01:30: Verify, then five builds and a draft.
+- Every checksum in `SHA256SUMS` matched. The Windows binary printed `rollout 0.8.1` and the spec `15274606f1`.
+- The notes were set from `CHANGELOG.md`, and the release was published as the latest at 01:31.
+- The schema URL that `rollout init` writes for 0.8.1 served the file (HTTP 200), identical to `schema/rollout.schema.json`.
+- **Rokit 1.0.0, in the second new user's project.** `rokit update nightcycle/rollout` changed `rokit.toml` to 0.8.1 but downloaded nothing, and `rollout` then failed with "The system cannot find the path specified. (os error 3)". `rokit install` downloaded the release, and `rollout --version` printed `rollout 0.8.1`. Every changelog section from 0.2.0 on had said to run `rokit update` alone. The changelog, the published 0.8.1 notes and the getting-started guide now say to run `rokit install` after it.
+- Pull request 16 and issue 15 were closed: `main` pins creator-docs `1527460`, and the spec watcher's run on `7e2423c` found nothing newer.
+
 ## Tests
 
 ### Unit tests

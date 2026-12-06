@@ -2,7 +2,7 @@
 
 ## 0.8.1 (2026-12-06)
 
-Update with `rokit update nightcycle/rollout`. State and project files are unchanged from 0.8.0. **If you used 0.8.0's `rollout import --env` for an additional environment, read the second item under Fixed before your next apply.**
+Update with `rokit update nightcycle/rollout`, then `rokit install`. State and project files are unchanged from 0.8.0. **If you used 0.8.0's `rollout import --env` for an additional environment, read the second item under Fixed before your next apply.**
 
 ### Fixed
 
@@ -50,7 +50,7 @@ Update with `rokit update nightcycle/rollout`. State and project files are uncha
 
 ## 0.8.0 (2026-12-05)
 
-Update with `rokit update nightcycle/rollout`. State is unchanged from 0.7.0. A project that uses the new top-level `observe` key is refused by 0.7.0.
+Update with `rokit update nightcycle/rollout`, then `rokit install`. State is unchanged from 0.7.0. A project that uses the new top-level `observe` key is refused by 0.7.0.
 
 ### Added
 
@@ -137,7 +137,7 @@ Update with `rokit update nightcycle/rollout`. State is unchanged from 0.7.0. A 
 
 ## 0.7.0 (2026-12-05)
 
-Update with `rokit update nightcycle/rollout`. State is unchanged from 0.6.0, and the two can share it: 0.6.0 reports an experiment that is scheduled, running or finished and never writes or discards it. 0.6.0 does not keep a completed experiment's winner, though, so do not go back to it once an experiment has been completed.
+Update with `rokit update nightcycle/rollout`, then `rokit install`. State is unchanged from 0.6.0, and the two can share it: 0.6.0 reports an experiment that is scheduled, running or finished and never writes or discards it. 0.6.0 does not keep a completed experiment's winner, though, so do not go back to it once an experiment has been completed.
 
 ### Added
 
@@ -191,7 +191,7 @@ Update with `rokit update nightcycle/rollout`. State is unchanged from 0.6.0, an
 
 ## 0.6.0 (2026-12-04)
 
-Update with `rokit update nightcycle/rollout`. State is unchanged from 0.5.0, and the two can share it: 0.5.0 leaves the new experiment bindings alone.
+Update with `rokit update nightcycle/rollout`, then `rokit install`. State is unchanged from 0.5.0, and the two can share it: 0.5.0 leaves the new experiment bindings alone.
 
 ### Added
 
@@ -233,7 +233,7 @@ Update with `rokit update nightcycle/rollout`. State is unchanged from 0.5.0, an
 
 ## 0.5.0 (2026-12-04)
 
-Update with `rokit update nightcycle/rollout`. State is unchanged from 0.4.0, and 0.4.0 and 0.5.0 can share it: 0.4.0 leaves the new history bindings alone.
+Update with `rokit update nightcycle/rollout`, then `rokit install`. State is unchanged from 0.4.0, and 0.4.0 and 0.5.0 can share it: 0.4.0 leaves the new history bindings alone.
 
 ### Added
 
@@ -254,7 +254,7 @@ Update with `rokit update nightcycle/rollout`. State is unchanged from 0.4.0, an
 
 ## 0.4.0 (2026-12-04)
 
-Update with `rokit update nightcycle/rollout`.
+Update with `rokit update nightcycle/rollout`, then `rokit install`.
 
 ### Before you update
 
@@ -289,7 +289,7 @@ Update with `rokit update nightcycle/rollout`.
 
 ## 0.3.0 (2026-12-03)
 
-Update with `rokit update nightcycle/rollout`.
+Update with `rokit update nightcycle/rollout`, then `rokit install`.
 
 ### Before you update
 
@@ -323,7 +323,7 @@ Update with `rokit update nightcycle/rollout`.
 
 ## 0.2.0 (2026-12-03)
 
-Update with `rokit update nightcycle/rollout` (or `rokit add nightcycle/rollout` in a new project).
+Update with `rokit update nightcycle/rollout`, then `rokit install` (or `rokit add nightcycle/rollout` in a new project).
 
 ### Added
 

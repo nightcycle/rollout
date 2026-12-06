@@ -18,7 +18,7 @@ With [Rokit](https://github.com/rojo-rbx/rokit), the toolchain manager for Roblo
 rokit add nightcycle/rollout
 ```
 
-Rokit asks once, at the terminal, whether you trust the tool; answer yes. It then installs the latest release, and adds `rollout = "nightcycle/rollout@<version>"` to `rokit.toml`, so that everyone who works on the project runs that version after `rokit install`. `rokit add --global nightcycle/rollout` installs it for every folder instead. Releases are built for Windows (x64), macOS (Intel and Apple silicon) and Linux (x64 and Arm64), and each release's `SHA256SUMS` lists the SHA-256 of its downloads.
+Rokit asks once, at the terminal, whether you trust the tool; answer yes. It then installs the latest release, and adds `rollout = "nightcycle/rollout@<version>"` to `rokit.toml`, so that everyone who works on the project runs that version after `rokit install`. `rokit add --global nightcycle/rollout` installs it for every folder instead. To move the project to a newer release, run `rokit update nightcycle/rollout` and then `rokit install`: `rokit update` only changes `rokit.toml`, and `rokit install` downloads the release. Releases are built for Windows (x64), macOS (Intel and Apple silicon) and Linux (x64 and Arm64), and each release's `SHA256SUMS` lists the SHA-256 of its downloads.
 
 Or build it from source with `cargo` (Rust 1.90 or later):
 
