@@ -139,8 +139,21 @@ fn run_inner(args: InitArgs, out: &mut dyn Write) -> Result<(), String> {
         )
         .map_err(|error| error.to_string())?;
     }
-    writeln!(out, "Next: set ROLLOUT_API_KEY, then run rollout doctor.")
-        .map_err(|error| error.to_string())
+    writeln!(out, "{}", next_line(&args.env, &args.project)).map_err(|error| error.to_string())
+}
+
+/// Init's last line: the command to run next, which a person can paste in the folder they ran init in. It names the
+/// environment, and the project when init was given one, as the way-out commands do (`plan::engine_message`).
+pub(crate) fn next_line(env: &str, project: &Path) -> String {
+    let mut command = crate::plan::flag_with("--env", env);
+    if project != Path::new(".") {
+        command.push(' ');
+        command.push_str(&crate::plan::flag_with(
+            "--project",
+            &project.to_string_lossy(),
+        ));
+    }
+    format!("Next: set ROLLOUT_API_KEY, then run: rollout doctor {command}")
 }
 
 fn complete_gitignore(project: &Path) -> Result<Option<String>, String> {

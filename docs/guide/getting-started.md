@@ -18,7 +18,7 @@ With [Rokit](https://github.com/rojo-rbx/rokit), the toolchain manager for Roblo
 rokit add nightcycle/rollout
 ```
 
-Rokit asks once, at the terminal, whether you trust the tool; answer yes. It then installs the latest release, and adds `rollout = "nightcycle/rollout@<version>"` to `rokit.toml`, so that everyone who works on the project runs that version after `rokit install`. `rokit add --global nightcycle/rollout` installs it for every folder instead. Releases are built for Windows (x64), macOS (Intel and Apple silicon) and Linux (x64 and Arm64), and each release's `SHA256SUMS` lists the SHA-256 of its downloads.
+Rokit asks once, at the terminal, whether you trust the tool; answer yes. It then installs the latest release, and adds `rollout = "nightcycle/rollout@<version>"` to `rokit.toml`, so that everyone who works on the project runs that version after `rokit install`. `rokit add --global nightcycle/rollout` installs it for every folder instead. To move the project to a newer release, run `rokit update nightcycle/rollout` and then `rokit install`: `rokit update` only changes `rokit.toml`, and `rokit install` downloads the release. Releases are built for Windows (x64), macOS (Intel and Apple silicon) and Linux (x64 and Arm64), and each release's `SHA256SUMS` lists the SHA-256 of its downloads.
 
 Or build it from source with `cargo` (Rust 1.90 or later):
 
@@ -219,6 +219,8 @@ rollout doctor --env production
 Result: ok
 ```
 
+Doctor exits 0 when the result is `ok` (or `ok, with 1 stale overlay`), and 1 for any other result: a credential Roblox refused, a cookie the project needs and does not have, `ROLLOUT_API_KEY` not set (`Result: ROLLOUT_API_KEY is not set, so nothing that needs it was checked against Roblox: set it, or pass --offline.`, so a CI job whose secret is missing fails), or nothing checked against Roblox because no experience was chosen. When both are true, one line says both. With `--offline` it makes no request, and its result is about the files alone.
+
 With `state: local`, doctor prints no `state:` line under `Credentials` and no `state: data store` line under its heading, lists no data store scopes, and reads nothing from the data store.
 
 It does not test which scopes your key has, apart from the state entry: if Roblox refuses the key for the data store, doctor fails and says to grant the key read and write on the experience's data stores, or to add `state: local`. For the rest it lists the scopes the project needs, so you can compare them with your key. If a read is refused for a missing scope, rollout retries with the cookie when the operation accepts it and the project allows it, and says so. Without a successful fallback, the property is skipped with the key's error, such as `HTTP 403: Scope not authorized.` Localization needs the cookie: no key can have the localization scopes Roblox's document asks for. See [Authentication](authentication.md).
@@ -229,7 +231,7 @@ It does not test which scopes your key has, apart from the state entry: if Roblo
 rollout plan --env production
 ```
 
-You can leave `--env` out once the folder is a git repository and the environment has `branches`: rollout then picks the environment whose `branches` match your current git branch (see [How an environment is chosen](project-file.md#how-an-environment-is-chosen)). In a folder that is not a git repository, or on a detached head, it cannot tell and exits 1; if no environment matches the branch, it says so, says there is nothing to do, and exits 0. `apply` chooses the environment the same way and takes `--env`; `import` always needs it. `doctor` takes `--env` too, but where it cannot tell the environment it checks no experience: it prints `not run - no universe selected` and still ends with `Result: ok`. So give it `--env`.
+You can leave `--env` out once the folder is a git repository and the environment has `branches`: rollout then picks the environment whose `branches` match your current git branch (see [How an environment is chosen](project-file.md#how-an-environment-is-chosen)). In a folder that is not a git repository, or on a detached head, it cannot tell and exits 1; if no environment matches the branch, it says so, says there is nothing to do, and exits 0. `apply` chooses the environment the same way and takes `--env`; `import` always needs it. `doctor` chooses the same way and takes `--env` too (with no `rollout.yml` in the folder, `--env` is an error, as for `check`): in a folder that is not a git repository, or on a detached head, it stops with the same error and exits 1. If no environment matches the branch, it has no experience to check, so it prints `not run - no universe selected`, ends with `Result: nothing was checked against Roblox: no universe is selected. Pass --env to choose an environment.` and exits 1. So give it `--env`.
 
 Right after an import the plan is clean:
 

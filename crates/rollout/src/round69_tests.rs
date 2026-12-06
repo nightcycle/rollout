@@ -214,7 +214,7 @@ fn way_out(name: &str, project: &str) -> String {
 
 /// What a command line of the way-out reads as, by the rules of a POSIX shell: words split at spaces, single quotes
 /// literal, `'\''` a single quote. Enough for what `shell_word` writes; a word of two parts (`--env='a b'`) is one.
-fn posix_words(line: &str) -> Vec<String> {
+pub(crate) fn posix_words(line: &str) -> Vec<String> {
     let mut words = Vec::new();
     let mut word = String::new();
     let mut started = false;

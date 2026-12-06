@@ -10,6 +10,7 @@ client.call("GET apis/cloud/v2/universes/{universeId}", params, body).await
 ```
 
 - `params` is a JSON object. The client sorts each entry into the path, the query or a header by looking the name up in the spec.
+- A path parameter whose value is exactly `.` or `..` is refused before anything is sent (`ClientError::DotSegment`, which names the parameter and the value), because a URL parser resolves such a segment and the request, with its credential, would go to another path.
 - `body` is JSON, a file, or a multipart form described as JSON plus file paths.
 - `Response` carries the status, the headers and the body as `serde_json::Value` or raw bytes.
 

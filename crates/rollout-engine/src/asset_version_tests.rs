@@ -837,6 +837,7 @@ fn a_report_of_a_place_that_failed_says_why_and_a_short_one_does_not_say_newest(
         failed: Some("HTTP 500".to_owned()),
         incomplete: None,
         newest_known: false,
+        ordered: true,
     };
     assert_eq!(failed.lines(), ["  asset 9: could not be listed: HTTP 500"]);
     let json = failed.to_json();

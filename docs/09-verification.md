@@ -2030,6 +2030,118 @@ So no key can make this read, and the cookie can. Until now rollout sent only th
   - The plan said `Plan: no changes.` and exited 0.
 - **In the second new user's project** (local state, the key only): doctor listed 18 read scopes, exactly the list in the guide's getting-started, and `Result: ok`.
 
+**The fifty-fourth reading** (Opus, offline; 2026-12-05). It read `3e5da7e` (rounds 67 to 70) against 0.8.0 (`99dabab`), each from a fresh archive with its own target directory, and compared both with `4107846`. The gate passed on `3e5da7e` (4,949 tests). **Verdict: not by the letter of the bar, because of one finding.**
+- **Finding 1, a regression from 0.8.0.** Import dropped the `# yaml-language-server:` first line when the line held U+FFFD. Round 69's `schema_line_for` read the file with a lossy decode and refused a line that held U+FFFD, to catch bytes that are not UTF-8. The loader already refuses such a file, so the test only ever caught a real U+FFFD. 0.8.0 and `4107846` kept the line. The project still loaded and meant the same; the editor lost its schema hint.
+- **The fifty-third's findings are fixed:** F1 in both shapes; F2 (the NEL, LS and PS shapes load after import); L5 (all 8 way-out pastes give the intended arguments, in Git Bash and in PowerShell 5.1); L6 (a collapsed group is counted once); and L3 (an asset project's apply scope is `asset:write` alone, as in 0.8.0).
+- **Round 69's group collapse**, in 16 additional-import shapes through the CLI. No shape that loaded before import is unloadable after it, no override that should stay is dropped, production's plan is unchanged, and a second import changes nothing. On 0.8.0, 9 of the 14 shapes that loaded before were left unloadable for staging.
+- **Requests by credential**, over the 168 operations either release names: only the target-language read changes, from the key to the cookie. Doctor's read scopes go from 19 to 18, exactly the guide's list.
+- **`experience.visibility`'s doubt** is printed by plan and apply, and given in `--json`. The request and the exit codes are unchanged.
+- **No other regression.** The r49 sweep's 84 summaries still read HARM 0, SILENT 0, STUCK 0.
+- **Limits not in the documents:**
+  - doctor without `--env`, outside a git repository, checks nothing and still ends with `Result: ok`;
+  - the F1 note advises a `null` even where the plan already shows no changes;
+  - a shared `$json` file that holds `null` leaves the project refused, as in 0.8.0;
+  - with `state: local`, an import whose every read fails exits 0;
+  - the continuous-deployment `.gitignore` lines left a stopped write's `.tmp` file trackable.
+
+**Fixed by the director in `b890fbd`** (2026-12-05).
+- `schema_line_for` decodes up to the first byte that is not UTF-8, as `4107846` did, and still ends the line at CR, LF, NEL, LS and PS. A test pins U+FFFD, an accented letter, trailing spaces, a file of one line, and a line cut short by a byte that is not UTF-8.
+- The guide now says what doctor does without `--env` and when import exits 1. It also ignores `.rollout/state/**/*.tmp`, checked with `git check-ignore`.
+- The gate passed (4,950 tests).
+
+**The reading's follow-up** (of `b890fbd`, offline).
+- Finding 1 is fixed: the U+FFFD line is kept, and import and the next plan exit 0. A first line with a Latin-1 byte is still refused with exit 1, and the file is left unchanged. The 15 file shapes of F2 behave as on `3e5da7e`.
+- Three of the four guide passages were true. The fourth, on import's exit codes, held only for data store state. With `state: local`, a first import whose universe read answers 404, 403 or 503 exits 0 with warnings and writes only state. `89fba57` corrected the guide and the changelog.
+- A footnote: an import that is killed can leave `rollout.yml.tmp` in the project folder, and the `.gitignore` lines do not cover it. A deploy job does not run import.
+
+**0.8.1 released** (2026-12-06).
+- The version bump, `817f395`, changed only the ten workspace crates' versions in `Cargo.lock`. The gate passed (4,950 tests).
+- Pull request 19 passed CI on Linux, macOS and Windows (30, 16 and 46 minutes) and was merged at 00:59. `v0.8.1` was tagged on the merge, `7e2423c`, whose tree is the reviewed `89fba57`'s.
+- The release workflow ran from 00:59 to 01:30: Verify, then five builds and a draft.
+- Every checksum in `SHA256SUMS` matched. The Windows binary printed `rollout 0.8.1` and the spec `15274606f1`.
+- The notes were set from `CHANGELOG.md`, and the release was published as the latest at 01:31.
+- The schema URL that `rollout init` writes for 0.8.1 served the file (HTTP 200), identical to `schema/rollout.schema.json`.
+- **Rokit 1.0.0, in the second new user's project.** `rokit update nightcycle/rollout` changed `rokit.toml` to 0.8.1 but downloaded nothing, and `rollout` then failed with "The system cannot find the path specified. (os error 3)". `rokit install` downloaded the release, and `rollout --version` printed `rollout 0.8.1`. Every changelog section from 0.2.0 on had said to run `rokit update` alone. The changelog, the published 0.8.1 notes and the getting-started guide now say to run `rokit install` after it.
+- Pull request 16 and issue 15 were closed: `main` pins creator-docs `1527460`, and the spec watcher's run on `7e2423c` found nothing newer.
+
+**Rounds 71 and 72 on `dev`** (`f7f5085`, `d0face5`; 2026-12-06). The director's gate passed on round 71 alone (4,957 tests), and again on the two together (4,984 tests and 40 definitions, at 02:43), each in a worktree with its own target directory.
+- **Round 71: the fifty-fourth reading's first limit.**
+  - Doctor chooses its environment as `check` does. Outside git, or on a detached HEAD, with neither `--env` nor `--universe`, it stops with plan's error and exits 1.
+  - A doctor that checked nothing against Roblox ends `Result: nothing was checked against Roblox: no universe is selected.`, exits 1, and gives `"healthy": false` in `--json`.
+  - `rollout init` ends by naming `--env`, and `--project` when it was given a folder.
+  - **The director's corrections.** Two doctor tests ran on a project without `--env`. The CLI tests' scratch folders are inside the checkout, and CI checks pull requests out on a detached HEAD, so both failed when tried that way; they now name the environment. Init's next line had dropped `--project`.
+- **Round 72: the asset quota report** (`docs/14` §12, rank 1). `assetQuotas` is read only when the project names it in `observe`. The user is the owner the universe read gives as `users/<id>`, taken through a context value with the new `strip-prefix` key. An observed kind may now have context values.
+
+**The asset quotas on the sandbox** (`d0face5`; 2026-12-06, 02:44 to 02:45; reads only). The director's scratch project was given `observe: [assetQuotas]` for one plan, then put back as it was.
+- **The plan** exited 0. It said `assetQuotas: none read (a row of the list had no usable ID, so it is not counted)`, with the warning `list assetQuota: /path: expected an item ID, found no usable ID; the item was skipped (x6)`. The list call answered with six rows, so the owner was read and its prefix taken off as the definition says.
+- **The answer itself,** by `rollout api call` with the owner from the universe read: six items on one page, with no `nextPageToken`. Each item had four fields: `quotaType`, `assetType`, `capacity` and `period`. No item had `path`, `usage` or `usageResetTime`. The document marks no field of `AssetQuota` required, so the answer does not contradict it.
+
+  | `quotaType` | `assetType` | `capacity` | `period` |
+  |---|---|---|---|
+  | `RATE_LIMIT_UPLOAD` | `AUDIO` | `"100"` | `MONTH` |
+  | `RATE_LIMIT_UPLOAD` | `VIDEO` | `"20"` | `DAY` |
+  | `RATE_LIMIT_CREATOR_STORE_DISTRIBUTE` | `DECAL` | `"10"` | `MONTH` |
+  | `RATE_LIMIT_CREATOR_STORE_DISTRIBUTE` | `MESH_PART` | `"10"` | `MONTH` |
+  | `RATE_LIMIT_CREATOR_STORE_DISTRIBUTE` | `MODEL` | `"10"` | `MONTH` |
+  | `RATE_LIMIT_CREATOR_STORE_DISTRIBUTE` | `PLUGIN` | `"2"` | `MONTH` |
+
+- Every value of the three enums is one the definition lists.
+- `usage` and `usageResetTime` are probably left out because nothing was used: proto3 JSON leaves out a zero. That has not been confirmed with a quota in use.
+- Round 73 makes the ID from `assetType` and `quotaType`, and marks `usage` and `usageResetTime` as left out when unset.
+
+**Round 73 on `dev`** (`10c0345`; 2026-12-06). The gate passed (4,989 tests, at 03:38).
+- `assetQuota`'s list ID is `[/assetType, /quotaType, /period]`, for example `AUDIO/RATE_LIMIT_UPLOAD/MONTH`. The label is still the two types, and import numbers a label that is taken.
+- `usage` and `usageResetTime` are `omitted-when-unset`.
+- **The director's change.** The worker's first version made the ID of the two types alone. A daily and a monthly limit on the same uploads would then have been one quota, and the second would have been dropped without a warning. The period was added: a real quota always carries one (the spec's `Period` calls `UNSPECIFIED` invalid, and all six live items had one). The docs now say that the two fields were probably left out because nothing was in use, not that they were.
+
+**The asset quotas on the sandbox, with round 73** (`10c0345`; 2026-12-06, 03:29 to 03:30; reads only). The scratch project was again given `observe: [assetQuotas]` for two plans, then put back as it was.
+- The plan said `assetQuotas: 6 in all` and showed each quota under its label and ID, for example `audioRateLimitUpload (AUDIO/RATE_LIMIT_UPLOAD/MONTH): quotaType: rateLimitUpload, assetType: audio, capacity: 100, period: month`. It printed no warning, ended `Plan: no changes.` and exited 0.
+- `--json` gave the six with `usage` and `usageResetTime` null, `unknown` empty, and `"warnings": []`.
+- `e281c97` marks `quotaType`, `assetType`, `capacity` and `period` `probed`. `usage` and `usageResetTime` stay `documented`. The README counts 36 probed; it was 32. Its gate passed (4,989 tests).
+
+**The fifty-fifth reading** (Opus, offline; 2026-12-06). It read rounds 71 to 73 and `e281c97` against 0.8.1 (`7e2423c`), from fresh archives of `7e2423c`, `d0face5`, `10c0345` and `e281c97`, each with its own target directory. **Verdict: 0.9.0 can be cut from `e281c97` plus a version bump.** No finding meets the bar, and nothing regressed from 0.8.1.
+- **Checks.** `d0face5` passed every check (4,984 tests), and `e281c97` with git hidden (4,989 tests).
+  - The CLI and engine tests gave the same results with git hidden, on a detached HEAD and on a branch.
+  - The 49 predecessor probes failed with the same names on 0.8.1 and on `d0face5`. The r49 sweep's 84 summaries were the same on both, with HARM 0.
+  - The repros of r50 to r54 differ only where intended: the asset-quotas operation in the operation lists, doctor's new result lines and exit codes, and init's next line.
+- **Finding 1, intended:** doctor's exit codes change. Without `--env`, outside git or on a detached HEAD, it exits 1, `--offline` included. On a branch no environment names, it says nothing was checked and exits 1. A CI step that runs doctor without `--env` on a detached checkout passed on 0.8.1 and fails on 0.9.0. The changelog must say so.
+- **Finding 2, the same in 0.8.1:** doctor says ok when no credential is set. With `state: local`, or with no project, it prints `API key: not run - ROLLOUT_API_KEY is not set` and `Result: ok`, having sent no request. In CI, a missing secret makes doctor pass.
+- **Finding 3:** in a folder with no `rollout.yml`, doctor ignores `--env` and says to pass `--universe`. `check` says that `--env` needs a project with that environment.
+- **Finding 4, the asset quotas, limits only.** The live answer gave the same result through plan, `--json`, import, outputs, `state show`, check and a second import.
+  - Before the first import, a second label for one limit follows the order of Roblox's answer.
+  - A label moves (`imageRateLimitUpload3`) if a quota's period changes.
+  - A type holding `/` could join two rows into one ID.
+  - A missing type or period skips the item, with a warning.
+  - An empty list sent as `{}` is read as "none read".
+  - The universe is read twice on a run that observes the quotas.
+  - A group-owned experience also prints the context warning and the `rollout patch new` hint.
+  - A context value of `users/..` would send a path with `..` in it.
+  - Past twenty items, the heading says "the newest", though the list has no order.
+  - The sweep's 56 damaged answers each exit 0, with the plan still offering its change. A failed universe read stops before the quota call.
+- **Finding 5:** `strip-prefix` takes a prefix off a number's text, where `docs/13` said a number does not start with the prefix. A blank prefix loads.
+- **Finding 6:** init's next line ends in a full stop, which breaks the command if it is pasted with it.
+- **Finding 7:** the project-file guide's table of how an environment is chosen gives doctor plan's row, and has no `check`. `docs/14` §12 still says every property is `documented`; the director's `e281c97` missed it.
+- **The director's choice.** 0.9.0 already changes doctor's exit codes, so findings 2, 3, 5, 6 and 7, the heading's "newest", the `..` path and the label order go into round 75 before the release. The rest are recorded as known limits.
+
+**Round 75 on `dev`** (`ca70ee8`; 2026-12-06). The gate passed (4,995 tests, at 05:50). The worker also ran the `rollout` crate's tests on a detached HEAD (823 passed).
+- Doctor without `ROLLOUT_API_KEY`, and without `--offline`, exits 1 with `"healthy": false`: `Result: ROLLOUT_API_KEY is not set, so nothing that needs it was checked against Roblox: set it, or pass --offline.` A cookie that is set is still checked. With no universe either, one line says both.
+- Doctor with `--env` in a folder with no `rollout.yml` stops with `check`'s error, `--env requires a project with that environment`, and exits 1, `--offline` included.
+- Init's next line ends with the command: `Next: set ROLLOUT_API_KEY, then run: rollout doctor --env production`.
+- An observed kind with no sort says "the first K shown"; one with a sort keeps "the newest". The director made the error for a section of an observed kind say "the items it reads" too.
+- Loading refuses a blank `strip-prefix`, and `docs/13` now says a number's text has the prefix taken off.
+- The client refuses a path parameter that is exactly `.` or `..` (`ClientError::DotSegment`), and apply counts it as not sent. `...`, `a.b` and `%2e%2e` are encoded as before.
+- Docs: the project-file guide's table of how an environment is chosen covers `plan`, `apply`, `doctor` and `check`; `docs/14` §12; `docs/04`, `docs/07`, `docs/11`, `docs/13` and the getting-started guide.
+
+**Round 74, run live on the probe Model** (2026-12-06, 05:04 to 05:30; writes to the probe Model only). Built from round 74's commits, which stay off `dev` until 0.9.0 is cut. The director's scratch project was round 62's: `assets.probe`, a Model at version 7, was given a 6,005,299-byte `.rbxmx`, and a project patch file lowered `above` to 1,000,000 and `chunk-size` to 5,242,880 on both targets, so that the file went in two chunks.
+- **The plan's note read as a skip** (`d4b44ee`): `(the local file changed; apply will skip this: sent in 2 chunks of up to 5242880 bytes (Roblox's multipart upload, EXPERIMENTAL))`. Apply does send the file. `0e7a7fc` makes it a plain note, and its test pins the text.
+- **Base64 MD5 was refused.** The first apply's start call answered `HTTP 400: Invalid MD5 checksum.` Nothing had started, so nothing was aborted. Exit 1.
+- **The first chunk's start position was missing.** With hex MD5, given by the patch file, the start was accepted. rollout refused the answer before sending a chunk (`upload URL 1 of the answer has no usable start position (/contentStart)`) and aborted. Exit 1.
+- **The answer's shape**, seen through a start made by `rollout api call` and then aborted, with the URLs' paths and queries hidden. `operationPath` is `operations/<id>`. Each of the two URLs has `httpVerb: PUT`, a URL on `s3.amazonaws.com`, `expirationTimeMs` (an absolute time in milliseconds, about two weeks ahead), `chunkNum` from `"1"`, and `contentLength`; every number is text. The first has no `contentStart`, because proto3 JSON leaves out a zero; the second has `"5242880"`.
+- **Round 74c** (`9a29d41`): `md5-encoding: hex` in `asset.yml`, and a new key, `url.omitted-when-zero`, that names `offset`.
+- **The update went through** (`9a29d41`; the patch file now lowered only the sizes): `assets.probe: updated`, `wrote: file`, exit 0, in 11 seconds. The two `PUT`s had no `Content-Type`, and each chunk's `ETag` went back as the storage gave it, quotes included. State recorded revision 8 and the file's hash.
+- **Checked.** The next plan had no changes, and showed version 8, moderation approved. Version 8, read back through asset delivery (`GET apis/asset-delivery-api/v1/assetId/{assetId}/version/{versionNumber}`, gzip), was 6,005,299 bytes with the local file's SHA-256.
+- **Not run:** the create path, since one test Model is allowed. Chunks smaller than 5 MiB were not tried. `9729f62` records the run in `asset.yml`, `docs/13`, `docs/14`, the project-file guide and the README. Marks are unchanged: `file` was already `verified` through the one call.
+
 ## Tests
 
 ### Unit tests

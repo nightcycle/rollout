@@ -1,8 +1,64 @@
 # Changelog
 
+## 0.9.0 (2026-12-06)
+
+Update with `rokit update nightcycle/rollout`, then `rokit install`. State and project files are unchanged from 0.8.1. A project that names `assetQuotas` in `observe` is refused by 0.8.1.
+
+**`rollout doctor` now exits 1 when it has checked nothing against Roblox.** This covers three cases:
+- no `ROLLOUT_API_KEY`;
+- no environment it can choose;
+- in CI, a missing secret or a detached checkout with no `--env`.
+
+A CI step that runs doctor should give it `--env`, and the key.
+
+### Added
+
+- **The asset upload quota report** (`assetQuotas`). With `observe: [assetQuotas]` in `rollout.yml`, `rollout plan` and `rollout import` show the upload quotas of the experience's owner. For each quota they show:
+  - the asset type and the kind of limit: on uploads, or on distributing to the Creator Store;
+  - the capacity and the period, for example `audioRateLimitUpload (AUDIO/RATE_LIMIT_UPLOAD/MONTH): ... capacity: 100, period: month`;
+  - the usage and the time it resets, when Roblox gives them.
+
+  The report is read only when the project asks for it, and it changes nothing. It needs the `asset:read` scope, which an asset project already has. It was read live on the sandbox: six quotas, with no warning.
+- **A group-owned experience** has no user's quota. The plan says that the report could not be listed and why, and the rest of the plan runs.
+- **For patch files and definitions: `strip-prefix`.** A context value can take the text that follows a fixed prefix, for example the owner `users/123` as `123`:
+
+  ```yaml
+  context:
+    user: { read: universe:/user, strip-prefix: users/ }
+  ```
+
+  A kind that is read only on request (`observed`) can now have context values.
+
+### Changed
+
+- **`rollout doctor` without `--env` chooses the environment as `rollout plan` does,** from the git branch.
+  - Outside a git repository, or on a detached HEAD, it stops with plan's message and exits 1, `--offline` included.
+  - With `--universe`, nothing changes.
+- **A doctor that checked nothing against Roblox is no longer ok.** It exits 1, and `--json` gives `"healthy": false`. 0.8.1 ended `Result: ok` and exited 0. The cases:
+  - **No `ROLLOUT_API_KEY`, and no `--offline`:** `Result: ROLLOUT_API_KEY is not set, so nothing that needs it was checked against Roblox: set it, or pass --offline.` A cookie that is set is still checked.
+  - **No universe**, on a branch that no environment names: `Result: nothing was checked against Roblox: no universe is selected. Pass --env to choose an environment.` With no project and no `--universe`, the line ends `Pass --universe to choose an experience.`
+  - **Both:** one result line says so.
+- **`rollout doctor --env <name>` in a folder with no `rollout.yml`** stops as `rollout check` does, with `--env requires a project with that environment`, and exits 1, `--offline` included.
+- **`rollout init`'s last line names the environment** and ends with the command, so it can be pasted: `Next: set ROLLOUT_API_KEY, then run: rollout doctor --env production`. When init was given a project folder, it also gives `--project <folder>`.
+
+### Fixed
+
+- **A report with no order no longer says "the newest".** The plan says "the first K shown" for a report Roblox gives in no particular order, such as the asset quotas, and keeps "the newest" for the version and revision histories.
+- **rollout refuses to send a call whose path parameter is exactly `.` or `..`.** A URL would resolve such a value to another path. The call is not sent, and apply counts it as not made.
+
+### Known limits
+
+- **Apply's own `rollout state bind` advice gives no `--env`.** Examples are an item it could not find, and a binding to check. Add `--env <name>`, and `--project <folder>` if you use one, by hand.
+- **In Windows PowerShell 5.1, a printed command fails for a name holding `'`, `"` or `’`.** The command is quoted for POSIX shells and PowerShell 7. A relative `--project` is printed as given, so run the command from the same folder.
+- **An additional import believes two empty answers.** When Roblox answers both the read and its confirmation ten seconds later with an empty config, import writes `entries: null` and `conditionalRules: null` for that environment. Later shared changes are then not offered to it. Check the plan after an import that reports far fewer values than you expect.
+- **An import whose reads all fail exits 0,** with a warning for each read, unless it cannot read or lock state. With data store state, a wrong universe ID or a key without access stops it with exit 1. With `state: local`, even a first import exits 0 and writes only state. Read the warnings.
+- **The asset quota report has been read only with nothing in use.** Roblox left out `usage` and `usageResetTime`, which the report then shows as not set.
+- **For a group-owned experience, the quota report warns on every run** that observes it, and suggests `rollout patch new`, though nothing was renamed. Leave `assetQuotas` out of `observe` for a group's experience.
+- **Before a quota is first imported, a second limit on one type** (a daily and a monthly one) is numbered (`imageRateLimitUpload2`) in the order Roblox lists them. After import, each label stays with its quota.
+
 ## 0.8.1 (2026-12-06)
 
-Update with `rokit update nightcycle/rollout`. State and project files are unchanged from 0.8.0. **If you used 0.8.0's `rollout import --env` for an additional environment, read the second item under Fixed before your next apply.**
+Update with `rokit update nightcycle/rollout`, then `rokit install`. State and project files are unchanged from 0.8.0. **If you used 0.8.0's `rollout import --env` for an additional environment, read the second item under Fixed before your next apply.**
 
 ### Fixed
 
@@ -50,7 +106,7 @@ Update with `rokit update nightcycle/rollout`. State and project files are uncha
 
 ## 0.8.0 (2026-12-05)
 
-Update with `rokit update nightcycle/rollout`. State is unchanged from 0.7.0. A project that uses the new top-level `observe` key is refused by 0.7.0.
+Update with `rokit update nightcycle/rollout`, then `rokit install`. State is unchanged from 0.7.0. A project that uses the new top-level `observe` key is refused by 0.7.0.
 
 ### Added
 
@@ -137,7 +193,7 @@ Update with `rokit update nightcycle/rollout`. State is unchanged from 0.7.0. A 
 
 ## 0.7.0 (2026-12-05)
 
-Update with `rokit update nightcycle/rollout`. State is unchanged from 0.6.0, and the two can share it: 0.6.0 reports an experiment that is scheduled, running or finished and never writes or discards it. 0.6.0 does not keep a completed experiment's winner, though, so do not go back to it once an experiment has been completed.
+Update with `rokit update nightcycle/rollout`, then `rokit install`. State is unchanged from 0.6.0, and the two can share it: 0.6.0 reports an experiment that is scheduled, running or finished and never writes or discards it. 0.6.0 does not keep a completed experiment's winner, though, so do not go back to it once an experiment has been completed.
 
 ### Added
 
@@ -191,7 +247,7 @@ Update with `rokit update nightcycle/rollout`. State is unchanged from 0.6.0, an
 
 ## 0.6.0 (2026-12-04)
 
-Update with `rokit update nightcycle/rollout`. State is unchanged from 0.5.0, and the two can share it: 0.5.0 leaves the new experiment bindings alone.
+Update with `rokit update nightcycle/rollout`, then `rokit install`. State is unchanged from 0.5.0, and the two can share it: 0.5.0 leaves the new experiment bindings alone.
 
 ### Added
 
@@ -233,7 +289,7 @@ Update with `rokit update nightcycle/rollout`. State is unchanged from 0.5.0, an
 
 ## 0.5.0 (2026-12-04)
 
-Update with `rokit update nightcycle/rollout`. State is unchanged from 0.4.0, and 0.4.0 and 0.5.0 can share it: 0.4.0 leaves the new history bindings alone.
+Update with `rokit update nightcycle/rollout`, then `rokit install`. State is unchanged from 0.4.0, and 0.4.0 and 0.5.0 can share it: 0.4.0 leaves the new history bindings alone.
 
 ### Added
 
@@ -254,7 +310,7 @@ Update with `rokit update nightcycle/rollout`. State is unchanged from 0.4.0, an
 
 ## 0.4.0 (2026-12-04)
 
-Update with `rokit update nightcycle/rollout`.
+Update with `rokit update nightcycle/rollout`, then `rokit install`.
 
 ### Before you update
 
@@ -289,7 +345,7 @@ Update with `rokit update nightcycle/rollout`.
 
 ## 0.3.0 (2026-12-03)
 
-Update with `rokit update nightcycle/rollout`.
+Update with `rokit update nightcycle/rollout`, then `rokit install`.
 
 ### Before you update
 
@@ -323,7 +379,7 @@ Update with `rokit update nightcycle/rollout`.
 
 ## 0.2.0 (2026-12-03)
 
-Update with `rokit update nightcycle/rollout` (or `rokit add nightcycle/rollout` in a new project).
+Update with `rokit update nightcycle/rollout`, then `rokit install` (or `rokit add nightcycle/rollout` in a new project).
 
 ### Added
 

@@ -626,7 +626,13 @@ pub fn resolve_context(
     for (name, reference) in &definition.context {
         out.push((
             name.clone(),
-            read_context_value(name, reference, sources, warnings),
+            read_context_value(
+                name,
+                reference,
+                definition.context_strip_of(name),
+                sources,
+                warnings,
+            ),
         ));
     }
     out
@@ -635,6 +641,7 @@ pub fn resolve_context(
 fn read_context_value(
     name: &str,
     reference: &ReadRef,
+    strip: Option<&str>,
     sources: &Sources,
     warnings: &mut Warnings,
 ) -> Result<String, String> {
@@ -656,7 +663,33 @@ fn read_context_value(
     };
     let mut scratch = Warnings::new();
     let mut reader = Reader::new(root, place.clone(), &mut scratch);
-    match reader.value(pointer) {
+    let found = reader.value(pointer);
+    if let (Some(prefix), Lookup::Known(Value::String(_) | Value::Number(_))) = (strip, &found) {
+        let text = match &found {
+            Lookup::Known(Value::String(text)) => text.clone(),
+            Lookup::Known(other) => other.to_string(),
+            _ => String::new(),
+        };
+        return match text.strip_prefix(prefix) {
+            Some(rest) if !rest.is_empty() => Ok(rest.to_owned()),
+            Some(_) => {
+                warn(&format!("text with something after `{prefix}`"), "nothing");
+                Err(format!(
+                    "the value at `{pointer}` is `{text}`, and nothing follows `{prefix}`"
+                ))
+            }
+            None => {
+                warn(
+                    &format!("text that starts with `{prefix}`"),
+                    "text that starts another way",
+                );
+                Err(format!(
+                    "the value at `{pointer}` is `{text}`, which does not start with `{prefix}`"
+                ))
+            }
+        };
+    }
+    match found {
         Lookup::Known(Value::String(text)) => Ok(text.clone()),
         Lookup::Known(Value::Number(number)) => Ok(number.to_string()),
         Lookup::Known(other) => {

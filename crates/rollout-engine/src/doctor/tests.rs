@@ -65,10 +65,14 @@ fn operations_used_on_builtin_definitions() {
         .unwrap()
         .id;
 
-    // Cloud v2 experience read is Key and first in definition order.
+    // Cloud v2 experience read is Key and first in definition order. The asset quota report reads it too, for the
+    // owner of the experience.
     let exp_use = find_op(&uses, cloud_exp);
     assert_eq!(exp_use.auth, AuthNeed::Key);
-    assert_eq!(exp_use.used_by, vec!["experience (source cloud)"]);
+    assert_eq!(
+        exp_use.used_by,
+        vec!["assetQuota (source universe)", "experience (source cloud)"]
+    );
     assert_eq!(uses[0].operation, *cloud_exp);
 
     // `used_by` wording for a list, a source, and an import.

@@ -20,6 +20,7 @@ use crate::project::OBSERVE_KEY;
 
 use crate::reader::{
     ContextRead, EngineError, ListRead, LiveItem, ReadContext, Shortfall, list_read_per_scope,
+    read_context_full,
 };
 
 /// What was found of an observed kind for one value of its list's scope (an asset's versions), or for the
@@ -52,6 +53,9 @@ pub struct Observation {
     /// the items shown and lets go of the others. False when the read was whole (then `incomplete` is `None`) and
     /// when anything else is wrong with it (a row with no ID, a page with no list, an offset not proven).
     pub newest_known: bool,
+    /// The kind has `observed.sort`, so the items shown are the newest. Without it they are the first the read got,
+    /// in the order Roblox lists them, and the report says "first", not "newest".
+    pub ordered: bool,
 }
 
 /// One item of a report, with every value that can be read of it.
@@ -133,7 +137,8 @@ impl Observation {
             } else {
                 ""
             };
-            head.push_str(&format!(", the newest {}{of} shown", self.shown.len()));
+            let which = if self.ordered { "newest" } else { "first" };
+            head.push_str(&format!(", the {which} {}{of} shown", self.shown.len()));
         }
         let mut lines = vec![head];
         let here = self.place.as_ref().map(|(_, value)| value.as_str());
@@ -214,6 +219,7 @@ pub async fn observe_kind<T: Transport, C: Clock>(
         failed: Some(why),
         incomplete: None,
         newest_known: false,
+        ordered: observed.sort.is_some(),
     };
     let mut ctx = ContextRead::default();
     let mut places: Vec<String> = Vec::new();
@@ -239,6 +245,13 @@ pub async fn observe_kind<T: Transport, C: Clock>(
         experience_id: experience,
         parent_id: None,
     };
+    // A kind whose list is addressed by a value another call returns (the owner of the experience, for the asset
+    // quotas) reads it once, here. A value that cannot be read leaves the list not made, with the reason.
+    if !definition.context.is_empty() {
+        let read = read_context_full(client, definition, None, &context, warnings).await;
+        ctx.values = read.values;
+        ctx.sources = read.sources;
+    }
     let read = match list_read_per_scope(client, definition, &context, &ctx, warnings).await {
         Ok(read) => read,
         Err(error) => {
@@ -324,6 +337,7 @@ pub async fn observe_kind<T: Transport, C: Clock>(
             failed: None,
             incomplete: incomplete_of(&read, value.unwrap_or("")),
             newest_known: observed.newest_first && newest_known_of(&read, value.unwrap_or("")),
+            ordered: observed.sort.is_some(),
         });
     }
     out

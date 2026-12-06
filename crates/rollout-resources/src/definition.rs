@@ -23,6 +23,9 @@ pub struct Definition {
     /// Values read once and used to address other calls, in file order. See "Context values" in
     /// `docs/13`.
     pub context: Vec<(String, ReadRef)>,
+    /// For the context values written `{ read, strip-prefix }`: the fixed text the value starts with and the
+    /// value is taken without (name, prefix), in file order. See "Context values" in `docs/13`.
+    pub context_strip: Vec<(String, String)>,
     /// Named sources, in file order. Empty for a kind that is only listed and has every
     /// property read from `item`.
     pub read: Vec<(String, SourceDef)>,
@@ -201,6 +204,14 @@ pub struct ObservedDef {
 pub const DEFAULT_OBSERVED_PAGES: usize = 5;
 
 impl Definition {
+    /// The prefix the context value `name` is taken without (`strip-prefix`), when it names one.
+    pub fn context_strip_of(&self, name: &str) -> Option<&str> {
+        self.context_strip
+            .iter()
+            .find(|(n, _)| n == name)
+            .map(|(_, prefix)| prefix.as_str())
+    }
+
     /// Parse a definition strictly. Unknown keys and wrong types are errors.
     pub fn from_yaml_str(text: &str) -> Result<Definition, DefinitionError> {
         let value: Value =
@@ -1945,9 +1956,9 @@ fn parse_definition(value: &Value) -> Parsed<Definition> {
             "needs at least one source, or a `list` to read from",
         );
     }
-    let context = match context_value {
+    let (context, context_strip) = match context_value {
         Some(v) => parse_context(v)?,
-        None => Vec::new(),
+        None => (Vec::new(), Vec::new()),
     };
     let mut create = create_value.map(parse_create).transpose()?;
     let mut update = update_value
@@ -2037,6 +2048,7 @@ fn parse_definition(value: &Value) -> Parsed<Definition> {
         label,
         list,
         context,
+        context_strip,
         read,
         properties,
         create,
@@ -2084,7 +2096,11 @@ fn parse_definition(value: &Value) -> Parsed<Definition> {
     Ok(definition)
 }
 
-fn parse_context(value: &Value) -> Parsed<Vec<(String, ReadRef)>> {
+/// The context values, and for those written `{ read: source:/pointer, strip-prefix: text }` the prefix each is
+/// taken without.
+type ContextEntries = (Vec<(String, ReadRef)>, Vec<(String, String)>);
+
+fn parse_context(value: &Value) -> Parsed<ContextEntries> {
     let Value::Object(map) = value else {
         return invalid(
             "context",
@@ -2095,6 +2111,7 @@ fn parse_context(value: &Value) -> Parsed<Vec<(String, ReadRef)>> {
         return invalid("context", "needs at least one value");
     }
     let mut out = Vec::new();
+    let mut strip = Vec::new();
     for (name, read) in map {
         let loc = join("context", name);
         if !valid_context_name(name) {
@@ -2103,9 +2120,28 @@ fn parse_context(value: &Value) -> Parsed<Vec<(String, ReadRef)>> {
                 "a context name has letters, digits, `_` and `-`, and starts with a letter",
             );
         }
-        out.push((name.clone(), read_ref_value(read, &loc, false)?));
+        if let Value::Object(_) = read {
+            let mut o = Obj::new(read, &loc)?;
+            let read_loc = o.at("read");
+            let reference = match o.raw("read") {
+                Some(v) => read_ref_value(v, &read_loc, false)?,
+                None => return invalid(read_loc, "required key is missing"),
+            };
+            let prefix_loc = o.at("strip-prefix");
+            let prefix = o.string("strip-prefix")?;
+            if prefix.as_deref().is_some_and(|text| text.trim().is_empty()) {
+                return invalid(prefix_loc, "must not be only whitespace");
+            }
+            o.finish()?;
+            out.push((name.clone(), reference));
+            if let Some(prefix) = prefix {
+                strip.push((name.clone(), prefix));
+            }
+        } else {
+            out.push((name.clone(), read_ref_value(read, &loc, false)?));
+        }
     }
-    Ok(out)
+    Ok((out, strip))
 }
 
 fn parse_label(value: &Value) -> Parsed<LabelRule> {
@@ -3473,13 +3509,6 @@ pub(crate) fn observed_problems(definition: &Definition) -> Vec<CreateIdProblem>
         say(
             "id",
             "an observed kind is not named by the project, so it has no `id: label`".to_owned(),
-        );
-    }
-    if !definition.context.is_empty() {
-        say(
-            "context",
-            "an observed kind's list is read with nothing but its scope, so it has no `context`"
-                .to_owned(),
         );
     }
     for (name, property) in &definition.properties {
