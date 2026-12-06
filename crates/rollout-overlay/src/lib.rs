@@ -230,6 +230,10 @@ const BUILTIN: &[(&str, &str)] = &[
         include_str!("../../../overlays/asset-create-required.yml"),
     ),
     (
+        "asset-scopes-are-alternatives.yml",
+        include_str!("../../../overlays/asset-scopes-are-alternatives.yml"),
+    ),
+    (
         "config-revision-skip-does-not-page.yml",
         include_str!("../../../overlays/config-revision-skip-does-not-page.yml"),
     ),
@@ -272,6 +276,10 @@ const BUILTIN: &[(&str, &str)] = &[
     (
         "repository-names-roblox-allows.yml",
         include_str!("../../../overlays/repository-names-roblox-allows.yml"),
+    ),
+    (
+        "target-languages-read-cookie.yml",
+        include_str!("../../../overlays/target-languages-read-cookie.yml"),
     ),
     (
         "translation-quota-refresh-text.yml",

@@ -22,7 +22,7 @@ const UPLOAD: &str =
 const NOW: u64 = 1_800_000_000;
 const QUESTION: &str =
     "Apply these changes to production (universe 100)? Type \"yes\" to continue: ";
-const PLAN: &str = "rollout plan: production (universe 100)\n\n~ experience\n    visibility: private → public\n\nPlan: 1 to update.\n";
+const PLAN: &str = "rollout plan: production (universe 100)\n\n~ experience\n    visibility: private → public\n        in doubt: Roblox's document lists the fields the universe update applies, and visibility is not among them: \"Other Universe fields are accepted but not applied.\" It also marks the field read-only.\n\nPlan: 1 to update.\nSome of these writes are in doubt and have not been tried against Roblox; each says why.\n";
 const REPORT: &str = "experience: updated\n    wrote: visibility\nApply complete: 0 created, 0 replaced, 1 updated, 0 removed, 0 skipped, 0 failed.\n";
 const CAUTION: &str = "Some changes may have been made before this error. Run rollout plan to see where things stand.\n";
 

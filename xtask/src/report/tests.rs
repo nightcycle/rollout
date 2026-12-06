@@ -580,6 +580,7 @@ fn stale_builtin_overlays_are_listed_in_json_and_body() {
         json!([
             "analytics-alert-create-required",
             "asset-create-required",
+            "asset-scopes-are-alternatives",
             "conditional-rule-empty-is-dropped",
             "config-revision-skip-does-not-page",
             "event-create-required",
@@ -589,12 +590,15 @@ fn stale_builtin_overlays_are_listed_in_json_and_body() {
             "place-list-items",
             "public-reads",
             "repository-names-roblox-allows",
+            "target-languages-read-cookie",
             "translation-quota-refresh-text",
         ])
     );
     let body = report["body"].as_str().unwrap();
     assert!(body.contains("- analytics-alert-create-required: can be deleted"));
     assert!(body.contains("- asset-create-required: can be deleted"));
+    assert!(body.contains("- asset-scopes-are-alternatives: can be deleted"));
+    assert!(body.contains("- target-languages-read-cookie: can be deleted"));
     assert!(body.contains("- conditional-rule-empty-is-dropped: can be deleted"));
     assert!(body.contains("- config-revision-skip-does-not-page: can be deleted"));
     assert!(body.contains("- event-create-required: can be deleted"));

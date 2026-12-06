@@ -38,7 +38,7 @@
         ]
       },
       "automaticTranslationAllowed": {
-        "description": "boolean. Read-only: rollout cannot write it; leave it out.",
+        "description": "boolean. 🍪 needs a cookie to read. Read-only: rollout cannot write it; leave it out.",
         "not": {}
       }
     },

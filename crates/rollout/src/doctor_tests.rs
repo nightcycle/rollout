@@ -543,6 +543,7 @@ fn json_is_only_the_engine_report_plus_environment_universe_overlays_and_health(
         json!([
             {"name": "analytics-alert-create-required", "origin": "built-in", "active": true},
             {"name": "asset-create-required", "origin": "built-in", "active": true},
+            {"name": "asset-scopes-are-alternatives", "origin": "built-in", "active": true},
             {"name": "conditional-rule-empty-is-dropped", "origin": "built-in", "active": true},
             {"name": "config-revision-skip-does-not-page", "origin": "built-in", "active": true},
             {"name": "event-create-required", "origin": "built-in", "active": true},
@@ -554,6 +555,7 @@ fn json_is_only_the_engine_report_plus_environment_universe_overlays_and_health(
             {"name": "place-list-items", "origin": "built-in", "active": true},
             {"name": "public-reads", "origin": "built-in", "active": true},
             {"name": "repository-names-roblox-allows", "origin": "built-in", "active": true},
+            {"name": "target-languages-read-cookie", "origin": "built-in", "active": true},
             {"name": "translation-quota-refresh-text", "origin": "built-in", "active": true},
             {"name": "stale", "origin": "project", "active": false},
         ])
@@ -877,6 +879,56 @@ fn apply_sections_list_extra_scopes_and_cookie_only_writes_for_a_project() {
         result.out.find("Needs a cookie to write").unwrap()
             > result.out.find("Needs a cookie (").unwrap()
     );
+}
+
+/// The pin of creator-docs 1527460 lists `universe-places:write` and `universe:publish` beside
+/// `asset:write` for the asset update and its operation read, as scopes accepted instead of
+/// `asset:write` for a place. `asset-scopes-are-alternatives` keeps the base scope, so doctor asks
+/// an asset project for what 0.8.0 asked, with the earlier pin: `asset:write` to write, and
+/// `asset:read` to read.
+#[test]
+fn doctor_asks_an_asset_project_for_the_base_asset_scopes_only() {
+    let project = Project::with_sections(
+        "assets:\n  logo: { type: decal, name: Logo, creator: { user: \"1\" }, file: logo.png }\n",
+    );
+    project.write("logo.png", "bytes");
+    let value = offline_json(&project, &both_credentials);
+    let list = |key: &str| -> Vec<String> {
+        value[key]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|scope| scope.as_str().unwrap().to_owned())
+            .collect()
+    };
+    for (key, wanted) in [
+        ("scopes", &["asset:read"][..]),
+        ("writeScopes", &["asset:write"][..]),
+    ] {
+        let scopes = list(key);
+        assert!(
+            !scopes.iter().any(|s| s == "universe-places:write"),
+            "{key} {scopes:?}"
+        );
+        assert!(
+            !scopes.iter().any(|s| s == "universe:publish"),
+            "{key} {scopes:?}"
+        );
+        let asset: Vec<&str> = scopes
+            .iter()
+            .map(String::as_str)
+            .filter(|s| s.starts_with("asset:"))
+            .collect();
+        assert_eq!(asset, wanted, "{key}");
+    }
+    for operation in value["operations"].as_array().unwrap() {
+        let name = operation["operation"].as_str().unwrap();
+        if name == "PATCH apis/assets/v1/assets/{assetId}"
+            || name == "GET apis/assets/v1/operations/{operationId}"
+        {
+            assert_eq!(operation["scopes"], json!(["asset:write"]), "{name}");
+        }
+    }
 }
 
 #[test]
@@ -1438,11 +1490,12 @@ fn doctor_does_not_use_the_state_it_reads_the_entry_of_and_never_writes_it() {
 }
 
 /// With the pin of creator-docs 1527460 every built-in overlay still changes the document (the
-/// check behind `rollout patch check` and doctor's overlay section), and after them one operation
-/// only makes doctor list `universe.localization:read` for an API key: the target-language read,
-/// which `localization-scope-not-offered` leaves alone.
+/// check behind `rollout patch check` and doctor's overlay section), and after them no operation
+/// the definitions use makes doctor list a `universe.localization` scope for an API key: the
+/// target-language read takes the cookie (`target-languages-read-cookie`) and the others lose
+/// the key (`localization-scope-not-offered`).
 #[test]
-fn the_overlays_are_all_active_and_one_read_keeps_the_localization_scope_in_doctor() {
+fn the_overlays_are_all_active_and_doctor_lists_no_localization_scope_for_a_key() {
     let loaded = rollout_overlay::load_spec(None).unwrap();
     assert!(loaded.applied.iter().all(|applied| !applied.is_stale()));
     let definitions = rollout_resources::builtin().unwrap();
@@ -1468,10 +1521,5 @@ fn the_overlays_are_all_active_and_one_read_keeps_the_localization_scope_in_doct
             }
         }
     }
-    assert_eq!(
-        keyed,
-        [
-            "read GET gameinternationalization/v1/automatic-translation/languages/{languageCode}/target-languages"
-        ]
-    );
+    assert!(keyed.is_empty(), "{keyed:?}");
 }

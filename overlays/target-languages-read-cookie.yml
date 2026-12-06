@@ -1,0 +1,8 @@
+rollout-patch:
+  reason: The document lists the target-language read for an API key only, with scope universe.localization:read. No API key can be given that scope (Roblox's catalog of key scopes has none, see localization-scope-not-offered.yml), and the document marks it first-party OAuth only. On 2026-12-05, against the sandbox, the read with an API key answered 403 {"errors":[{"code":0,"message":"Scope not authorized."}]}, and the same read with a `.ROBLOSECURITY` cookie and no API key answered 200 with languageCode=en and gameId set, a body of {"sourceLanguage":"en","targetLanguages":[{"languageCode":"ar","isAutomaticTranslationAllowed":true},...]}. The patch replaces the API key with the cookie. It does not add OAuth 2, which the document no longer lists for this read.
+  verified: 2026-12-05
+
+operations:
+  "GET gameinternationalization/v1/automatic-translation/languages/{languageCode}/target-languages":
+    security:
+      - roblox-legacy-cookie: []

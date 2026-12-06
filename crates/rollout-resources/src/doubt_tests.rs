@@ -221,5 +221,6 @@ fn unresolved_built_in_doubts_carry_their_sentences_after_the_live_writes() {
         .flat_map(|d| &d.properties)
         .filter(|(_, p)| p.doubt.is_some())
         .count();
-    assert_eq!(count, 30);
+    // And one more: the visibility of an experience, which the universe update does not apply.
+    assert_eq!(count, 31);
 }

@@ -44,7 +44,7 @@ rollout --version
 
 Create an Open Cloud API key for your experience by following [Roblox's guide](https://create.roblox.com/docs/cloud/auth/api-keys). Add your experience to the key, then add the scopes below.
 
-A first import and plan only read. Import reads every kind of resource rollout covers, so for a full first import give the key these read scopes. They are what `rollout doctor` listed for a test experience imported with rollout 0.8.0, less one that a key cannot have (see below the list):
+A first import and plan only read. Import reads every kind of resource rollout covers, so for a full first import give the key these read scopes. They are what `rollout doctor` lists for a test experience. Version 0.8.0 also lists `universe.localization:read`, which no key can be given, so leave it out:
 
 ```
 ad.campaign:read
@@ -66,8 +66,6 @@ universe.secret:read
 universe.thumbnail:read
 universe:read
 ```
-
-`rollout doctor` may also list `universe.localization:read`. Roblox's catalog of key scopes has no such scope, so leave it out: rollout reads localization with the cookie (see [Authentication](authentication.md)).
 
 A kind whose scope the key lacks is skipped, with the reason, and the rest goes ahead. Applying changes also needs write scopes, for the kinds the project changes. For that test experience they were `developer-product:write`, `game-pass:write`, `universe-places:write`, `universe.place:write` and `universe:write`. Once you have a project, `rollout doctor` prints the exact lists for it, read and apply separately (step 4), so use it to check the key you made.
 

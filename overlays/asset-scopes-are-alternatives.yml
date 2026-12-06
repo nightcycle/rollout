@@ -1,0 +1,13 @@
+rollout-patch:
+  reason: The document lists universe-places:write and universe:publish beside asset:write for the asset update and for the operation read that follows it, each described as "accepted instead of asset:write" for saving or publishing a place. They are alternatives for places, not requirements. rollout updates assets with the base scope, asset:write, which the earlier pin listed alone and which updated assets live on 2026-12-01. The patch keeps only the base scope, so that rollout doctor asks for what an asset needs and no more.
+  verified: 2026-12-05
+
+operations:
+  "PATCH apis/assets/v1/assets/{assetId}":
+    x-roblox-scopes:
+      - name: asset:write
+        description: Required for the asset's creator (user or group).
+  "GET apis/assets/v1/operations/{operationId}":
+    x-roblox-scopes:
+      - name: asset:write
+        description: Required.
