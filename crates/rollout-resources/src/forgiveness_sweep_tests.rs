@@ -238,15 +238,24 @@ fn fixture(definition: &Definition) -> Fixture {
     for name in &source_names {
         sources.insert(name, Value::Null);
     }
+    // A value that is taken without a prefix is seeded with the prefix in front of it.
+    let seeded = |name: &str, bare: bool| {
+        let prefix = definition.context_strip_of(name).unwrap_or("");
+        if bare {
+            "en".to_owned()
+        } else {
+            format!("{prefix}en")
+        }
+    };
     sources.set_context(
         definition
             .context
             .iter()
-            .map(|(n, _)| (n.clone(), Ok("en".into())))
+            .map(|(n, _)| (n.clone(), Ok(seeded(n, true))))
             .collect(),
     );
-    for (_, reference) in &definition.context {
-        seed(&mut sources, reference, json!("en"));
+    for (name, reference) in &definition.context {
+        seed(&mut sources, reference, json!(seeded(name, false)));
     }
     for target in targets.iter().filter(|t| !t.label) {
         seed(&mut sources, &target.reference, sample(&target.kind));

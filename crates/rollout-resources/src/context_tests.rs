@@ -979,6 +979,11 @@ fn only_the_experience_thumbnails_languages_and_secrets_use_context_among_the_bu
             // languages leave the source language out of their lists.
             assert_eq!(names, ["language"], "{}", definition.kind);
             assert_eq!(context_sources(&definition), ["language"]);
+        } else if definition.kind == "assetQuota" {
+            // The report lists the quotas of the user that owns the experience, read from the universe.
+            assert_eq!(names, ["user"]);
+            assert_eq!(context_sources(&definition), ["universe"]);
+            assert_eq!(definition.context_strip_of("user"), Some("users/"));
         } else if definition.kind == "secret" {
             // A secret is sealed to the experience's public key, and sent with the ID of that key.
             assert_eq!(names, ["publicKey", "keyId"]);

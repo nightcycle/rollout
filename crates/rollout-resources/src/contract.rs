@@ -1617,6 +1617,24 @@ impl Checker<'_> {
             let Some(source) = definition.source(&reference.source) else {
                 continue;
             };
+            // A prefix is taken off text: a field the spec types as a number or a boolean has none.
+            if let Some(prefix) = definition.context_strip_of(name)
+                && let Some((op, at)) = self.target(reference, &loc)
+                && let Some(Some(kind)) = self.lookup(&op, &at, &reference.pointer)
+                && !kind.is_empty()
+                && !kind
+                    .split(" | ")
+                    .any(|k| k.starts_with("string") || k.starts_with("enum(") || k == "unknown")
+            {
+                self.problem(
+                    "bad-context",
+                    &format!("{loc}.strip-prefix"),
+                    format!(
+                        "`strip-prefix: {prefix}` is taken off text, and `{}` is {kind} in the response of `{op}`",
+                        reference.pointer
+                    ),
+                );
+            }
             for (param, value) in &source.params {
                 let message = match value {
                     ParamValue::Context(_) => format!(

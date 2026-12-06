@@ -176,6 +176,8 @@ mod kinds_ads_tests;
 #[cfg(test)]
 mod kinds_asset_metadata_tests;
 #[cfg(test)]
+mod kinds_asset_quota_tests;
+#[cfg(test)]
 mod kinds_asset_tests;
 #[cfg(test)]
 mod kinds_asset_version_tests;

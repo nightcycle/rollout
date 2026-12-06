@@ -1327,6 +1327,30 @@ observe: [videoThumbnails]
 | `approved` | boolean |  |  | read-only |
 | `altText` | string |  |  | read-only |
 
+## `assetQuotas`
+
+What the experience's owner may still upload: the asset upload quotas, reported and never written.
+
+A project does not name these: the section is reported and never written, and a project that has it is refused. Each item's label is rollout's, derived by `rollout import` from `item` at `/assetType` and `item` at `/quotaType` in lower camel case; it is what `rollout outputs` lists the item under.
+
+`rollout plan` and `rollout import` read these only when the project asks: when the top-level `observe` list in `rollout.yml` names `assetQuotas`. Without that they are not read and not shown, and nothing is said of them. When asked, they list the experience's items and show the first 20 with a count. `rollout import` binds only the ones shown in state (it lets go of the others), so that `rollout outputs` lists them, and writes none of them to `rollout.yml`.
+rollout never creates, changes or removes one.
+
+```yaml
+# assetQuotas is reported and never written: leave it out as a section.
+# To have it read, name it in a list at the top of rollout.yml:
+observe: [assetQuotas]
+```
+
+| Property | Type | Values | Default | Notes |
+|---|---|---|---|---|
+| `quotaType` | enum | `unspecified`, `rateLimitUpload`, `rateLimitCreatorStoreDistribute` |  | read-only |
+| `assetType` | enum | `unspecified`, `image`, `tshirt`, `audio`, `mesh`, `lua`, `hat`, `place`, `model`, `shirt`, `pants`, `decal`, `head`, `face`, `gear`, `animation`, `torso`, `rightArm`, `leftArm`, `leftLeg`, `rightLeg`, `youtubeVideo`, `app`, `code`, `plugin`, `solidModel`, `meshPart`, `hairAccessory`, `faceAccessory`, `neckAccessory`, `shoulderAccessory`, `frontAccessory`, `backAccessory`, `waistAccessory`, `climbAnimation`, `deathAnimation`, `fallAnimation`, `idleAnimation`, `jumpAnimation`, `runAnimation`, `swimAnimation`, `walkAnimation`, `poseAnimation`, `localizationTableManifest`, `localizationTableTranslation`, `emoteAnimation`, `video`, `texturePack`, `tshirtAccessory`, `shirtAccessory`, `pantsAccessory`, `jacketAccessory`, `sweaterAccessory`, `shortsAccessory`, `leftShoeAccessory`, `rightShoeAccessory`, `dressSkirtAccessory`, `fontFamily`, `fontFace`, `meshHiddenSurfaceRemoval`, `eyebrowAccessory`, `eyelashAccessory`, `moodAnimation`, `dynamicHead`, `codeSnippet`, `adsVideo` |  | read-only |
+| `usage` | string |  |  | read-only |
+| `capacity` | string |  |  | read-only |
+| `period` | enum | `unspecified`, `month`, `day` |  | read-only |
+| `usageResetTime` | string |  |  | read-only |
+
 ## Not in this page
 
 What has been proven live is in the [README coverage table](../../README.md#what-rollout-implements-today).

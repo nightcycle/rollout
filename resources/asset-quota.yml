@@ -1,0 +1,148 @@
+# What the experience's owner may still upload: the asset upload quotas, reported and never written.
+# The format is documented in docs/13-resource-definitions.md.
+#
+# Roblox lists asset quotas for one user, `GET apis/cloud/v2/users/{user_id}/asset-quotas` (BETA, scope
+# `asset:read`, "required for the user in the path"), and none for a group. The user is the experience's owner: the
+# universe read (`GET apis/cloud/v2/universes/{universeId}`, the one `experience.owner.user` reads) answers
+# `user: users/123` for a user-owned experience, and the context value `user` takes what follows `users/` of it
+# (`strip-prefix`), `123`, for the path. Nothing is written: Roblox's document has no call that changes a quota.
+#
+# A group-owned experience has `group` and no `user` in that answer, so the context value cannot be read and the
+# list is not made. The report then says why, with the reason any context value that cannot be read gives
+# (`the field `/user` is not in the response`); the format has no way to word it for this one case. The rest of the
+# plan is read as usual. A value that does not start with `users/` is not read either, and its reason names the prefix.
+#
+# It is read only on request: a project names `assetQuotas` in its top-level `observe` list. A plan that does not
+# ask for it makes no call for it, so the universe is not read for it either.
+#
+# `usage` and `capacity` are text in the document (int64 values written as text), and are kept as text.
+kind: assetQuota
+section: assetQuotas
+parent: experience
+
+# The asset type and the quota type make the label: `audioRateLimitUpload`.
+label:
+  from: [item:/assetType, item:/quotaType]
+
+read:
+  universe:
+    op: GET apis/cloud/v2/universes/{universeId}
+    params: { universeId: $experience.id }
+
+# The owner is a resource path (`users/123`); the list wants the ID.
+context:
+  user:
+    read: universe:/user
+    strip-prefix: users/
+
+list:
+  op: GET apis/cloud/v2/users/{user_id}/asset-quotas
+  # The most the document allows (1 to 100; it defaults to 10).
+  params: { user_id: $context.user, maxPageSize: 100 }
+  items: /assetQuotas
+  id: /path
+  page: { param: pageToken, next: /nextPageToken }
+
+# The plan shows the first twenty quotas and counts the rest.
+observed: { show: 20, on-request: true }
+
+properties:
+  quotaType:
+    type: enum
+    read: item:/quotaType
+    read-only: true
+    values:
+      - { name: unspecified, wire: UNSPECIFIED }
+      - { name: rateLimitUpload, wire: RATE_LIMIT_UPLOAD }
+      - { name: rateLimitCreatorStoreDistribute, wire: RATE_LIMIT_CREATOR_STORE_DISTRIBUTE }
+  assetType:
+    type: enum
+    read: item:/assetType
+    read-only: true
+    values:
+      - { name: unspecified, wire: UNSPECIFIED }
+      - { name: image, wire: IMAGE }
+      - { name: tshirt, wire: TSHIRT }
+      - { name: audio, wire: AUDIO }
+      - { name: mesh, wire: MESH }
+      - { name: lua, wire: LUA }
+      - { name: hat, wire: HAT }
+      - { name: place, wire: PLACE }
+      - { name: model, wire: MODEL }
+      - { name: shirt, wire: SHIRT }
+      - { name: pants, wire: PANTS }
+      - { name: decal, wire: DECAL }
+      - { name: head, wire: HEAD }
+      - { name: face, wire: FACE }
+      - { name: gear, wire: GEAR }
+      - { name: animation, wire: ANIMATION }
+      - { name: torso, wire: TORSO }
+      - { name: rightArm, wire: RIGHT_ARM }
+      - { name: leftArm, wire: LEFT_ARM }
+      - { name: leftLeg, wire: LEFT_LEG }
+      - { name: rightLeg, wire: RIGHT_LEG }
+      - { name: youtubeVideo, wire: YOUTUBE_VIDEO }
+      - { name: app, wire: APP }
+      - { name: code, wire: CODE }
+      - { name: plugin, wire: PLUGIN }
+      - { name: solidModel, wire: SOLID_MODEL }
+      - { name: meshPart, wire: MESH_PART }
+      - { name: hairAccessory, wire: HAIR_ACCESSORY }
+      - { name: faceAccessory, wire: FACE_ACCESSORY }
+      - { name: neckAccessory, wire: NECK_ACCESSORY }
+      - { name: shoulderAccessory, wire: SHOULDER_ACCESSORY }
+      - { name: frontAccessory, wire: FRONT_ACCESSORY }
+      - { name: backAccessory, wire: BACK_ACCESSORY }
+      - { name: waistAccessory, wire: WAIST_ACCESSORY }
+      - { name: climbAnimation, wire: CLIMB_ANIMATION }
+      - { name: deathAnimation, wire: DEATH_ANIMATION }
+      - { name: fallAnimation, wire: FALL_ANIMATION }
+      - { name: idleAnimation, wire: IDLE_ANIMATION }
+      - { name: jumpAnimation, wire: JUMP_ANIMATION }
+      - { name: runAnimation, wire: RUN_ANIMATION }
+      - { name: swimAnimation, wire: SWIM_ANIMATION }
+      - { name: walkAnimation, wire: WALK_ANIMATION }
+      - { name: poseAnimation, wire: POSE_ANIMATION }
+      - { name: localizationTableManifest, wire: LOCALIZATION_TABLE_MANIFEST }
+      - { name: localizationTableTranslation, wire: LOCALIZATION_TABLE_TRANSLATION }
+      - { name: emoteAnimation, wire: EMOTE_ANIMATION }
+      - { name: video, wire: VIDEO }
+      - { name: texturePack, wire: TEXTURE_PACK }
+      - { name: tshirtAccessory, wire: TSHIRT_ACCESSORY }
+      - { name: shirtAccessory, wire: SHIRT_ACCESSORY }
+      - { name: pantsAccessory, wire: PANTS_ACCESSORY }
+      - { name: jacketAccessory, wire: JACKET_ACCESSORY }
+      - { name: sweaterAccessory, wire: SWEATER_ACCESSORY }
+      - { name: shortsAccessory, wire: SHORTS_ACCESSORY }
+      - { name: leftShoeAccessory, wire: LEFT_SHOE_ACCESSORY }
+      - { name: rightShoeAccessory, wire: RIGHT_SHOE_ACCESSORY }
+      - { name: dressSkirtAccessory, wire: DRESS_SKIRT_ACCESSORY }
+      - { name: fontFamily, wire: FONT_FAMILY }
+      - { name: fontFace, wire: FONT_FACE }
+      - { name: meshHiddenSurfaceRemoval, wire: MESH_HIDDEN_SURFACE_REMOVAL }
+      - { name: eyebrowAccessory, wire: EYEBROW_ACCESSORY }
+      - { name: eyelashAccessory, wire: EYELASH_ACCESSORY }
+      - { name: moodAnimation, wire: MOOD_ANIMATION }
+      - { name: dynamicHead, wire: DYNAMIC_HEAD }
+      - { name: codeSnippet, wire: CODE_SNIPPET }
+      - { name: adsVideo, wire: ADS_VIDEO }
+  usage:
+    type: string
+    read: item:/usage
+    read-only: true
+  capacity:
+    type: string
+    read: item:/capacity
+    read-only: true
+  period:
+    type: enum
+    read: item:/period
+    read-only: true
+    values:
+      - { name: unspecified, wire: UNSPECIFIED }
+      - { name: month, wire: MONTH }
+      - { name: day, wire: DAY }
+  usageResetTime:
+    type: string
+    read: item:/usageResetTime
+    read-only: true

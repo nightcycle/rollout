@@ -20,6 +20,7 @@ use crate::project::OBSERVE_KEY;
 
 use crate::reader::{
     ContextRead, EngineError, ListRead, LiveItem, ReadContext, Shortfall, list_read_per_scope,
+    read_context_full,
 };
 
 /// What was found of an observed kind for one value of its list's scope (an asset's versions), or for the
@@ -239,6 +240,13 @@ pub async fn observe_kind<T: Transport, C: Clock>(
         experience_id: experience,
         parent_id: None,
     };
+    // A kind whose list is addressed by a value another call returns (the owner of the experience, for the asset
+    // quotas) reads it once, here. A value that cannot be read leaves the list not made, with the reason.
+    if !definition.context.is_empty() {
+        let read = read_context_full(client, definition, None, &context, warnings).await;
+        ctx.values = read.values;
+        ctx.sources = read.sources;
+    }
     let read = match list_read_per_scope(client, definition, &context, &ctx, warnings).await {
         Ok(read) => read,
         Err(error) => {

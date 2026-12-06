@@ -23,6 +23,8 @@ mod ad_tests;
 #[cfg(test)]
 mod add_only_tests;
 #[cfg(test)]
+mod asset_quota_tests;
+#[cfg(test)]
 mod asset_tests;
 #[cfg(test)]
 mod asset_version_tests;
