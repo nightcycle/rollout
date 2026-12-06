@@ -1933,6 +1933,32 @@ It named limits, none of them blocking:
 
 **0.8.0** was prepared at 19:28 on 2026-12-05 from the fifty-second reading's commit plus its documents: the version is 0.8.0 and `CHANGELOG.md` has its section.
 
+**0.8.0 released** (2026-12-05).
+- Pull request 18 passed CI on Linux, macOS and Windows (26, 29 and 33 minutes) and was merged at 20:10. `v0.8.0` was tagged on the merge, `99dabab`, whose tree is the reviewed `fd5a21a`'s.
+- The release workflow ran from 20:10 to 20:53: Verify, then five builds and a draft.
+- Every checksum in `SHA256SUMS` matched. The Windows binary printed `rollout 0.8.0` and the spec `92a113929b`.
+- The notes were set from `CHANGELOG.md`, and the release was published as the latest at 20:55.
+- The schema URL that `rollout init` writes, `https://raw.githubusercontent.com/nightcycle/rollout/v0.8.0/schema/rollout.schema.json`, served the file (HTTP 200), identical to `schema/rollout.schema.json`.
+
+**M9's done-when test** (`docs/10`: "a new user can install rollout, import an existing experience and run a clean `plan` by following the documentation alone"). **Passed on 2026-12-05 at 20:56.**
+- **The new user.** A Claude Sonnet agent that had never seen rollout was allowed to read only `README.md` and `docs/guide/`, and to run nothing. It wrote a bash script for a person on Windows with Git Bash and Rokit: install into a new folder, set credentials, import an existing experience, check the setup, and plan. It was told to keep state in local files, because the sandbox's data store holds another project's state.
+- **The run.** The director ran the script as written, in a new folder outside the repository, with the sandbox's IDs and the credentials from `.env`. Nothing on Roblox was written.
+  - **The first run** stopped after `rokit add` with exit 141. The script piped `yes` into `rokit add` under `set -o pipefail`, and Rokit, already trusting the tool, read nothing. That is a scripting slip, not a gap in the guide: Rokit had already installed 0.8.0. That one line was changed to the guide's own command, `rokit add nightcycle/rollout`.
+  - **The second run** took 37 seconds and exited 0:
+    - Rokit installed 0.8.0 from the published release, and `rollout --version` printed `rollout 0.8.0`.
+    - The script wrote `rollout.yml` by hand with `state: local` and the environment, as the state page says. `rollout import --env production --universe <id>` then read 19 experience properties, the start place, a pass, a product, a thumbnail and 16 experiments. It downloaded three files and wrote 167 values and local state. It skipped three kinds that the sandbox itself refuses: analytics alerts (not enrolled) and ad creatives and campaigns (no ad account), each HTTP 403 with the key and with the cookie.
+    - `rollout doctor --env production` said `Result: ok`, and listed 19 scopes to read and 5 to apply.
+    - `rollout plan --env production` said "Plan: no changes."
+- **What the new user found hard** (12 points; the main ones):
+  - The guide names `rollout init` but never shows its usage.
+  - The page where the key is made does not list the key's scopes. It points to `rollout doctor`, which needs a key first.
+  - Step 5's bare `rollout plan` fails in a folder made by steps 1 to 4: it is not a git repository and has no `branches`.
+  - Whether a project needs the cookie before its first import is not said.
+  - The guidance on `.rollout/` in `.gitignore` differs between the state page and the continuous-deployment page.
+  - `rokit add`'s trust prompt has no scripted form.
+
+  These are for a docs round.
+
 ## Tests
 
 ### Unit tests
