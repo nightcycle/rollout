@@ -1,0 +1,58 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "<name>.homepagePersonalization.yml",
+  "description": "A thumbnail personalization configuration of the experience: the homepage thumbnails it serves, up to five. One resource, as it is written under a label in rollout.yml.",
+  "type": [
+    "object",
+    "null"
+  ],
+  "properties": {
+    "status": {
+      "description": "enum: active, inactive. Read-only: rollout cannot write it; leave it out.",
+      "not": {}
+    },
+    "thumbnails": {
+      "description": "json (a whole value, never null).",
+      "anyOf": [
+        {
+          "type": [
+            "object",
+            "array",
+            "string",
+            "number",
+            "boolean"
+          ],
+          "not": {
+            "type": "object",
+            "required": [
+              "$json"
+            ]
+          }
+        },
+        {
+          "$ref": "#/definitions/jsonFile"
+        }
+      ]
+    },
+    "created": {
+      "description": "time (RFC 3339, like 2026-12-20T18:00:00Z). Read-only: rollout cannot write it; leave it out.",
+      "not": {}
+    }
+  },
+  "additionalProperties": false,
+  "definitions": {
+    "jsonFile": {
+      "description": "$json: the path of a JSON file that holds this property's whole value (relative to the folder of the file that names it, written with /, where ${NAME} and ${NAME:-text} read an environment variable). $json is then the only key.",
+      "type": "object",
+      "properties": {
+        "$json": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "$json"
+      ],
+      "additionalProperties": false
+    }
+  }
+}

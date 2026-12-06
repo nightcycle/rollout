@@ -89,6 +89,9 @@ jobs:
       - name: Resource reference is up to date
         shell: bash
         run: cargo xtask reference --check
+      - name: Project-file JSON Schema is up to date
+        shell: bash
+        run: cargo xtask schema --check
 
   build:
     name: Build (${{ matrix.target }})

@@ -1,0 +1,85 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "<name>.localizationEntry.yml",
+  "description": "An entry of a localization table: a piece of text the game shows, with its translations. One resource, as it is written under a label in rollout.yml.",
+  "type": [
+    "object",
+    "null"
+  ],
+  "properties": {
+    "table": {
+      "description": "uuid.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "key": {
+      "description": "string.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "context": {
+      "description": "string.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "source": {
+      "description": "string.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "example": {
+      "description": "string.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "translations": {
+      "description": "json (a whole value, never null).",
+      "anyOf": [
+        {
+          "type": "object",
+          "additionalProperties": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "not": {
+            "type": "object",
+            "required": [
+              "$json"
+            ]
+          }
+        },
+        {
+          "$ref": "#/definitions/jsonFile"
+        }
+      ]
+    }
+  },
+  "additionalProperties": false,
+  "definitions": {
+    "jsonFile": {
+      "description": "$json: the path of a JSON file that holds this property's whole value (relative to the folder of the file that names it, written with /, where ${NAME} and ${NAME:-text} read an environment variable). $json is then the only key.",
+      "type": "object",
+      "properties": {
+        "$json": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "$json"
+      ],
+      "additionalProperties": false
+    }
+  }
+}

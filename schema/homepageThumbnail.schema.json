@@ -1,0 +1,48 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "<name>.homepageThumbnail.yml",
+  "description": "A homepage thumbnail of the experience: an image Roblox can show on its homepage. One resource, as it is written under a label in rollout.yml.",
+  "type": [
+    "object",
+    "null"
+  ],
+  "properties": {
+    "image": {
+      "description": "file (a path, relative to the project folder), extension png.",
+      "type": "string",
+      "pattern": "\\S"
+    },
+    "assetId": {
+      "description": "integer. Read-only: rollout cannot write it; leave it out.",
+      "not": {}
+    },
+    "moderation": {
+      "description": "enum: reviewing, rejected, approved, unspecified. Read-only: rollout cannot write it; leave it out.",
+      "not": {}
+    },
+    "status": {
+      "description": "enum: active, spammy. Read-only: rollout cannot write it; leave it out.",
+      "not": {}
+    },
+    "personalizationStatus": {
+      "description": "enum: active, inactive. Read-only: rollout cannot write it; leave it out.",
+      "not": {}
+    }
+  },
+  "additionalProperties": false,
+  "definitions": {
+    "jsonFile": {
+      "description": "$json: the path of a JSON file that holds this property's whole value (relative to the folder of the file that names it, written with /, where ${NAME} and ${NAME:-text} read an environment variable). $json is then the only key.",
+      "type": "object",
+      "properties": {
+        "$json": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "$json"
+      ],
+      "additionalProperties": false
+    }
+  }
+}

@@ -1,0 +1,57 @@
+# The videos on the experience's page: reported, never written.
+# The format is documented in docs/13-resource-definitions.md.
+#
+# Roblox's document has no call that attaches, changes or removes a video in this media list, so nothing is
+# written here: `rollout plan` reports the first videos and how many there are, and `rollout import` binds the
+# ones the plan shows (so `rollout outputs` lists them) without writing them to rollout.yml. The list is public
+# (`overlays/public-reads.yml`: no credential). It mixes images and videos, so only entries whose `assetType` is
+# `YouTubeVideo` are kept (`where`); the reader leaves out an image before it judges a row's ID, so an image
+# is not a row without one.
+#
+# The list is for the whole experience, so it has no scope to wait on, and every plan would read it. It is read
+# only on request: a project names `videoThumbnails` in its top-level `observe` list.
+#
+# The document does not require `videoId`, and `list.id` takes one pointer. A video that has none has no ID:
+# it is skipped with a warning, and the count says "at least".
+kind: videoThumbnail
+section: videoThumbnails
+parent: experience
+
+label:
+  from: item:/videoTitle
+
+list:
+  op: GET games/v2/games/{universeId}/media
+  params: { universeId: $experience.id }
+  items: /data
+  where: { /assetType: YouTubeVideo }
+  id: /videoId
+
+# The list has no paging in the document. The plan shows the first ten videos and counts the rest.
+observed: { show: 10, on-request: true }
+
+properties:
+  videoHash:
+    type: string
+    read: item:/videoHash
+    read-only: true
+  videoTitle:
+    type: string
+    read: item:/videoTitle
+    read-only: true
+  videoId:
+    type: string
+    read: item:/videoId
+    read-only: true
+  assetType:
+    type: string
+    read: item:/assetType
+    read-only: true
+  approved:
+    type: boolean
+    read: item:/approved
+    read-only: true
+  altText:
+    type: string
+    read: item:/altText
+    read-only: true

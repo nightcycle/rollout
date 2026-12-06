@@ -18,7 +18,7 @@ This is a singleton: it has no label, and its properties go directly under the s
 rollout cannot create one.
 Leaving this singleton out of the project removes nothing.
 rollout does not manage the order of items.
-It needs the experience's source language.
+It needs the experience's source language; with an API key this needs the `universe.localization:read` scope.
 
 ```yaml
 experience:
@@ -117,6 +117,14 @@ experience:
 | `sourceLanguageNativeName` | string |  |  | read-only; needs a cookie to read |
 | `icon` | file | `png` |  | read-only; Roblox leaves it out while unset |
 | `iconModeration` | enum | `approved`, `pendingReview`, `unavailable`, `rejected`, `error` |  | read-only |
+| `translationQuota.monthly.remaining` | integer |  |  | read-only; needs a cookie to read |
+| `translationQuota.monthly.capacity` | integer |  |  | read-only; needs a cookie to read |
+| `translationQuota.monthly.previousRefresh` | string |  |  | read-only; needs a cookie to read |
+| `translationQuota.monthly.nextRefresh` | time |  |  | read-only; needs a cookie to read |
+| `translationQuota.bank.remaining` | integer |  |  | read-only; needs a cookie to read |
+| `translationQuota.bank.capacity` | integer |  |  | read-only; needs a cookie to read |
+| `translationEligibility.allowed` | boolean |  |  | read-only; needs a cookie to read |
+| `translationEligibility.switchesEnabled` | boolean |  |  | read-only; needs a cookie to read |
 
 ## `places`
 
@@ -653,7 +661,7 @@ assets:
       user: "..."
       group: "..."
       experience: "..."
-    file: "assets/example.bin"
+    file: "assets/example.fbx"
     state: active
     published: true
 ```
@@ -666,8 +674,8 @@ assets:
 | `creator.user` | string |  |  | set at creation only; Roblox leaves it out while unset |
 | `creator.group` | string |  |  | set at creation only; Roblox leaves it out while unset |
 | `creator.experience` | string |  |  | set at creation only; Roblox leaves it out while unset; in doubt: Roblox's document gives a creator's experienceId no description, and says only that one creator ID is set, according to the creator type; it does not say that an asset can be created for an experience. |
-| `file` | file |  |  | in doubt: Roblox's document says a file can be updated only for a Model or a Place. For an asset of another type, a changed file is sent the same way. |
-| `state` | enum | `active`, `archived` |  |  |
+| `file` | file |  |  | accepts only these file extensions, each sent with the content type shown, and the plan refuses a file with another: `.fbx` as `model/fbx`, `.gltf` as `model/gltf+json`, `.glb` as `model/gltf-binary`, `.rbxm` as `model/x-rbxm`, `.rbxmx` as `model/x-rbxm`, `.mp3` as `audio/mpeg`, `.ogg` as `audio/ogg`, `.wav` as `audio/wav`, `.flac` as `audio/flac`, `.png` as `image/png`, `.jpeg` as `image/jpeg`, `.jpg` as `image/jpeg`, `.bmp` as `image/bmp`, `.tga` as `image/tga`, `.mp4` as `video/mp4`, `.mov` as `video/mov`, `.rbxl` as `application/octet-stream`, `.rbxlx` as `application/xml`; the plan refuses an update while `type` is none of `model` and `place`: Roblox does not change the file of an asset in place unless it is a Model or a Place. If you changed the file, give the asset a new label, so that a new asset is created, and archive the old one with `state: archived` where its type allows. (documented: the spec's update description (content can be updated for Models and Places) and the guide's "Not available for updating" for Audio, Decal/Image, Mesh and Video, https://create.roblox.com/docs/cloud/guides/usage-assets, read 2026-12-05); in doubt: Model content updates were accepted live for `.rbxmx` on 2026-12-05, through the API and then through rollout (an apply, then a plan with no changes). The guide's ".fbx only" for updates disagrees with that. Other asset types are refused by the plan, from the spec and the guide. |
+| `state` | enum | `active`, `archived` |  | the plan refuses the value `archived` while `type` is `model`: Roblox does not archive Models ("is not an archivable asset type"), so a Model stays on Roblox, active, and can only be left out of the project, which forgets it. (seen live on 2026-12-05) |
 | `published` | boolean |  |  | in doubt: Roblox's document describes `published` as whether to publish the version a request creates, and says to set it to true when a Place's content is updated; it does not say that a request which changes no content publishes the current revision, or that false withdraws it. |
 | `moderation` | enum | `reviewing`, `rejected`, `approved` |  | read-only |
 | `revisionTime` | time |  |  | read-only |
@@ -757,7 +765,7 @@ The label **is** the item's name or ID on Roblox, exactly as written in the proj
 rollout can create one.
 Removing one from the project calls Roblox to remove it (`PATCH gameinternationalization/v1/supported-languages/games/{gameId}`), then drops it from state.
 rollout does not manage the order of items.
-It needs the experience's source language.
+It needs the experience's source language; with an API key this needs the `universe.localization:read` scope.
 
 ```yaml
 languages:
@@ -773,6 +781,7 @@ languages:
 | `automaticTranslation` | boolean |  |  |  |
 | `imageTranslation` | boolean |  |  |  |
 | `nameTranslation` | boolean |  |  |  |
+| `automaticTranslationAllowed` | boolean |  |  | read-only |
 
 ## `translations`
 
@@ -1243,6 +1252,80 @@ experiments:
 | `state` | enum | `draft`, `scheduled`, `running`, `completed`, `cancelled` (read-only), `deleted` | `draft` | in doubt: The spec does not say from which states a start, a schedule or a completion is allowed, whether an experience that is private or not active can run an experiment, or how a start or a completion can be repeated safely: rollout moves a draft to running or scheduled and a running experiment to completed, and holds every other move.; caution: Roblox's document says starting an experiment starts it immediately, scheduling one starts it automatically at a future UTC time, and completing one stops it: each acts on players. |
 | `scheduledStartTime` | time |  |  | Roblox leaves it out while unset; in doubt: The spec says only that the schedule's body must include `scheduledStartTime` as an ISO-8601 UTC timestamp for 'a future UTC time': whether Roblox refuses a time that is in the past or too near is not said. |
 | `completeWith` | string |  |  | caution: Roblox's document says the completion 'rolls out the selected variant': the variant's value becomes the experience's, so the project's configs differ from Roblox until the project takes it. |
+
+## `autoGeneratedLogRules`
+
+The log attribute rules Roblox generated for the experience (status AutoGenerated): reported, never written.
+
+A project does not name these: the section is reported and never written, and a project that has it is refused. Each item's label is rollout's, derived by `rollout import` from `item` at `/pattern` in lower camel case; it is what `rollout outputs` lists the item under.
+
+`rollout plan` and `rollout import` read these only when the project asks: when the top-level `observe` list in `rollout.yml` names `autoGeneratedLogRules`. Without that they are not read and not shown, and nothing is said of them. When asked, they list the experience's items and show the first 20 with a count. `rollout import` binds only the ones shown in state (it lets go of the others), so that `rollout outputs` lists them, and writes none of them to `rollout.yml`.
+rollout never creates, changes or removes one.
+
+```yaml
+# autoGeneratedLogRules is reported and never written: leave it out as a section.
+# To have it read, name it in a list at the top of rollout.yml:
+observe: [autoGeneratedLogRules]
+```
+
+| Property | Type | Values | Default | Notes |
+|---|---|---|---|---|
+| `pattern` | string |  |  | read-only |
+| `output` | string |  |  | read-only |
+| `regexOperation` | enum | `Invalid`, `Ignore`, `Group` |  | read-only |
+| `order` | integer |  |  | read-only |
+| `regexStatus` | enum | `Invalid`, `CreatorCreated`, `AutoGenerated`, `CreatorIgnored` |  | read-only |
+| `matchedCount` | integer |  |  | read-only |
+| `sampleMessage` | string |  |  | read-only |
+
+## `ignoredLogRules`
+
+The log attribute rules the creator ignored (status CreatorIgnored): reported, never written.
+
+A project does not name these: the section is reported and never written, and a project that has it is refused. Each item's label is rollout's, derived by `rollout import` from `item` at `/pattern` in lower camel case; it is what `rollout outputs` lists the item under.
+
+`rollout plan` and `rollout import` read these only when the project asks: when the top-level `observe` list in `rollout.yml` names `ignoredLogRules`. Without that they are not read and not shown, and nothing is said of them. When asked, they list the experience's items and show the first 20 with a count. `rollout import` binds only the ones shown in state (it lets go of the others), so that `rollout outputs` lists them, and writes none of them to `rollout.yml`.
+rollout never creates, changes or removes one.
+
+```yaml
+# ignoredLogRules is reported and never written: leave it out as a section.
+# To have it read, name it in a list at the top of rollout.yml:
+observe: [ignoredLogRules]
+```
+
+| Property | Type | Values | Default | Notes |
+|---|---|---|---|---|
+| `pattern` | string |  |  | read-only |
+| `output` | string |  |  | read-only |
+| `regexOperation` | enum | `Invalid`, `Ignore`, `Group` |  | read-only |
+| `order` | integer |  |  | read-only |
+| `regexStatus` | enum | `Invalid`, `CreatorCreated`, `AutoGenerated`, `CreatorIgnored` |  | read-only |
+| `matchedCount` | integer |  |  | read-only |
+| `sampleMessage` | string |  |  | read-only |
+
+## `videoThumbnails`
+
+The videos on the experience's page: reported, never written.
+
+A project does not name these: the section is reported and never written, and a project that has it is refused. Each item's label is rollout's, derived by `rollout import` from `item` at `/videoTitle` in lower camel case; it is what `rollout outputs` lists the item under.
+
+`rollout plan` and `rollout import` read these only when the project asks: when the top-level `observe` list in `rollout.yml` names `videoThumbnails`. Without that they are not read and not shown, and nothing is said of them. When asked, they list the experience's items and show the first 10 with a count. `rollout import` binds only the ones shown in state (it lets go of the others), so that `rollout outputs` lists them, and writes none of them to `rollout.yml`.
+rollout never creates, changes or removes one.
+
+```yaml
+# videoThumbnails is reported and never written: leave it out as a section.
+# To have it read, name it in a list at the top of rollout.yml:
+observe: [videoThumbnails]
+```
+
+| Property | Type | Values | Default | Notes |
+|---|---|---|---|---|
+| `videoHash` | string |  |  | read-only |
+| `videoTitle` | string |  |  | read-only |
+| `videoId` | string |  |  | read-only |
+| `assetType` | string |  |  | read-only; rollout does not create an item with a value the kind's list leaves out |
+| `approved` | boolean |  |  | read-only |
+| `altText` | string |  |  | read-only |
 
 ## Not in this page
 

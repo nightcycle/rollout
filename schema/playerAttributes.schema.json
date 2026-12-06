@@ -1,0 +1,159 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "<name>.playerAttributes.yml",
+  "description": "A matchmaking player attribute of an experience, a value that scoring compares. Several resources: a map from label to properties, as it is written under `playerAttributes` in rollout.yml.",
+  "type": [
+    "object",
+    "null"
+  ],
+  "additionalProperties": {
+    "type": [
+      "object",
+      "null"
+    ],
+    "properties": {
+      "name": {
+        "description": "string.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "dataType": {
+        "description": "enum: Invalid, Bool, Number, String.",
+        "anyOf": [
+          {
+            "enum": [
+              "Invalid",
+              "Bool",
+              "Number",
+              "String"
+            ]
+          },
+          {
+            "type": "string",
+            "pattern": "^[iI][nN][vV][aA][lL][iI][dD]$|^[bB][oO][oO][lL]$|^[nN][uU][mM][bB][eE][rR]$|^[sS][tT][rR][iI][nN][gG]$"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "defaultValue": {
+        "type": "object",
+        "properties": {
+          "boolValue": {
+            "description": "boolean.",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "numericValue": {
+            "description": "number.",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "stringValue": {
+            "description": "string.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "type": {
+            "description": "enum: Invalid, Bool, Number, String.",
+            "anyOf": [
+              {
+                "enum": [
+                  "Invalid",
+                  "Bool",
+                  "Number",
+                  "String"
+                ]
+              },
+              {
+                "type": "string",
+                "pattern": "^[iI][nN][vV][aA][lL][iI][dD]$|^[bB][oO][oO][lL]$|^[nN][uU][mM][bB][eE][rR]$|^[sS][tT][rR][iI][nN][gG]$"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "additionalProperties": false
+      },
+      "valueLocation": {
+        "type": "object",
+        "properties": {
+          "locationCase": {
+            "description": "enum: Invalid, DataStoreLocation.",
+            "anyOf": [
+              {
+                "enum": [
+                  "Invalid",
+                  "DataStoreLocation"
+                ]
+              },
+              {
+                "type": "string",
+                "pattern": "^[iI][nN][vV][aA][lL][iI][dD]$|^[dD][aA][tT][aA][sS][tT][oO][rR][eE][lL][oO][cC][aA][tT][iI][oO][nN]$"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "dataStoreName": {
+            "description": "string.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "scope": {
+            "description": "string.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "keyTemplate": {
+            "description": "string.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "valuePath": {
+            "description": "string.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    "additionalProperties": false
+  },
+  "definitions": {
+    "jsonFile": {
+      "description": "$json: the path of a JSON file that holds this property's whole value (relative to the folder of the file that names it, written with /, where ${NAME} and ${NAME:-text} read an environment variable). $json is then the only key.",
+      "type": "object",
+      "properties": {
+        "$json": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "$json"
+      ],
+      "additionalProperties": false
+    }
+  }
+}

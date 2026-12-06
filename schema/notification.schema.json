@@ -1,0 +1,41 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "<name>.notification.yml",
+  "description": "A notification string an experience can send to players. One resource, as it is written under a label in rollout.yml.",
+  "type": [
+    "object",
+    "null"
+  ],
+  "properties": {
+    "name": {
+      "description": "string.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "content": {
+      "description": "string.",
+      "type": [
+        "string",
+        "null"
+      ]
+    }
+  },
+  "additionalProperties": false,
+  "definitions": {
+    "jsonFile": {
+      "description": "$json: the path of a JSON file that holds this property's whole value (relative to the folder of the file that names it, written with /, where ${NAME} and ${NAME:-text} read an environment variable). $json is then the only key.",
+      "type": "object",
+      "properties": {
+        "$json": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "$json"
+      ],
+      "additionalProperties": false
+    }
+  }
+}

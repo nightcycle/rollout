@@ -419,7 +419,9 @@ fn observation_reads_the_language_the_image_identity_the_alt_text_and_the_modera
 #[test]
 fn import_tries_asset_delivery_then_the_thumbnails_own_url() {
     let definition = thumbnails();
-    let PropertyKind::File { extension, import } = &definition.property("image").unwrap().kind
+    let PropertyKind::File {
+        extension, import, ..
+    } = &definition.property("image").unwrap().kind
     else {
         panic!("image must be a file");
     };

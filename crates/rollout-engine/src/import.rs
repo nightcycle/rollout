@@ -27,7 +27,8 @@ use crate::apply::show_value;
 use crate::observed::{observe_kind, observed_values};
 use crate::plan::identifying_source;
 use crate::project::{
-    Environment, INCLUDE_KEY, Origins, Project, get_path, leaves_for, remove_path, set_path,
+    Environment, INCLUDE_KEY, JSON_KEY, Origins, Project, get_path, leaves_for, remove_path,
+    set_path,
 };
 use crate::reader::{
     ContextRead, EngineError, LiveItem, ReadContext, list_read, read_context_full, read_sources,
@@ -401,6 +402,8 @@ async fn import_checked<T: Transport, C: Clock>(
         unbound: Vec::new(),
         warnings: Warnings::new(),
     };
+    // The kinds the project asks to have read are refused here when they are not kinds that are only observed.
+    let asked = crate::observed::observe_requests(input.definitions, project_sections)?;
     for definition in input.definitions {
         // A source that only a context value comes from, and that import has no use for, is not
         // called for the items (the key a secret is sealed to).
@@ -467,7 +470,23 @@ async fn import_checked<T: Transport, C: Clock>(
         let section = definition.section.as_deref().unwrap_or(&definition.kind);
         // A kind that is only observed is bound and reported, and never written to the project.
         if definition.observed.is_some() {
-            import_observed(client, input, definition, section, &mut result).await;
+            if crate::observed::is_observed_now(definition, &asked) {
+                import_observed(client, input, definition, section, &mut result).await;
+            } else {
+                // A kind read on request that the project does not ask for (any more) is not read, and what an
+                // earlier import bound for it is let go: `rollout outputs` must not list it as if it were current.
+                let prefix = format!("{section}.");
+                result.unbound.extend(
+                    input
+                        .state
+                        .resources
+                        .keys()
+                        .filter(|address| {
+                            address.starts_with(&prefix) && !crate::leftover::is_record(address)
+                        })
+                        .cloned(),
+                );
+            }
             continue;
         }
         let context = ReadContext {
@@ -1557,7 +1576,9 @@ async fn import_resource<T: Transport, C: Clock>(
             Observed::Known(known) => known,
         };
         let written = match &property.kind {
-            PropertyKind::File { extension, import } => {
+            PropertyKind::File {
+                extension, import, ..
+            } => {
                 import_file(
                     client,
                     input,
@@ -2237,8 +2258,27 @@ pub fn import_overrides(
     environment: &Environment,
     result: &ImportResult,
 ) -> OverridesUpdate {
-    let resolved = project.resolved_sections(environment);
-    let mut root = Value::Object(environment.overrides.clone().unwrap_or_default());
+    import_overrides_over(
+        definitions,
+        project,
+        (environment, environment.overrides.as_ref()),
+        result,
+    )
+}
+
+/// As [`import_overrides`], over the overrides as `rollout.yml` writes them. `project` and
+/// `environment` are the project as the commands read it, with each `$json` replaced by what its file
+/// holds; `written_overrides` are the environment's overrides before that. The update starts from
+/// them, so an override that names a file keeps its `$json` map and is not written over: import never
+/// writes a value into a `$json` file or in place of one, and the next plan shows what differs.
+pub fn import_overrides_over(
+    definitions: &[Definition],
+    project: &Project,
+    (environment, written_overrides): (&Environment, Option<&Map<String, Value>>),
+    result: &ImportResult,
+) -> OverridesUpdate {
+    let resolved = project.resolved_sections(&environment.name);
+    let mut root = Value::Object(written_overrides.cloned().unwrap_or_default());
     let mut written = Vec::new();
     let mut new_labels = Vec::new();
     let views = Views {
@@ -2328,6 +2368,14 @@ fn item_in<'a>(
     }
 }
 
+/// Whether a value is a `$json` map: one whose only key is `$json`, which names the file the value
+/// is in.
+fn names_a_file(value: &Value) -> bool {
+    value
+        .as_object()
+        .is_some_and(|map| map.len() == 1 && map.contains_key(JSON_KEY))
+}
+
 /// Whether the project can read this property back, so import may write it.
 fn is_readable(property: &rollout_resources::PropertyDef) -> bool {
     !property.read.is_empty() || matches!(property.kind, PropertyKind::Flags { .. })
@@ -2374,6 +2422,11 @@ fn compare_resource(
             .and_then(|item| get_path(item, name))
             .filter(|value| !value.is_null());
         let at = format!("{address}.{name}");
+        // An override that names a file is left as it is written: import writes no value in its
+        // place, as it writes none into the file.
+        if get_path(root, &at).is_some_and(names_a_file) {
+            continue;
+        }
         let shared_value = base.and_then(|item| get_path(item, name));
         let Some(live_value) = get_path(live, name) else {
             // Roblox leaves it unset. A project that sets it says something else.

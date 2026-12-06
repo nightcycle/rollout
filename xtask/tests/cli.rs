@@ -569,3 +569,42 @@ fn contract_bad_arguments_and_unreadable_or_malformed_inputs_exit_two() {
         assert!(!output.stderr.is_empty(), "{arguments:?}");
     }
 }
+
+#[test]
+fn schema_cli_resolves_its_default_from_the_repository_root_and_checks_a_folder() {
+    let fixtures = WatcherFixtures::new().unwrap();
+    let output = fixtures
+        .command()
+        .args(["schema", "--check"])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    assert!(output.stderr.is_empty());
+    assert!(
+        String::from_utf8(output.stdout)
+            .unwrap()
+            .starts_with("schema is up to date")
+    );
+    assert!(!fixtures.0.join("schema").exists());
+
+    let output = fixtures
+        .command()
+        .args(["schema", "--check", "--out", "mine"])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    assert!(!fixtures.0.join("mine").exists());
+    let output = fixtures
+        .command()
+        .args(["schema", "--out", "mine"])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    assert!(fixtures.0.join("mine/rollout.schema.json").exists());
+    let output = fixtures
+        .command()
+        .args(["schema", "--bogus"])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(2));
+}

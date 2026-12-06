@@ -69,6 +69,8 @@ fn usage_with_no_args_and_help() {
         args(&["coverage", "-h"]),
         args(&["reference", "--help"]),
         args(&["reference", "-h"]),
+        args(&["schema", "--help"]),
+        args(&["schema", "-h"]),
     ] {
         assert_eq!(run(&arguments).unwrap(), USAGE);
     }
@@ -76,6 +78,7 @@ fn usage_with_no_args_and_help() {
         "contract",
         "coverage",
         "reference",
+        "schema",
         "spec-diff",
         "spec-report",
         "spec-pin",

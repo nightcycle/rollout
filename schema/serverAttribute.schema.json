@@ -1,0 +1,133 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "<name>.serverAttribute.yml",
+  "description": "A matchmaking server attribute of an experience, a value that scoring compares. One resource, as it is written under a label in rollout.yml.",
+  "type": [
+    "object",
+    "null"
+  ],
+  "properties": {
+    "name": {
+      "description": "string.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "dataType": {
+      "description": "enum: Invalid, Bool, Number, String.",
+      "anyOf": [
+        {
+          "enum": [
+            "Invalid",
+            "Bool",
+            "Number",
+            "String"
+          ]
+        },
+        {
+          "type": "string",
+          "pattern": "^[iI][nN][vV][aA][lL][iI][dD]$|^[bB][oO][oO][lL]$|^[nN][uU][mM][bB][eE][rR]$|^[sS][tT][rR][iI][nN][gG]$"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "defaultValue": {
+      "type": "object",
+      "properties": {
+        "sourceCase": {
+          "description": "enum: Invalid, Constant, PlayerAttributeReference.",
+          "anyOf": [
+            {
+              "enum": [
+                "Invalid",
+                "Constant",
+                "PlayerAttributeReference"
+              ]
+            },
+            {
+              "type": "string",
+              "pattern": "^[iI][nN][vV][aA][lL][iI][dD]$|^[cC][oO][nN][sS][tT][aA][nN][tT]$|^[pP][lL][aA][yY][eE][rR][aA][tT][tT][rR][iI][bB][uU][tT][eE][rR][eE][fF][eE][rR][eE][nN][cC][eE]$"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "constant": {
+          "type": "object",
+          "properties": {
+            "boolValue": {
+              "description": "boolean.",
+              "type": [
+                "boolean",
+                "null"
+              ]
+            },
+            "numericValue": {
+              "description": "number.",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "stringValue": {
+              "description": "string.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "type": {
+              "description": "enum: Invalid, Bool, Number, String.",
+              "anyOf": [
+                {
+                  "enum": [
+                    "Invalid",
+                    "Bool",
+                    "Number",
+                    "String"
+                  ]
+                },
+                {
+                  "type": "string",
+                  "pattern": "^[iI][nN][vV][aA][lL][iI][dD]$|^[bB][oO][oO][lL]$|^[nN][uU][mM][bB][eE][rR]$|^[sS][tT][rR][iI][nN][gG]$"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "additionalProperties": false
+        },
+        "playerAttributeReference": {
+          "description": "string.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  "additionalProperties": false,
+  "definitions": {
+    "jsonFile": {
+      "description": "$json: the path of a JSON file that holds this property's whole value (relative to the folder of the file that names it, written with /, where ${NAME} and ${NAME:-text} read an environment variable). $json is then the only key.",
+      "type": "object",
+      "properties": {
+        "$json": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "$json"
+      ],
+      "additionalProperties": false
+    }
+  }
+}

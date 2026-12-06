@@ -1414,3 +1414,94 @@ fn a_project_with_no_include_has_outputs_and_state_read_no_definition() {
     );
     assert_eq!(result.code, 1, "{}", result.out);
 }
+
+// ------------------------------------------------------------------- `$json`, in every command
+
+const CONFIG_INLINE: &str =
+    "configs:\n  InExperienceConfig:\n    entries: { enabled: true, nested: [1, 2.5, null] }\n";
+const CONFIG_FROM_FILE: &str =
+    "configs:\n  InExperienceConfig:\n    entries: { $json: configs/entries.json }\n";
+const ENTRIES: &str = "{\"enabled\": true, \"nested\": [1, 2.5, null]}\n";
+
+#[test]
+fn doctor_check_and_outputs_read_a_json_file_as_the_value_written_inline() {
+    let split = Project::with(CONFIG_FROM_FILE);
+    split.write("configs/entries.json", ENTRIES);
+    split.write_state(
+        "production",
+        &[("configs.InExperienceConfig", "InExperienceConfig")],
+    );
+    let inline = Project::with(CONFIG_INLINE);
+    inline.write_state(
+        "production",
+        &[("configs.InExperienceConfig", "InExperienceConfig")],
+    );
+
+    let doctor = ["doctor", "--env", "production", "--offline", "--json"];
+    let from_file = split.run(&doctor, FakeTransport::new(), &[]);
+    let from_yml = inline.run(&doctor, FakeTransport::new(), &[]);
+    assert_eq!(from_file.code, from_yml.code, "{}", from_file.err);
+    assert_eq!(from_file.out, from_yml.out);
+
+    let check = ["check", "--env", "production", "--kind", "config", "--json"];
+    let from_file = split.run(&check, FakeTransport::new(), &[]);
+    let from_yml = inline.run(&check, FakeTransport::new(), &[]);
+    assert_eq!(from_file.code, from_yml.code, "{}", from_file.err);
+    assert!(
+        from_file
+            .urls()
+            .iter()
+            .any(|url| url.contains("InExperienceConfig")),
+        "{:?}",
+        from_file.urls()
+    );
+    assert_eq!(from_file.urls(), from_yml.urls());
+
+    let outputs = ["outputs", "--env", "production"];
+    let from_file = split.run(&outputs, FakeTransport::new(), &[]);
+    let from_yml = inline.run(&outputs, FakeTransport::new(), &[]);
+    assert_eq!(from_file.code, 0, "{}", from_file.err);
+    assert_eq!(from_file.out, from_yml.out);
+
+    // A file that is not there is an error from each, before anything is read from Roblox.
+    std::fs::remove_file(split.0.join("configs/entries.json")).unwrap();
+    for args in [&doctor[..], &check[..], &outputs[..]] {
+        let result = split.run(args, FakeTransport::new(), &[]);
+        assert_eq!(result.code, 1, "{args:?}: {}", result.out);
+        assert!(
+            result.err.contains(
+                "configs.InExperienceConfig.entries.$json: configs/entries.json: no such file"
+            ),
+            "{args:?}: {}",
+            result.err
+        );
+        assert!(result.requests().is_empty(), "{args:?}");
+    }
+}
+
+#[test]
+fn a_plan_names_the_json_file_that_is_broken_and_reads_nothing_from_roblox() {
+    let project = Project::with(CONFIG_FROM_FILE);
+    project.write("configs/entries.json", "{\"enabled\": tru}\n");
+    let result = project.plan(&["--env", "production"], FakeTransport::new());
+    assert_eq!(result.code, 1, "{}", result.out);
+    let line = error_line(&result.err);
+    assert!(
+        line.contains("configs.InExperienceConfig.entries.$json: configs/entries.json: not JSON:")
+            && line.contains("at line 1 column"),
+        "{line}"
+    );
+    assert!(result.requests().is_empty());
+    // A property that is not a `json` one is refused too, with its type.
+    let project = Project::with("passes:\n  vip:\n    price: { $json: price.json }\n");
+    project.write("price.json", "5\n");
+    let result = project.plan(&["--env", "production"], FakeTransport::new());
+    assert_eq!(result.code, 1, "{}", result.out);
+    assert!(
+        error_line(&result.err).contains("passes.vip.price")
+            && error_line(&result.err).contains("`price` is of type integer"),
+        "{}",
+        result.err
+    );
+    assert!(result.requests().is_empty());
+}

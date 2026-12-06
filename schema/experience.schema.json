@@ -1,0 +1,529 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "<name>.experience.yml",
+  "description": "The experience (universe): its settings and links. One per project. One resource, as it is written under a label in rollout.yml.",
+  "type": [
+    "object",
+    "null"
+  ],
+  "properties": {
+    "name": {
+      "description": "string. Read-only: rollout cannot write it; leave it out.",
+      "not": {}
+    },
+    "description": {
+      "description": "string. Read-only: rollout cannot write it; leave it out.",
+      "not": {}
+    },
+    "visibility": {
+      "description": "enum: public, private.",
+      "anyOf": [
+        {
+          "enum": [
+            "public",
+            "private"
+          ]
+        },
+        {
+          "type": "string",
+          "pattern": "^[pP][uU][bB][lL][iI][cC]$|^[pP][rR][iI][vV][aA][tT][eE]$"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "active": {
+      "description": "boolean.",
+      "type": [
+        "boolean",
+        "null"
+      ]
+    },
+    "devices": {
+      "description": "flags: a list of any of desktop, mobile, tablet, console, vr.",
+      "type": [
+        "array",
+        "null"
+      ],
+      "items": {
+        "enum": [
+          "desktop",
+          "mobile",
+          "tablet",
+          "console",
+          "vr"
+        ]
+      }
+    },
+    "voiceChat": {
+      "description": "boolean.",
+      "type": [
+        "boolean",
+        "null"
+      ]
+    },
+    "privateServers": {
+      "type": "object",
+      "properties": {
+        "price": {
+          "description": "integer.",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "allowed": {
+          "description": "boolean. 🍪 needs a cookie to read. 🍪 needs a cookie to write.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "socialLinks": {
+      "type": "object",
+      "properties": {
+        "facebook": {
+          "type": "object",
+          "properties": {
+            "title": {
+              "description": "string.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "uri": {
+              "description": "string.",
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "additionalProperties": false
+        },
+        "twitter": {
+          "type": "object",
+          "properties": {
+            "title": {
+              "description": "string.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "uri": {
+              "description": "string.",
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "additionalProperties": false
+        },
+        "youtube": {
+          "type": "object",
+          "properties": {
+            "title": {
+              "description": "string.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "uri": {
+              "description": "string.",
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "additionalProperties": false
+        },
+        "twitch": {
+          "type": "object",
+          "properties": {
+            "title": {
+              "description": "string.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "uri": {
+              "description": "string.",
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "additionalProperties": false
+        },
+        "discord": {
+          "type": "object",
+          "properties": {
+            "title": {
+              "description": "string.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "uri": {
+              "description": "string.",
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "additionalProperties": false
+        },
+        "robloxGroup": {
+          "type": "object",
+          "properties": {
+            "title": {
+              "description": "string.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "uri": {
+              "description": "string.",
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "additionalProperties": false
+        },
+        "guilded": {
+          "type": "object",
+          "properties": {
+            "title": {
+              "description": "string.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "uri": {
+              "description": "string.",
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "additionalProperties": false
+        }
+      },
+      "additionalProperties": false
+    },
+    "ageRating": {
+      "description": "string. Read-only: rollout cannot write it; leave it out.",
+      "not": {}
+    },
+    "owner": {
+      "type": "object",
+      "properties": {
+        "user": {
+          "description": "string. Read-only: rollout cannot write it; leave it out.",
+          "not": {}
+        },
+        "group": {
+          "description": "string. Read-only: rollout cannot write it; leave it out.",
+          "not": {}
+        }
+      },
+      "additionalProperties": false
+    },
+    "startPlace": {
+      "description": "string. Read-only: rollout cannot write it; leave it out.",
+      "not": {}
+    },
+    "genre": {
+      "description": "enum: all, adventure, building, comedy, fighting, fps, horror, medieval, military, naval, rpg, sciFi, sports, townAndCity, western. 🍪 needs a cookie to read. 🍪 needs a cookie to write.",
+      "anyOf": [
+        {
+          "enum": [
+            "all",
+            "adventure",
+            "building",
+            "comedy",
+            "fighting",
+            "fps",
+            "horror",
+            "medieval",
+            "military",
+            "naval",
+            "rpg",
+            "sciFi",
+            "sports",
+            "townAndCity",
+            "western"
+          ]
+        },
+        {
+          "type": "string",
+          "pattern": "^[aA][lL][lL]$|^[aA][dD][vV][eE][nN][tT][uU][rR][eE]$|^[bB][uU][iI][lL][dD][iI][nN][gG]$|^[cC][oO][mM][eE][dD][yY]$|^[fF][iI][gG][hH][tT][iI][nN][gG]$|^[fF][pP][sS]$|^[hH][oO][rR][rR][oO][rR]$|^[mM][eE][dD][iI][eE][vV][aA][lL]$|^[mM][iI][lL][iI][tT][aA][rR][yY]$|^[nN][aA][vV][aA][lL]$|^[rR][pP][gG]$|^[sS][cC][iI][fF][iI]$|^[sS][pP][oO][rR][tT][sS]$|^[tT][oO][wW][nN][aA][nN][dD][cC][iI][tT][yY]$|^[wW][eE][sS][tT][eE][rR][nN]$"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "avatar": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "description": "enum: r6, r15, playerChoice. 🍪 needs a cookie to read. 🍪 needs a cookie to write.",
+          "anyOf": [
+            {
+              "enum": [
+                "r6",
+                "r15",
+                "playerChoice"
+              ]
+            },
+            {
+              "type": "string",
+              "pattern": "^[rR]6$|^[rR]15$|^[pP][lL][aA][yY][eE][rR][cC][hH][oO][iI][cC][eE]$"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "animation": {
+          "description": "enum: standard, playerChoice. 🍪 needs a cookie to read. 🍪 needs a cookie to write.",
+          "anyOf": [
+            {
+              "enum": [
+                "standard",
+                "playerChoice"
+              ]
+            },
+            {
+              "type": "string",
+              "pattern": "^[sS][tT][aA][nN][dD][aA][rR][dD]$|^[pP][lL][aA][yY][eE][rR][cC][hH][oO][iI][cC][eE]$"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "collision": {
+          "description": "enum: innerBox, outerBox. 🍪 needs a cookie to read. 🍪 needs a cookie to write.",
+          "anyOf": [
+            {
+              "enum": [
+                "innerBox",
+                "outerBox"
+              ]
+            },
+            {
+              "type": "string",
+              "pattern": "^[iI][nN][nN][eE][rR][bB][oO][xX]$|^[oO][uU][tT][eE][rR][bB][oO][xX]$"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "jointPositioning": {
+          "description": "enum: standard, artistIntent. 🍪 needs a cookie to read. 🍪 needs a cookie to write.",
+          "anyOf": [
+            {
+              "enum": [
+                "standard",
+                "artistIntent"
+              ]
+            },
+            {
+              "type": "string",
+              "pattern": "^[sS][tT][aA][nN][dD][aA][rR][dD]$|^[aA][rR][tT][iI][sS][tT][iI][nN][tT][eE][nN][tT]$"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "friendsOnly": {
+      "description": "boolean. 🍪 needs a cookie to read. 🍪 needs a cookie to write.",
+      "type": [
+        "boolean",
+        "null"
+      ]
+    },
+    "paidAccess": {
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "description": "boolean. 🍪 needs a cookie to read. 🍪 needs a cookie to write.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "price": {
+          "description": "integer. 🍪 needs a cookie to read. 🍪 needs a cookie to write.",
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "studioAccessToApis": {
+      "description": "boolean. 🍪 needs a cookie to read. 🍪 needs a cookie to write.",
+      "type": [
+        "boolean",
+        "null"
+      ]
+    },
+    "meshTextureApiAccess": {
+      "description": "boolean. 🍪 needs a cookie to read. 🍪 needs a cookie to write.",
+      "type": [
+        "boolean",
+        "null"
+      ]
+    },
+    "rewardedAds": {
+      "description": "boolean. 🍪 needs a cookie to read. 🍪 needs a cookie to write.",
+      "type": [
+        "boolean",
+        "null"
+      ]
+    },
+    "promotionalText": {
+      "description": "string. 🍪 needs a cookie to read. 🍪 needs a cookie to write.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "archived": {
+      "description": "boolean. 🍪 needs a cookie to read. 🍪 needs a cookie to write.",
+      "type": [
+        "boolean",
+        "null"
+      ]
+    },
+    "teamCreate": {
+      "description": "boolean.",
+      "type": [
+        "boolean",
+        "null"
+      ]
+    },
+    "sourceLanguage": {
+      "description": "string. 🍪 needs a cookie to read.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "sourceLanguageName": {
+      "description": "string. 🍪 needs a cookie to read. Read-only: rollout cannot write it; leave it out.",
+      "not": {}
+    },
+    "sourceLanguageNativeName": {
+      "description": "string. 🍪 needs a cookie to read. Read-only: rollout cannot write it; leave it out.",
+      "not": {}
+    },
+    "icon": {
+      "description": "file (a path, relative to the project folder), extension png. Read-only: rollout cannot write it; leave it out.",
+      "not": {}
+    },
+    "iconModeration": {
+      "description": "enum: approved, pendingReview, unavailable, rejected, error. Read-only: rollout cannot write it; leave it out.",
+      "not": {}
+    },
+    "translationQuota": {
+      "type": "object",
+      "properties": {
+        "monthly": {
+          "type": "object",
+          "properties": {
+            "remaining": {
+              "description": "integer. 🍪 needs a cookie to read. Read-only: rollout cannot write it; leave it out.",
+              "not": {}
+            },
+            "capacity": {
+              "description": "integer. 🍪 needs a cookie to read. Read-only: rollout cannot write it; leave it out.",
+              "not": {}
+            },
+            "previousRefresh": {
+              "description": "string. 🍪 needs a cookie to read. Read-only: rollout cannot write it; leave it out.",
+              "not": {}
+            },
+            "nextRefresh": {
+              "description": "time (RFC 3339, like 2026-12-20T18:00:00Z). 🍪 needs a cookie to read. Read-only: rollout cannot write it; leave it out.",
+              "not": {}
+            }
+          },
+          "additionalProperties": false
+        },
+        "bank": {
+          "type": "object",
+          "properties": {
+            "remaining": {
+              "description": "integer. 🍪 needs a cookie to read. Read-only: rollout cannot write it; leave it out.",
+              "not": {}
+            },
+            "capacity": {
+              "description": "integer. 🍪 needs a cookie to read. Read-only: rollout cannot write it; leave it out.",
+              "not": {}
+            }
+          },
+          "additionalProperties": false
+        }
+      },
+      "additionalProperties": false
+    },
+    "translationEligibility": {
+      "type": "object",
+      "properties": {
+        "allowed": {
+          "description": "boolean. 🍪 needs a cookie to read. Read-only: rollout cannot write it; leave it out.",
+          "not": {}
+        },
+        "switchesEnabled": {
+          "description": "boolean. 🍪 needs a cookie to read. Read-only: rollout cannot write it; leave it out.",
+          "not": {}
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  "additionalProperties": false,
+  "definitions": {
+    "jsonFile": {
+      "description": "$json: the path of a JSON file that holds this property's whole value (relative to the folder of the file that names it, written with /, where ${NAME} and ${NAME:-text} read an environment variable). $json is then the only key.",
+      "type": "object",
+      "properties": {
+        "$json": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "$json"
+      ],
+      "additionalProperties": false
+    }
+  }
+}

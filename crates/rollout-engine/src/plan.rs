@@ -565,6 +565,48 @@ fn edit_distance(a: &str, b: &str) -> usize {
     previous[b.len()]
 }
 
+/// What to say of a `$json` written on a group of properties (`conditionalRules: { $json: x.json }`): the path ends in
+/// `.$json`, and what is before it is not a property but the start of the names of some. `$json` takes the whole value
+/// of one `json` property, so the message names the `json` properties of the group, or all of them when none is.
+fn json_on_a_group(definition: &Definition, path: &str) -> Option<String> {
+    let group = path.strip_suffix(".$json")?;
+    let prefix = format!("{group}.");
+    let members: Vec<(&str, bool)> = definition
+        .properties
+        .iter()
+        .filter(|(name, _)| name.starts_with(&prefix))
+        .map(|(name, property)| (name.as_str(), matches!(property.kind, PropertyKind::Json)))
+        .collect();
+    if members.is_empty() {
+        return None;
+    }
+    let json: Vec<&str> = members
+        .iter()
+        .filter(|(_, is_json)| *is_json)
+        .map(|(name, _)| *name)
+        .collect();
+    let list = |names: &[&str]| {
+        names
+            .iter()
+            .map(|name| format!("`{name}`"))
+            .collect::<Vec<_>>()
+            .join(" and ")
+    };
+    let all: Vec<&str> = members.iter().map(|(name, _)| *name).collect();
+    Some(if json.is_empty() {
+        format!(
+            "`$json` takes the whole value of one `json` property, and `{group}` is not a property: it holds {}, and none of them is `json`.",
+            list(&all)
+        )
+    } else {
+        format!(
+            "`$json` takes the whole value of one `json` property, and `{group}` is not a property: it holds {}. Write `$json` under {}.",
+            list(&json),
+            if json.len() == 1 { "it" } else { "one of them" }
+        )
+    })
+}
+
 fn nearest_property<'a>(definition: &'a Definition, name: &str) -> Option<&'a str> {
     let lowered = name.to_lowercase();
     definition
@@ -641,6 +683,12 @@ pub(crate) fn parse_desired(
                     message: EXTRA_MESSAGE.to_owned(),
                 });
             }
+            if let Some(message) = json_on_a_group(definition, &path) {
+                return Err(EngineError::Invalid {
+                    location: here,
+                    message,
+                });
+            }
             let hint = match nearest_property(definition, &path) {
                 Some(near) => format!("did you mean `{near}`?"),
                 None => format!(
@@ -684,6 +732,9 @@ pub(crate) fn parse_desired(
                 message: "expected a path; found null".to_owned(),
             });
         }
+        // A file's extension is not judged here either ("Files" in `docs/13`, `content-types`): only a file the plan
+        // sends is, in `check_sent`. A file the project names that the plan does not send (a recorded file that is
+        // unchanged, such as the `file.bin` that `rollout import` names a download) is never judged.
         out.push((path, normalized));
     }
     Ok(out)
@@ -743,10 +794,12 @@ pub(crate) fn without_hollow(
     (kept, skipped)
 }
 
-/// Judge the values the plan would send against each property's `check` ("A rule a value must meet" in `docs/13`):
-/// every value a create or a replacement writes, and the value of each change of an update. A value equal to what
-/// Roblox has is no change and is sent by nothing, and a write that is held is not sent, so neither is judged. The
-/// first value a rule refuses stops the plan, with its reason and the rule's source, before anything is sent.
+/// Judge the values the plan would send against each property's `check` ("A rule a value must meet" in `docs/13`),
+/// and the file of each against the extensions its property accepts (`content-types`): every value a create or a
+/// replacement writes, and the value of each change of an update. A value equal to what Roblox has is no change and
+/// is sent by nothing, and a write that is held is not sent, so neither is judged: a file the plan does not send is
+/// never judged by its extension. The first value a rule refuses stops the plan, with its reason and the rule's
+/// source, before anything is sent.
 fn check_sent(definitions: &[Definition], resources: &[ResourcePlan]) -> Result<(), EngineError> {
     for resource in resources {
         let Some(definition) = definitions.iter().find(|d| d.kind == resource.kind) else {
@@ -769,6 +822,17 @@ fn check_sent(definitions: &[Definition], resources: &[ResourcePlan]) -> Result<
             let Some(property) = definition.property(name) else {
                 continue;
             };
+            if let Value::String(file) = value
+                && let Some(problem) = rollout_resources::file_extension_problem(property, file)
+            {
+                return Err(EngineError::Invalid {
+                    location: format!("{}.{name}", resource.address),
+                    message: format!(
+                        "the file of `{name}`: {problem}{}",
+                        file_way_out(property, resource).unwrap_or_default()
+                    ),
+                });
+            }
             rollout_resources::check_desired(name, property, value).map_err(|message| {
                 EngineError::Invalid {
                     location: format!("{}.{name}", resource.address),
@@ -778,6 +842,92 @@ fn check_sent(definitions: &[Definition], resources: &[ResourcePlan]) -> Result<
         }
     }
     Ok(())
+}
+
+/// Refuse the writes the plan would send that a property's `refused-when` says Roblox refuses ("A write Roblox refuses
+/// for some values of another property" in `docs/13`): every value of a create or a replacement, and each change of
+/// an update, judged against the value the project gives the other property of the same item. A refusal for updates
+/// only (`on: update`) is judged for an update's changes alone, and a refusal for one value (`value:`) for that value
+/// alone. The other property is the project's own value: one the project leaves out is not judged, for the plan holds
+/// no other word of what the item is. The first refusal stops the plan, with the item, the property, the reason and
+/// where the reason comes from, before anything is sent: the project asks for something that cannot be done, which is
+/// not a skip.
+fn refuse_sent(definitions: &[Definition], resources: &[ResourcePlan]) -> Result<(), EngineError> {
+    for resource in resources {
+        let Some(definition) = definitions.iter().find(|d| d.kind == resource.kind) else {
+            continue;
+        };
+        let updating = resource.action == Action::Update;
+        let values: Vec<(&str, &Value)> = match resource.action {
+            Action::Create | Action::Replace => resource
+                .desired
+                .iter()
+                .map(|(name, value)| (name.as_str(), value))
+                .collect(),
+            Action::Update => resource
+                .changes
+                .iter()
+                .map(|change| (change.name.as_str(), &change.to))
+                .collect(),
+            Action::Remove | Action::None => Vec::new(),
+        };
+        for (name, value) in values {
+            let Some(property) = definition.property(name) else {
+                continue;
+            };
+            for refusal in &property.refused_when {
+                if refusal.updates_only && !updating {
+                    continue;
+                }
+                if let Some(only) = &refusal.value
+                    && value.as_str() != Some(only.as_str())
+                {
+                    continue;
+                }
+                let Some(Value::String(other)) = resource
+                    .desired
+                    .iter()
+                    .find(|(n, _)| *n == refusal.property)
+                    .map(|(_, v)| v)
+                else {
+                    continue;
+                };
+                if !refusal.applies_to(other) {
+                    continue;
+                }
+                let mut message = format!(
+                    "Roblox refuses this write while `{}` is `{other}`. {} ({})",
+                    refusal.property,
+                    refusal.reason,
+                    refusal.source.describe()
+                );
+                message.push_str(&file_way_out(property, resource).unwrap_or_default());
+                return Err(EngineError::Invalid {
+                    location: format!("{}.{name}", resource.address),
+                    message,
+                });
+            }
+        }
+    }
+    Ok(())
+}
+
+/// What stands for the name of the environment in a message the engine writes for a command that needs `--env`: the
+/// plan does not know the name, and the command that prints the message puts it in.
+pub const THIS_ENVIRONMENT_FLAG: &str = "--env <this environment>";
+
+/// The sentence that follows a refusal of a file's change: the way out of it. A file change is shown when the owner
+/// changed nothing too (a label bound without `--file-is-current`, a `revisionId` that moved, a re-import after state
+/// was lost), and the way out is to record the file as the item's own. Only for a file, on an update, of an item
+/// bound to an ID: a create has no ID, so it has no such way.
+fn file_way_out(property: &PropertyDef, resource: &ResourcePlan) -> Option<String> {
+    let id = resource.id.as_ref()?;
+    (is_file(property) && resource.action == Action::Update).then(|| {
+        format!(
+            " If the project's file is already the content Roblox has for this item (after `rollout import`, or for an item adopted with `rollout state bind`), record it as the item's own with `rollout state bind {THIS_ENVIRONMENT_FLAG} {} {id} --file-is-current`: the next plan then has no change, and nothing is uploaded.",
+            resource.address
+        )
+    })
 }
 
 fn is_file(property: &PropertyDef) -> bool {
@@ -3772,8 +3922,11 @@ async fn plan_checked<T: Transport, C: Clock>(
             }
         })
         .collect();
+    // The sections the project asks to have read (`observe`), refused here when they are not kinds that are only
+    // observed, before anything is read ("A kind that is only observed" in `docs/13`).
+    let asked = crate::observed::observe_requests(input.definitions, Some(input.sections))?;
     for key in input.sections.keys() {
-        if !known.contains(&key.as_str()) {
+        if key != crate::project::OBSERVE_KEY && !known.contains(&key.as_str()) {
             return Err(EngineError::Invalid {
                 location: key.clone(),
                 message: format!("unknown section; known sections: {}", known.join(", ")),
@@ -3887,7 +4040,7 @@ async fn plan_checked<T: Transport, C: Clock>(
         let mut cache = ContextCache::new();
         // A kind that is only observed has no item of the project and none to remove: it is read for the report.
         if definition.observed.is_some() {
-            if observing {
+            if observing && crate::observed::is_observed_now(definition, &asked) {
                 observed.extend(
                     crate::observed::observe_kind(
                         client,
@@ -4687,6 +4840,7 @@ async fn plan_checked<T: Transport, C: Clock>(
         versions.extend(cache.versions());
     }
     check_sent(input.definitions, &resources)?;
+    refuse_sent(input.definitions, &resources)?;
     // A completion goes before the update of the config it frees, and a config that a running experiment would make
     // Roblox refuse is planned in part ("A write that is refused while another item runs" in `docs/13`).
     crate::blocked::judge_plan(

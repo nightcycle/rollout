@@ -40,3 +40,5 @@ jobs:
         run: cargo xtask coverage --check
       - name: Project-file resource reference is up to date
         run: cargo xtask reference --check
+      - name: Project-file JSON Schema is up to date
+        run: cargo xtask schema --check

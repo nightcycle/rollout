@@ -93,6 +93,8 @@ mod removal_order_tests;
 #[cfg(test)]
 mod report_fields_tests;
 #[cfg(test)]
+mod report_kinds_tests;
+#[cfg(test)]
 mod required_tests;
 #[cfg(test)]
 mod resume_tests;
@@ -139,6 +141,12 @@ mod round57_tests;
 #[cfg(test)]
 mod round58_tests;
 #[cfg(test)]
+mod round60_tests;
+#[cfg(test)]
+mod round62_tests;
+#[cfg(test)]
+mod round64_tests;
+#[cfg(test)]
 mod scheduled_tests;
 #[cfg(test)]
 mod second_environment_tests;
@@ -158,6 +166,8 @@ mod spending_tests;
 mod staging_tests;
 #[cfg(test)]
 mod testing;
+#[cfg(test)]
+mod translation_report_tests;
 #[cfg(test)]
 mod unknown_save_tests;
 #[cfg(test)]
@@ -185,20 +195,22 @@ pub use import::{
     SkippedImport, apply_to_state, import, import_in_project, import_staged, merge_into_sections,
     merge_into_sections_for, merge_into_written_for, no_parent_bound_reason, unnamed_scope_reason,
 };
-pub use observed::{Observation, ObservedItem, observe_kind, observed_values};
+pub use observed::{
+    Observation, ObservedItem, is_observed_now, observe_kind, observe_requests, observed_values,
+};
 pub use other_tables::{
     OtherTables, tables_of_other_environments, tables_of_other_environments_from,
 };
 pub use plan::{
     Action, LiveFile, LockSeen, MoneyChange, Note, OrderPlan, Plan, PlanInput, PlannedUpload,
-    PropertyChange, ResourcePlan, Skipped, UnsettledCreate, file_sha256, money_changes, plan,
-    plan_for_apply, plan_guarded, plan_with, see_lock, spends_money,
+    PropertyChange, ResourcePlan, Skipped, THIS_ENVIRONMENT_FLAG, UnsettledCreate, file_sha256,
+    money_changes, plan, plan_for_apply, plan_guarded, plan_with, see_lock, spends_money,
 };
 pub use project::{
     AuthMode, ChosenFragment, DiskFiles, EntryKind, Environment, FoundBy, Head, INCLUDE_KEY,
-    Origins, Project, ProjectError, ProjectFiles, ResolvedProject, SectionInclude, current_branch,
-    get_path, git_head, glob_match, leaves, leaves_for, merge, remove_path, select_environment,
-    select_environment_for_head, set_path,
+    JSON_KEY, OBSERVE_KEY, Origins, Project, ProjectError, ProjectFiles, ResolvedProject,
+    SectionInclude, current_branch, get_path, git_head, glob_match, leaves, leaves_for, merge,
+    remove_path, select_environment, select_environment_for_head, set_path,
 };
 pub use reader::{
     ContextCache, ContextRead, EngineError, Gap, ItemRead, ListRead, Listing, LiveItem,

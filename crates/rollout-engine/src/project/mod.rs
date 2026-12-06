@@ -11,14 +11,26 @@ use serde_yaml_ng::{Mapping as YamlMapping, Number as YamlNumber, Value as YamlV
 mod include;
 
 pub use include::{
-    ChosenFragment, DiskFiles, EntryKind, FoundBy, INCLUDE_KEY, Origins, ProjectFiles,
+    ChosenFragment, DiskFiles, EntryKind, FoundBy, INCLUDE_KEY, JSON_KEY, Origins, ProjectFiles,
     ResolvedProject, SectionInclude,
 };
 
 #[cfg(test)]
 mod include_tests;
+
+#[cfg(test)]
+mod json_file_tests;
+
+#[cfg(test)]
+mod json_file_plan_tests;
+
+/// The top-level key that names the sections of the kinds read on request (`observed.on-request`): `observe`.
+pub const OBSERVE_KEY: &str = "observe";
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod observe_tests;
 
 /// A loaded `rollout.yml` project file.
 #[derive(Debug, Clone, PartialEq)]
@@ -32,6 +44,10 @@ pub struct Project {
     /// The two are kept apart because a project that says nothing is not the same as one that
     /// chose, and a file that is written again must say again only what it said.
     pub state: Option<StateBackend>,
+    /// The sections of kinds that are read only on request, which the project asks `plan` and `import` to read
+    /// (`observe: [videoThumbnails]`, "A kind that is only observed" in `docs/13`). Empty when the file has no
+    /// `observe`. Which names are sections of such kinds is judged by the engine, which has the definitions.
+    pub observe: Vec<String>,
     /// Resource sections (`experience`, `places`, `passes`, ...) in file order.
     pub sections: Map<String, Value>,
 }
@@ -99,6 +115,7 @@ impl Project {
         let mut environments: Option<Vec<Environment>> = None;
         let mut auth = AuthMode::default();
         let mut state = None;
+        let mut observe = Vec::new();
         let mut sections = Map::new();
 
         for (key_val, value) in root {
@@ -125,6 +142,9 @@ impl Project {
                         Some("datastore") => StateBackend::DataStore,
                         _ => return Err(invalid("state", "expected `local` or `datastore`")),
                     });
+                }
+                "observe" => {
+                    observe = parse_observe(value)?;
                 }
                 INCLUDE_KEY => {
                     return Err(invalid(
@@ -157,6 +177,7 @@ impl Project {
             environments,
             auth,
             state,
+            observe,
             sections,
         })
     }
@@ -226,8 +247,24 @@ impl Project {
             );
         }
 
+        if !self.observe.is_empty() {
+            root.insert(
+                YamlValue::String("observe".to_owned()),
+                YamlValue::Sequence(
+                    self.observe
+                        .iter()
+                        .cloned()
+                        .map(YamlValue::String)
+                        .collect(),
+                ),
+            );
+        }
+
         for (name, value) in &self.sections {
-            if matches!(name.as_str(), "environments" | "auth" | "state") {
+            if matches!(
+                name.as_str(),
+                "environments" | "auth" | "state" | OBSERVE_KEY
+            ) {
                 return Err(invalid(name, format!("section name `{name}` is reserved")));
             }
             root.insert(YamlValue::String(name.clone()), json_to_yaml(value));
@@ -242,10 +279,24 @@ impl Project {
         self.environments.iter().find(|env| env.name == name)
     }
 
-    /// The sections with this environment's overrides applied.
-    pub fn resolved_sections(&self, environment: &Environment) -> Map<String, Value> {
+    /// The sections with the overrides of the environment of this name applied. The overrides are
+    /// this project's own, so a project whose `$json` files are read (see `resolve_includes`) merges
+    /// what its files hold, and no caller can hand it the overrides of another copy of the project.
+    /// A name that is none of the project's environments applies none.
+    pub fn resolved_sections(&self, environment: &str) -> Map<String, Value> {
         let mut sections = self.sections.clone();
-        if let Some(overrides) = &environment.overrides {
+        // The sections of the kinds the project asks to have read ride with the sections, so that `plan` and `import`,
+        // which are given only these, see them; an environment's override of `observe` replaces the list.
+        if !self.observe.is_empty() {
+            sections.insert(
+                OBSERVE_KEY.to_owned(),
+                Value::Array(self.observe.iter().cloned().map(Value::String).collect()),
+            );
+        }
+        if let Some(overrides) = self
+            .environment(environment)
+            .and_then(|environment| environment.overrides.as_ref())
+        {
             merge_maps(&mut sections, overrides);
         }
         sections
@@ -786,6 +837,33 @@ fn check_labels(sections: &Map<String, Value>, location: &str) -> Result<(), Pro
         }
     }
     Ok(())
+}
+
+/// `observe`: a list of section names, each a string. Whether each is a section of a kind that is read on request is
+/// for the engine to say, which has the definitions.
+fn parse_observe(value: YamlValue) -> Result<Vec<String>, ProjectError> {
+    let YamlValue::Sequence(names) = value else {
+        return Err(invalid(
+            OBSERVE_KEY,
+            format!(
+                "expected a list of section names, found {}",
+                yaml_kind(&value)
+            ),
+        ));
+    };
+    let mut out = Vec::new();
+    for (position, name) in names.into_iter().enumerate() {
+        match name {
+            YamlValue::String(name) => out.push(name),
+            other => {
+                return Err(invalid(
+                    &format!("{OBSERVE_KEY}[{position}]"),
+                    format!("expected a section name, found {}", yaml_kind(&other)),
+                ));
+            }
+        }
+    }
+    Ok(out)
 }
 
 fn parse_auth(value: YamlValue) -> Result<AuthMode, ProjectError> {

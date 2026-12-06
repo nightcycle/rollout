@@ -114,7 +114,8 @@ fn the_language_kind_has_the_shape_the_file_says() {
             "name",
             "automaticTranslation",
             "imageTranslation",
-            "nameTranslation"
+            "nameTranslation",
+            "automaticTranslationAllowed"
         ]
     );
     assert!(d.property("name").unwrap().read_only);
@@ -258,7 +259,7 @@ fn the_language_name_is_read_from_the_item() {
         observed[0],
         ("name".to_owned(), Observed::Known(json!("Spanish")))
     );
-    assert_eq!(observed.len(), 4);
+    assert_eq!(observed.len(), 5);
 }
 
 fn settings_sources(id: &str) -> Sources {
@@ -290,6 +291,7 @@ fn each_language_reads_its_own_row_of_the_two_lists() {
         observe(&language(), &settings_sources(id), id, warnings)
             .into_iter()
             .skip(1)
+            .take(3)
             .collect()
     };
     assert_eq!(
@@ -326,7 +328,7 @@ fn a_language_with_no_row_reads_each_setting_as_missing_with_a_warning() {
         "languages.de",
         &mut warnings,
     );
-    for (name, value) in &observed[1..] {
+    for (name, value) in &observed[1..4] {
         assert_eq!(value, &Observed::Unknown, "{name}");
     }
     // One warning for each setting, naming the field that is not there.

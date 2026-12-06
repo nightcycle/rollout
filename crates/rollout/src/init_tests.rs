@@ -10,7 +10,11 @@ use serde_json::Value;
 
 use crate::{Cli, Command, context, run_with_patches};
 
-const DEFAULT_FILE: &str = "\
+const DEFAULT_FILE: &str = concat!(
+    "# yaml-language-server: $schema=https://raw.githubusercontent.com/nightcycle/rollout/v",
+    env!("CARGO_PKG_VERSION"),
+    "/schema/rollout.schema.json\n",
+    "\
 # Starting from an existing experience? Use `rollout import` instead.
 environments:
   production:
@@ -38,7 +42,8 @@ experience: {} # Remove {} when uncommenting settings below.
 #     icon: assets/badges/welcome.png
 
 # Next: run rollout plan --env <name> to preview changes.
-";
+"
+);
 const GITIGNORE: &str = "# Local credentials.\n.env\n# Local rollout state and cache.\n.rollout/\n";
 const NEXT: &str = "Next: set ROLLOUT_API_KEY, then run rollout doctor.\n";
 const PLACEHOLDER_NOTE: &str =
@@ -510,4 +515,53 @@ fn filesystem_errors_are_reported() {
         outcome.err
     );
     assert_eq!(outcome.out, "Wrote rollout.yml\n");
+}
+
+#[test]
+fn the_first_line_links_the_schema_of_this_version_of_rollout() {
+    let dir = Dir::new();
+    ok(&dir.init(&[]));
+    let text = dir.read("rollout.yml");
+    let first = text.lines().next().unwrap();
+    let version = env!("CARGO_PKG_VERSION");
+    assert_eq!(
+        first,
+        format!(
+            "# yaml-language-server: $schema=https://raw.githubusercontent.com/nightcycle/rollout/v{version}/schema/rollout.schema.json"
+        )
+    );
+    assert!(version.chars().next().unwrap().is_ascii_digit());
+    // Only the line was added: the rest is what init wrote before.
+    assert_eq!(&text[first.len() + 1..], &DEFAULT_FILE[first.len() + 1..]);
+    // `--force` writes it again, and a different environment or universe does not change it.
+    ok(&dir.init(&["--force", "--env", "staging", "--universe", "9"]));
+    assert_eq!(dir.read("rollout.yml").lines().next().unwrap(), first);
+}
+
+/// What init writes is accepted by the checked-in schema the line points at, once the universe is a real one; with
+/// the placeholder the schema flags the universe, as `rollout plan` does.
+#[test]
+fn what_init_writes_is_accepted_by_the_schema() {
+    let schema: Value = serde_json::from_str(
+        &std::fs::read_to_string(
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../schema/rollout.schema.json"),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    let dir = Dir::new();
+    ok(&dir.init(&["--env", "staging", "--universe", "1234567890"]));
+    let written: Value = serde_yaml_ng::from_str(&dir.read("rollout.yml")).unwrap();
+    let errors = crate::schema_validator::validate(&schema, &written);
+    assert!(errors.is_empty(), "{errors:?}");
+
+    let placeholder = Dir::new();
+    ok(&placeholder.init(&[]));
+    let written: Value = serde_yaml_ng::from_str(&placeholder.read("rollout.yml")).unwrap();
+    let errors = crate::schema_validator::validate(&schema, &written);
+    assert_eq!(errors.len(), 1, "{errors:?}");
+    assert!(
+        errors[0].contains("environments.production.universe"),
+        "{errors:?}"
+    );
 }

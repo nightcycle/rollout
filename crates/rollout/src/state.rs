@@ -1163,7 +1163,7 @@ fn current_files(
             definition.kind
         ));
     }
-    let sections = project.resolved_sections(environment);
+    let sections = project.resolved_sections(&environment.name);
     let value = sections
         .get(section)
         .and_then(Value::as_object)
@@ -1333,7 +1333,7 @@ fn address_in_project(project: &Project, environment: &Environment, address: &st
         return false;
     };
     project
-        .resolved_sections(environment)
+        .resolved_sections(&environment.name)
         .get(section)
         .and_then(Value::as_object)
         .is_some_and(|labels| labels.contains_key(label))

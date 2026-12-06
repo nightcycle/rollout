@@ -1,0 +1,233 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "<name>.adCampaign.yml",
+  "description": "An ad campaign that advertises the experience. It spends real money, so `rollout apply` starts one, or makes one spend more or sooner, only when it is given `--allow-spending`. One resource, as it is written under a label in rollout.yml.",
+  "type": [
+    "object",
+    "null"
+  ],
+  "properties": {
+    "name": {
+      "description": "string.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "objective": {
+      "description": "enum: plays, engagement, robuxSpend.",
+      "anyOf": [
+        {
+          "enum": [
+            "plays",
+            "engagement",
+            "robuxSpend"
+          ]
+        },
+        {
+          "type": "string",
+          "pattern": "^[pP][lL][aA][yY][sS]$|^[eE][nN][gG][aA][gG][eE][mM][eE][nN][tT]$|^[rR][oO][bB][uU][xX][sS][pP][eE][nN][dD]$"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "paymentType": {
+      "description": "enum: creditCard, adsCredit, invoice.",
+      "anyOf": [
+        {
+          "enum": [
+            "creditCard",
+            "adsCredit",
+            "invoice"
+          ]
+        },
+        {
+          "type": "string",
+          "pattern": "^[cC][rR][eE][dD][iI][tT][cC][aA][rR][dD]$|^[aA][dD][sS][cC][rR][eE][dD][iI][tT]$|^[iI][nN][vV][oO][iI][cC][eE]$"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "billingAccountId": {
+      "description": "string.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "budget": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "description": "enum: daily, lifetime.",
+          "anyOf": [
+            {
+              "enum": [
+                "daily",
+                "lifetime"
+              ]
+            },
+            {
+              "type": "string",
+              "pattern": "^[dD][aA][iI][lL][yY]$|^[lL][iI][fF][eE][tT][iI][mM][eE]$"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "amountMicros": {
+          "description": "string.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "schedule": {
+      "type": "object",
+      "properties": {
+        "startTime": {
+          "description": "time (RFC 3339, like 2026-12-20T18:00:00Z).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "durationInDays": {
+          "description": "integer.",
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "status": {
+      "description": "enum: active, paused.",
+      "anyOf": [
+        {
+          "enum": [
+            "active",
+            "paused"
+          ]
+        },
+        {
+          "type": "string",
+          "pattern": "^[aA][cC][tT][iI][vV][eE]$|^[pP][aA][uU][sS][eE][dD]$"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "autoReloadAdCreditEnabled": {
+      "description": "boolean.",
+      "type": [
+        "boolean",
+        "null"
+      ]
+    },
+    "creativeAssetIds": {
+      "description": "json (a whole value, never null).",
+      "anyOf": [
+        {
+          "type": "array",
+          "items": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "integer"
+              }
+            ]
+          },
+          "not": {
+            "type": "object",
+            "required": [
+              "$json"
+            ]
+          }
+        },
+        {
+          "$ref": "#/definitions/jsonFile"
+        }
+      ]
+    },
+    "targeting": {
+      "description": "json (a whole value, never null).",
+      "anyOf": [
+        {
+          "type": [
+            "object",
+            "array",
+            "string",
+            "number",
+            "boolean"
+          ],
+          "not": {
+            "type": "object",
+            "required": [
+              "$json"
+            ]
+          }
+        },
+        {
+          "$ref": "#/definitions/jsonFile"
+        }
+      ]
+    },
+    "video": {
+      "type": "object",
+      "properties": {
+        "source": {
+          "description": "enum: imageOnly, previewVideo.",
+          "anyOf": [
+            {
+              "enum": [
+                "imageOnly",
+                "previewVideo"
+              ]
+            },
+            {
+              "type": "string",
+              "pattern": "^[iI][mM][aA][gG][eE][oO][nN][lL][yY]$|^[pP][rR][eE][vV][iI][eE][wW][vV][iI][dD][eE][oO]$"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "deliveryStatus": {
+      "description": "enum: serving, inReview, notServing, rejected. Read-only: rollout cannot write it; leave it out.",
+      "not": {}
+    }
+  },
+  "additionalProperties": false,
+  "definitions": {
+    "jsonFile": {
+      "description": "$json: the path of a JSON file that holds this property's whole value (relative to the folder of the file that names it, written with /, where ${NAME} and ${NAME:-text} read an environment variable). $json is then the only key.",
+      "type": "object",
+      "properties": {
+        "$json": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "$json"
+      ],
+      "additionalProperties": false
+    }
+  }
+}

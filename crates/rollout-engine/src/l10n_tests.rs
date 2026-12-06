@@ -98,8 +98,22 @@ impl Env {
             .count()
     }
 
+    /// The list of allowed target languages for English, which the language kind also reads.
+    fn targets(&self) {
+        self.route(
+            Method::Get,
+            "automatic-translation/languages/en/target-languages",
+            200,
+            json!({"sourceLanguage": "en", "targetLanguages": [
+                {"languageCode": "es", "isAutomaticTranslationAllowed": true},
+                {"languageCode": "fr", "isAutomaticTranslationAllowed": true},
+            ]}),
+        );
+    }
+
     /// The two lists answer with these rows, whatever the number of requests.
     fn settings(&self, translation: Value, display: Value) {
+        self.targets();
         self.route(Method::Get, TRANSLATION_LIST, 200, translation);
         self.route(Method::Get, DISPLAY_LIST, 200, display);
     }
@@ -107,6 +121,7 @@ impl Env {
     /// The first request for each list is answered with the first rows, every later one with
     /// the second.
     fn settings_then(&self, first: (Value, Value), later: (Value, Value)) {
+        self.targets();
         for (fragment, first, later) in [
             (TRANSLATION_LIST, first.0, later.0),
             (DISPLAY_LIST, first.1, later.1),

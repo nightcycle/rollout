@@ -445,7 +445,9 @@ fn nothing_else_about_the_two_kinds_changed() {
             "legacy",
             "teamCreate",
             "language",
-            "icons"
+            "icons",
+            "translationQuota",
+            "translationFeature"
         ]
     );
     assert_eq!(d.source("language").unwrap().op, LANGUAGE);

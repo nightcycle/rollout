@@ -6079,7 +6079,7 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
         if self.out_of_time {
             return Sent::Failed(OUT_OF_TIME.to_owned(), None, Fate::NotSent);
         }
-        let (body, hashes) = match self.prepare(&call.body) {
+        let (body, hashes) = match self.prepare(call) {
             Ok(prepared) => prepared,
             Err(message) => return Sent::Failed(message, None, Fate::NotSent),
         };
@@ -6454,23 +6454,37 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
     /// A file is read once, and the bytes sent are the bytes hashed. They must be the bytes the
     /// plan saw: a file that has changed since is not sent, whoever changed it and however long
     /// the person reading the plan took.
-    fn prepare(&self, body: &WriteBody) -> Result<(CallBody, Vec<(String, String)>), String> {
+    ///
+    /// A file of a property that says which extensions it accepts (`content-types`) is sent with the type its
+    /// extension has there, and one with another extension is not sent: the plan refuses it first, and this is the
+    /// net under the plan. Any other file is sent with the type its extension usually has.
+    fn prepare(&self, call: &WriteCall) -> Result<(CallBody, Vec<(String, String)>), String> {
         let dir = self.input.project_dir;
-        match body {
+        let content_type = |property: &str, file_name: &str| -> Result<String, String> {
+            match call.content_type_of(property, file_name) {
+                Ok(Some(content_type)) => Ok(content_type),
+                Ok(None) => Ok(content_type_for(file_name).to_owned()),
+                Err(accepted) => Err(format!(
+                    "not sent: {file_name} is not a file `{property}` accepts; Roblox accepts only {accepted}"
+                )),
+            }
+        };
+        match &call.body {
             WriteBody::None => Ok((CallBody::None, Vec::new())),
             WriteBody::Json(value) => Ok((CallBody::Json(value.clone()), Vec::new())),
             WriteBody::Multipart { fields, files } => {
                 let mut parts = Vec::new();
                 let mut hashes = Vec::new();
                 for part in files {
+                    let file_name = file_name_of(&part.path);
+                    let content_type = content_type(&part.property, &file_name)?;
                     let data = read_file(dir, &part.path)?;
                     let hash = sha256_hex(&data);
                     self.matches_plan(&part.property, &part.path, &hash)?;
                     hashes.push((part.property.clone(), hash));
-                    let file_name = file_name_of(&part.path);
                     parts.push(FormFile {
                         field: part.field.clone(),
-                        content_type: content_type_for(&file_name).to_owned(),
+                        content_type,
                         file_name,
                         data,
                     });
@@ -6484,10 +6498,10 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
                 ))
             }
             WriteBody::Raw { property, path } => {
+                let content_type = content_type(property, &file_name_of(path))?;
                 let data = read_file(dir, path)?;
                 let hash = sha256_hex(&data);
                 self.matches_plan(property, path, &hash)?;
-                let content_type = content_type_for(&file_name_of(path)).to_owned();
                 Ok((
                     CallBody::Bytes { content_type, data },
                     vec![(property.clone(), hash)],

@@ -194,8 +194,11 @@ properties:
     write: create:/request/creationContext/creator/experienceId
     omitted-when-unset: /creationContext/creator/experienceId
     doubt: "Roblox's document gives a creator's experienceId no description, and says only that one creator ID is set, according to the creator type; it does not say that an asset can be created for an experience."
-  # The spec documents updating content only for Models and Places.
+  # The spec documents updating content only for Models and Places. Verified on 2026-12-05 for a Model's update:
+  # rollout sent the probe Model's `.rbxmx` as `model/x-rbxm`, the next plan had no changes, and the content
+  # downloaded from asset delivery was the file, byte for byte (`docs/09`, round 62 on the sandbox).
   file:
+    verified: verified
     type: file
     read: main:/revisionId
     write: [create:/fileContent, main:/fileContent]
@@ -203,12 +206,64 @@ properties:
       - op: GET apis/asset-delivery-api/v1/assetId/{assetId}/version/{versionNumber}
         params: { assetId: $id, versionNumber: $value }
         location: /location
-    doubt: "Roblox's document says a file can be updated only for a Model or a Place. For an asset of another type, a changed file is sent the same way."
+    # The file types the assets API accepts and the content type each goes as: the table "Supported asset types and
+    # limits" in Roblox's guide, https://create.roblox.com/docs/cloud/guides/usage-assets, read on 2026-12-05, plus
+    # `jpg` for `jpeg`. The guide gives the types by asset type, and one row per format; here they are by extension,
+    # since the type is chosen elsewhere (Animation takes the same `.rbxm` and `.rbxmx` as Model). Mesh is left out:
+    # the guide says Mesh is "Roblox only". What has been seen live, and what has not:
+    #   - `rbxmx: model/x-rbxm` was seen live on 2026-12-05, for the create and the update of a Model, and Roblox
+    #     refused the same file sent as `application/xml` ("Creating Model from a application/xml file is not
+    #     supported yet"), which is what rollout sent for every `.rbxmx` before.
+    #   - A decal was uploaded on 2026-12-01 as "one small image" (`docs/09` row 13 and `docs/15` step 13 do not
+    #     record its file type). `png`, `jpg` and `bmp` are the types rollout always sent for them, so that upload
+    #     says they work only if it was one of those.
+    #   - Not run live: every other row. Four of them differ from what 0.7.0 sent and are not run live: `tga`
+    #     (`image/x-tga` before), `mov` (`video/quicktime` before), and `rbxm`, `gltf` and `glb` (all
+    #     `application/octet-stream` before).
+    content-types:
+      fbx: model/fbx
+      gltf: model/gltf+json
+      glb: model/gltf-binary
+      rbxm: model/x-rbxm
+      rbxmx: model/x-rbxm
+      mp3: audio/mpeg
+      ogg: audio/ogg
+      wav: audio/wav
+      flac: audio/flac
+      png: image/png
+      jpeg: image/jpeg
+      jpg: image/jpeg
+      bmp: image/bmp
+      tga: image/tga
+      mp4: video/mp4
+      mov: video/mov
+      # `rbxl` and `rbxlx` are not in the guide's table and have not been run live. They are the types 0.7.0 sent and
+      # the types the `place` kind sends; a Place's content update is allowed by the spec (see `refused-when`).
+      rbxl: application/octet-stream
+      rbxlx: application/xml
+    # A changed file for an asset that exists is refused unless it is a Model's or a Place's: the spec says updating
+    # content "is supported for Models and Places", and the guide's table gives Audio, Decal/Image, Mesh and Video as
+    # "Not available for updating". A Place's update has not been run live, and `--publish` guards the `places`
+    # section, which is the way to publish a place. A create with a file is allowed for every type.
+    refused-when:
+      - property: type
+        is-not: [model, place]
+        on: update
+        reason: "Roblox does not change the file of an asset in place unless it is a Model or a Place. If you changed the file, give the asset a new label, so that a new asset is created, and archive the old one with `state: archived` where its type allows."
+        documented: "the spec's update description (content can be updated for Models and Places) and the guide's \"Not available for updating\" for Audio, Decal/Image, Mesh and Video, https://create.roblox.com/docs/cloud/guides/usage-assets, read 2026-12-05"
+    doubt: "Model content updates were accepted live for `.rbxmx` on 2026-12-05, through the API and then through rollout (an apply, then a plan with no changes). The guide's \".fbx only\" for updates disagrees with that. Other asset types are refused by the plan, from the spec and the guide."
   state:
     verified: verified
     type: enum
     read: main:/state
     write-when: { archived: archive, active: restore }
+    # Seen live on 2026-12-05: archiving a Model was refused. The sandbox's decal was archived and restored on 2026-12-01.
+    refused-when:
+      - property: type
+        is: [model]
+        value: archived
+        reason: "Roblox does not archive Models (\"is not an archivable asset type\"), so a Model stays on Roblox, active, and can only be left out of the project, which forgets it."
+        seen: 2026-12-05
     values:
       - { name: active, wire: Active }
       - { name: archived, wire: Archived }

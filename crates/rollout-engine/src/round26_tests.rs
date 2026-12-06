@@ -488,7 +488,7 @@ async fn an_environments_own_table_is_not_held() {
             &env,
             &definitions,
             "100",
-            &project.resolved_sections(environment),
+            &project.resolved_sections(&environment.name),
             &State::new(),
             &held,
         )
@@ -545,7 +545,7 @@ async fn with_staging_listed_first_both_environments_are_held_for_a_shared_table
     assert!(why.contains("table of its own"), "{why}");
 
     // Staging's import lists nothing of the table and binds none of its entries.
-    let staging_sections = project.resolved_sections(&staging);
+    let staging_sections = project.resolved_sections(&staging.name);
     let env = Env::new();
     env.list(
         PROD_TABLE,
@@ -622,7 +622,7 @@ localizationEntries:
     ))
     .unwrap();
     let staging = project.environment("staging").unwrap().clone();
-    let staging_sections = project.resolved_sections(&staging);
+    let staging_sections = project.resolved_sections(&staging.name);
     let other = crate::tables_of_other_environments(&definitions, &project, &staging);
     let env = Env::new();
     env.list(
@@ -699,7 +699,7 @@ localizationEntries:
     ))
     .unwrap();
     let staging = project.environment("staging").unwrap().clone();
-    let staging_sections = project.resolved_sections(&staging);
+    let staging_sections = project.resolved_sections(&staging.name);
     let other = crate::tables_of_other_environments(&definitions, &project, &staging);
     let env = Env::new();
     env.list(
@@ -746,7 +746,7 @@ localizationEntries:
     ))
     .unwrap();
     let staging = project.environment("staging").unwrap().clone();
-    let staging_sections = project.resolved_sections(&staging);
+    let staging_sections = project.resolved_sections(&staging.name);
     let other = crate::tables_of_other_environments(&definitions, &project, &staging);
     let env = Env::new();
     env.list(
@@ -793,7 +793,7 @@ async fn a_staging_import_does_not_cross_signals_of_one_name_in_two_configuratio
     let definitions = [definition("customSignal")];
     let project = Project::from_yaml_str(&two_config_signal_project("")).unwrap();
     let staging = project.environment("staging").unwrap().clone();
-    let staging_sections = project.resolved_sections(&staging);
+    let staging_sections = project.resolved_sections(&staging.name);
     let env = Env::new();
     env.transport.route_json(
         Method::Get,
@@ -858,7 +858,7 @@ customSignals:
     )
     .unwrap();
     let production = project.environment("production").unwrap().clone();
-    let production_sections = project.resolved_sections(&production);
+    let production_sections = project.resolved_sections(&production.name);
     let env = Env::new();
     env.transport.route_json(
         Method::Get,

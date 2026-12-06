@@ -13,7 +13,8 @@ use rollout_lenient::{Lookup, Presence, Reader, Warning, Warnings};
 use rollout_resources::{
     AbsenceDoubt, ContextValues, Definition, FreshValue, IdPart, ListDef, ParamContext,
     PropertyDef, ReadRef, SourceDef, Sources, context_sources, join_pieces, list_filters_resolve,
-    list_item_matches, member_miss, read_failure, resolve_context, resolve_params, resolve_pointer,
+    list_item_left_out, list_item_matches, member_miss, read_failure, resolve_context,
+    resolve_params, resolve_pointer,
 };
 use serde_json::{Map, Value, json};
 
@@ -586,7 +587,7 @@ pub async fn list_items_noted<T: Transport, C: Clock>(
     let partial: Vec<String> = read
         .shortfalls
         .iter()
-        .filter(|(_, shortfall)| shortfall.is_partial())
+        .filter(|(_, shortfall)| shortfall.leaves_items_open())
         .map(|(_, shortfall)| shortfall.describe())
         .collect();
     Ok(Listing {
@@ -626,9 +627,13 @@ pub struct ListRead {
     /// ID, as `list_items` gives them.
     pub items: Vec<LiveItem>,
     /// The ID of every row as Roblox returned it, before any filter, in order. A row whose ID
-    /// could not be read is not here, and makes `complete` false.
+    /// could not be read is not here, and makes `complete` false, unless a filter of the list
+    /// positively leaves the row out (`list_item_left_out`: a `where` field that is there and
+    /// differs, an `except` field that is there and equals): such a row is not counted at all.
     pub row_ids: Vec<String>,
-    /// Every page had its list field, as a list, and every row's ID could be read. Only then does
+    /// Every page had its list field, as a list, and every row's ID could be read, but for rows
+    /// a filter positively leaves out. A row with no ID whose filter field is missing, null or
+    /// not text may be one of the kind's, so it keeps this false. Only when this is true does
     /// an ID missing from `row_ids` mean the item is not on Roblox.
     pub complete: bool,
     /// Every row that passes the list's filters had a usable ID. A row that is not one of the
@@ -707,6 +712,15 @@ impl Shortfall {
             self,
             Shortfall::PageLimit(_) | Shortfall::PageFull { .. } | Shortfall::Unproven(_)
         )
+    }
+
+    /// An item the read does not show may still be there: the read stopped short ([`Shortfall::is_partial`]), or a row
+    /// that may be one of the kind's had no usable ID, so it may be the very item that is looked for ("A list's read
+    /// is whole or not" in `docs/13`). [`list_items_noted`] reports these as `partial`, so that a plan says it could
+    /// not tell and plans neither a create nor a removal. A row that a filter positively leaves out is no shortfall
+    /// at all, and is not here. `is_partial` itself is unchanged, and now only this method calls it.
+    pub fn leaves_items_open(&self) -> bool {
+        self.is_partial() || matches!(self, Shortfall::RowWithoutId)
     }
 }
 
@@ -1217,7 +1231,7 @@ async fn read_pages<T: Transport, C: Clock>(
     let mut row_ids: Vec<String> = Vec::new();
     let mut complete = true;
     let mut items_whole = true;
-    // Whether any row, one that is not the kind's included, had no usable ID.
+    // Whether any row had no usable ID, but for a row a filter positively leaves out, which is not counted.
     let mut row_without_id = false;
     let mut gap: Option<Gap> = None;
     // What each group of a list in groups keeps of itself, for every page.
@@ -1345,19 +1359,28 @@ async fn read_pages<T: Transport, C: Clock>(
                         });
                     }
                 }
+                // A row a filter of the list positively leaves out (a `where` field that is there and differs, an `except`
+                // field that is there and equals) is not one of this list's rows, so whether it has an ID is of no
+                // account: it is not counted at all (the images among the videos of a media list). A row that fails the
+                // filters only because a field is missing, null or not text is of unknown membership, and is handled as
+                // before round 60: the read is not complete, with no warning.
+                _ if !passes => {
+                    if !list_item_left_out(list, item, values).map_err(list_error)? {
+                        complete = false;
+                        row_without_id = true;
+                    }
+                }
                 _ => {
                     // Whether the row is the item asked about is not known.
                     complete = false;
                     row_without_id = true;
-                    if passes {
-                        items_whole = false;
-                        warnings.push(Warning {
-                            context: read_context.clone(),
-                            pointer: list.id.to_string(),
-                            expected: "an item ID".to_owned(),
-                            found: "no usable ID; the item was skipped".to_owned(),
-                        });
-                    }
+                    items_whole = false;
+                    warnings.push(Warning {
+                        context: read_context.clone(),
+                        pointer: list.id.to_string(),
+                        expected: "an item ID".to_owned(),
+                        found: "no usable ID; the item was skipped".to_owned(),
+                    });
                 }
             }
         }

@@ -97,7 +97,7 @@ fn a_patch_can_add_a_doubt_and_a_null_removes_it() {
 
 #[test]
 fn unresolved_built_in_doubts_carry_their_sentences_after_the_live_writes() {
-    let file = "Roblox's document says a file can be updated only for a Model or a Place. For an asset of another type, a changed file is sent the same way.";
+    let file = "Model content updates were accepted live for `.rbxmx` on 2026-12-05, through the API and then through rollout (an apply, then a plan with no changes). The guide's \".fbx only\" for updates disagrees with that. Other asset types are refused by the plan, from the spec and the guide.";
     // rollout's own write of the custom weights ran live on 2026-12-02: what is left is an entry for a
     // signal that does not exist yet.
     let custom = "Seen live on 2026-12-02: the update sets the weight of each signal the map names, and a signal the map leaves out keeps the weight it had (a map of no entries, sent for a signal at weight 1, left it at 1; a map naming only a, sent to a configuration with signals a and b, left b's weight as it was), so rollout compares the map as a merge and sends the entries that differ; not tried: an entry for a signal that does not exist yet.";

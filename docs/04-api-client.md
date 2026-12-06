@@ -61,7 +61,7 @@ The document uses at least two styles: `pageToken` and `nextPageToken` on Cloud 
 ## Uploads
 
 - Multipart forms are described in the spec. The client builds them from a JSON description plus file paths.
-- The content type comes from the file extension.
+- The content type comes from the file extension: from the property's `content-types` where its definition gives them (the asset kind gives the table of Roblox's assets guide, so `.rbxm` and `.rbxmx` go as `model/x-rbxm`), and otherwise from rollout's own mapping.
 - Place files are sent as `application/octet-stream` for `.rbxl` and `application/xml` for `.rbxlx`.
 
 ## Forgiving decode

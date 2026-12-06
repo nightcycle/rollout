@@ -372,7 +372,7 @@ async fn a1_a_second_environment_import_binds_the_shared_signal_label_and_overri
     let definitions = [definition("customSignal")];
     let project = Project::from_yaml_str(&two_environments("")).unwrap();
     let staging = project.environment("staging").unwrap().clone();
-    let staging_sections = project.resolved_sections(&staging);
+    let staging_sections = project.resolved_sections(&staging.name);
     let roblox = json!({"scoringConfigurations": [
         configuration("cfg-stage", json!({"skill": signal("skill", "Skill")}))
     ]});
@@ -422,7 +422,7 @@ async fn a1_a_second_environment_import_binds_the_shared_signal_label_and_overri
             environment.overrides = Some(update.overrides.clone());
         }
     }
-    let staging_after = after.resolved_sections(after.environment("staging").unwrap());
+    let staging_after = after.resolved_sections("staging");
     let mut state = State::new();
     apply_to_state(&mut state, &imported);
     let env = Env::new();
@@ -489,7 +489,7 @@ async fn a1_a_second_environment_import_binds_the_entry_of_its_own_table() {
     ))
     .unwrap();
     let staging = project.environment("staging").unwrap().clone();
-    let staging_sections = project.resolved_sections(&staging);
+    let staging_sections = project.resolved_sections(&staging.name);
     let live = vec![entry("Play", "", "Play", &[("es", "Jugar")])];
     let env = Env::new();
     env.list(STAGE_TABLE, live.clone());
@@ -1098,7 +1098,7 @@ async fn a1_a_second_environment_import_gives_a_signal_of_another_name_a_new_lab
     let definitions = [definition("customSignal")];
     let project = Project::from_yaml_str(&two_environments("")).unwrap();
     let staging = project.environment("staging").unwrap().clone();
-    let staging_sections = project.resolved_sections(&staging);
+    let staging_sections = project.resolved_sections(&staging.name);
     let env = Env::new();
     env.transport.route_json(
         Method::Get,

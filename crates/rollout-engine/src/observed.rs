@@ -16,6 +16,8 @@ use rollout_resources::{
 use rollout_state::State;
 use serde_json::Value;
 
+use crate::project::OBSERVE_KEY;
+
 use crate::reader::{
     ContextRead, EngineError, ListRead, LiveItem, ReadContext, Shortfall, list_read_per_scope,
 };
@@ -386,4 +388,94 @@ fn incomplete_of(read: &ListRead, place: &str) -> Option<String> {
         .map(|(_, shortfall)| shortfall.describe())
         .collect();
     (!reasons.is_empty()).then(|| reasons.join("; "))
+}
+
+/// The sections the project asks to have read: its top-level `observe` list, as the sections map carries it
+/// (`Project::resolved_sections`). Refused, with the location, when `observe` is not a list of names, when a name is
+/// not the section of any kind, or when it is the section of a kind that is not only observed: there is nothing for
+/// the project to ask of a kind it writes. A kind that is observed but not `on-request` may be named, and is read as
+/// it is when it is not.
+pub fn observe_requests(
+    definitions: &[Definition],
+    sections: Option<&serde_json::Map<String, Value>>,
+) -> Result<BTreeSet<String>, EngineError> {
+    let Some(value) = sections.and_then(|sections| sections.get(OBSERVE_KEY)) else {
+        return Ok(BTreeSet::new());
+    };
+    let section_of = |definition: &Definition| {
+        if definition.singleton {
+            definition.kind.clone()
+        } else {
+            definition
+                .section
+                .clone()
+                .unwrap_or_else(|| definition.kind.clone())
+        }
+    };
+    let Value::Array(names) = value else {
+        return Err(EngineError::Invalid {
+            location: OBSERVE_KEY.to_owned(),
+            message: "expected a list of section names, such as `[videoThumbnails]`".to_owned(),
+        });
+    };
+    let observable = || {
+        definitions
+            .iter()
+            .filter(|definition| definition.observed.is_some())
+            .map(section_of)
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    let mut asked = BTreeSet::new();
+    for (position, name) in names.iter().enumerate() {
+        let location = format!("{OBSERVE_KEY}[{position}]");
+        let Value::String(name) = name else {
+            return Err(EngineError::Invalid {
+                location,
+                message: "expected a section name".to_owned(),
+            });
+        };
+        match definitions
+            .iter()
+            .find(|definition| section_of(definition) == *name)
+        {
+            None => {
+                return Err(EngineError::Invalid {
+                    location,
+                    message: format!(
+                        "`{name}` is not a section of any kind; the sections rollout can observe are: {}",
+                        observable()
+                    ),
+                });
+            }
+            Some(definition) if definition.observed.is_none() => {
+                return Err(EngineError::Invalid {
+                    location,
+                    message: format!(
+                        "`{name}` is a section rollout manages, not one it only observes, so there is nothing to ask for: remove it from `observe` (the sections rollout can observe are: {})",
+                        observable()
+                    ),
+                });
+            }
+            Some(_) => {
+                asked.insert(name.clone());
+            }
+        }
+    }
+    Ok(asked)
+}
+
+/// Whether `plan` and `import` read this kind that is only observed: always, unless it is read on request
+/// (`observed.on-request`) and the project did not ask for its section.
+pub fn is_observed_now(definition: &Definition, asked: &BTreeSet<String>) -> bool {
+    let Some(observed) = &definition.observed else {
+        return false;
+    };
+    !observed.on_request
+        || asked.contains(
+            definition
+                .section
+                .as_deref()
+                .unwrap_or(definition.kind.as_str()),
+        )
 }

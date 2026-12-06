@@ -93,7 +93,7 @@ fn tables_named(
     let mut named: Vec<(String, Vec<&str>)> = Vec::new();
     let mut unknown: Vec<String> = Vec::new();
     for each in &project.environments {
-        let sections = project.resolved_sections(each);
+        let sections = project.resolved_sections(&each.name);
         for definition in definitions.iter().filter(|d| is_tabled(d)) {
             let Some(scope) = definition.list.as_ref().and_then(|l| l.scope.as_ref()) else {
                 continue;

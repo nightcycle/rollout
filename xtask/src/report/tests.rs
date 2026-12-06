@@ -559,7 +559,7 @@ fn failing_overlay_alone_is_breaking_even_when_no_definition_uses_its_target() {
     let old = pinned();
     let report = present(
         &old,
-        &remove_operation(&old, "GET games/v2/games/{universeId}/media"),
+        &remove_operation(&old, "GET thumbnails/v1/games/icons"),
     );
     assert_eq!(report["class"], "breaking");
     assert_eq!(report["used_operations_changed"], json!([]));
@@ -589,6 +589,7 @@ fn stale_builtin_overlays_are_listed_in_json_and_body() {
             "place-list-items",
             "public-reads",
             "repository-names-roblox-allows",
+            "translation-quota-refresh-text",
         ])
     );
     let body = report["body"].as_str().unwrap();
@@ -606,6 +607,7 @@ fn stale_builtin_overlays_are_listed_in_json_and_body() {
     assert!(body.contains("- place-list-items: can be deleted"));
     assert!(body.contains("- public-reads: can be deleted"));
     assert!(body.contains("- repository-names-roblox-allows: can be deleted"));
+    assert!(body.contains("- translation-quota-refresh-text: can be deleted"));
     let overlays: Vec<_> = rollout_overlay::builtin()
         .unwrap()
         .into_iter()

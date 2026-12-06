@@ -1,0 +1,75 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "<name>.dashboard.yml",
+  "description": "An experience's custom analytics dashboard, with scalar metadata and an inline published document. One resource, as it is written under a label in rollout.yml.",
+  "type": [
+    "object",
+    "null"
+  ],
+  "properties": {
+    "name": {
+      "description": "string.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "description": {
+      "description": "string.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "isPinned": {
+      "description": "boolean.",
+      "type": [
+        "boolean",
+        "null"
+      ]
+    },
+    "document": {
+      "description": "json (a whole value, never null).",
+      "anyOf": [
+        {
+          "type": [
+            "object",
+            "array",
+            "string",
+            "number",
+            "boolean"
+          ],
+          "not": {
+            "type": "object",
+            "required": [
+              "$json"
+            ]
+          }
+        },
+        {
+          "$ref": "#/definitions/jsonFile"
+        }
+      ]
+    },
+    "latestPublishedVersion": {
+      "description": "string. Read-only: rollout cannot write it; leave it out.",
+      "not": {}
+    }
+  },
+  "additionalProperties": false,
+  "definitions": {
+    "jsonFile": {
+      "description": "$json: the path of a JSON file that holds this property's whole value (relative to the folder of the file that names it, written with /, where ${NAME} and ${NAME:-text} read an environment variable). $json is then the only key.",
+      "type": "object",
+      "properties": {
+        "$json": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "$json"
+      ],
+      "additionalProperties": false
+    }
+  }
+}

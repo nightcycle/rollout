@@ -462,6 +462,17 @@ fn both_credentials(name: &str) -> Option<String> {
 }
 
 fn clean_experience() -> RoutedTransport {
+    clean_experience_with_quota(json!({
+        "monthlyQuota": {
+            "previousRefreshDate": "2026-12-01T00:00:00Z",
+            "nextRefreshDate": "2027-01-01T00:00:00Z",
+            "remaining": 4, "capacity": 5
+        },
+        "bankQuota": {"remaining": 1, "capacity": 2},
+    }))
+}
+
+fn clean_experience_with_quota(quota: Value) -> RoutedTransport {
     let transport = RoutedTransport::new();
     transport.route_json(Method::Get, "/100/configuration", 200, json!({
         "genre": "All", "universeAvatarType": "PlayerChoice", "universeAnimationType": "Standard",
@@ -481,6 +492,21 @@ fn clean_experience() -> RoutedTransport {
         "/source-language/games/100",
         200,
         json!({"languageCode": PRIVATE, "name": PRIVATE, "nativeName": PRIVATE}),
+    );
+    transport.route_json(
+        Method::Get,
+        "/automatic-translation/games/100/quota",
+        200,
+        quota,
+    );
+    transport.route_json(
+        Method::Get,
+        "/automatic-translation/games/100/feature-status",
+        200,
+        json!({
+            "gameId": 100, "isAutomaticTranslationAllowed": true,
+            "isAutomaticTranslationSwitchesUIEnabled": false,
+        }),
     );
     transport.route_json(
         Method::Get,
@@ -560,9 +586,9 @@ fn clean_experience_exits_zero_with_exact_text_and_reads_each_source_once() {
     assert!(result.err.is_empty());
     assert_eq!(
         result.out,
-        "rollout check: production (universe 100)\n\nexperience: 28 ok, 17 unset\n\nResult: 0 kinds have fields that do not match (0 missing, 0 unreadable). 0 kinds could not be checked.\n"
+        "rollout check: production (universe 100)\n\nexperience: 36 ok, 17 unset\n\nResult: 0 kinds have fields that do not match (0 missing, 0 unreadable). 0 kinds could not be checked.\n"
     );
-    assert_eq!(result.requests.len(), 6);
+    assert_eq!(result.requests.len(), 8);
     assert_eq!(
         result
             .requests
@@ -1996,6 +2022,17 @@ fn a_source_every_item_shares_is_read_once_and_each_item_reads_its_own_row() {
             {"languageCode": "de", "languageCodeType": "Language", "name": "German"},
         ]}),
     );
+    // The allowed list for the source language, which has a row for every language.
+    transport.route_json(
+        Method::Get,
+        "/automatic-translation/languages/en/target-languages",
+        200,
+        json!({"sourceLanguage": "en", "targetLanguages": [
+            {"languageCode": "es", "isAutomaticTranslationAllowed": true},
+            {"languageCode": "fr", "isAutomaticTranslationAllowed": true},
+            {"languageCode": "de", "isAutomaticTranslationAllowed": false},
+        ]}),
+    );
     let result = project.run(
         &["--universe", "100", "--kind", "language", "--json"],
         transport,
@@ -2008,7 +2045,7 @@ fn a_source_every_item_shares_is_read_once_and_each_item_reads_its_own_row() {
             .filter(|r| r.url.split('?').next().unwrap_or("").ends_with(suffix))
             .count()
     };
-    // Three languages, and one request each for the context, the list and the two shared lists.
+    // Three languages, and one request each for the context, the list, the two shared lists and the allowed list.
     assert_eq!(count("/source-language/games/100"), 1);
     assert_eq!(count("/supported-languages/games/100"), 1);
     assert_eq!(count("/automatic-translation-status"), 1);
@@ -2016,7 +2053,8 @@ fn a_source_every_item_shares_is_read_once_and_each_item_reads_its_own_row() {
         count("/universe-display-info-automatic-translation-settings"),
         1
     );
-    assert_eq!(result.requests.len(), 4);
+    assert_eq!(count("/target-languages"), 1);
+    assert_eq!(result.requests.len(), 5);
     let kind = &result.json()["kinds"][0];
     assert_eq!(kind["listed"], 3);
     assert_eq!(kind["read"], 3);
@@ -2195,5 +2233,35 @@ fn a_config_history_is_read_for_the_configs_state_binds_as_one_page() {
     assert!(
         urls[0].contains("/repositories/InExperienceConfig/revisions?MaxPageSize=100"),
         "{urls:?}"
+    );
+}
+
+/// The quota as the sandbox answered on 2026-12-05: the previous refresh is .NET's minimum date with no zone, where no
+/// refresh has happened, which is not RFC 3339. It is read as text, so `check` finds nothing unreadable.
+#[test]
+fn the_quota_as_roblox_answered_with_no_zone_on_the_refresh_date_checks_clean() {
+    let project = Project::with_project();
+    let result = project.run(
+        &["--env", "production", "--kind", "experience"],
+        clean_experience_with_quota(json!({
+            "monthlyQuota": {
+                "previousRefreshDate": "0001-01-01T00:00:00",
+                "nextRefreshDate": "2027-01-05T17:41:03.452Z",
+                "remaining": 4, "capacity": 5
+            },
+            "bankQuota": {"remaining": 1, "capacity": 2},
+        })),
+    );
+    assert_eq!(result.code, 0, "{}{}", result.out, result.err);
+    assert!(result.err.is_empty());
+    assert!(
+        result.out.contains("experience: 36 ok, 17 unset"),
+        "{}",
+        result.out
+    );
+    assert!(
+        result.out.contains("0 missing, 0 unreadable"),
+        "{}",
+        result.out
     );
 }

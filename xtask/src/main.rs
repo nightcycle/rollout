@@ -5,6 +5,7 @@ mod coverage;
 mod pin;
 mod reference;
 mod report;
+mod schema;
 mod validation;
 
 use std::{
@@ -15,7 +16,7 @@ use std::{
 
 use rollout_spec::{Spec, diff};
 
-const USAGE: &str = "Usage: cargo xtask <task>\n\nTasks:\n  contract [--spec <openapi.json>] [--patches <dir>] [--format text|json]\n  coverage [--check] [--readme <path>]\n  reference [--check] [--out <path>]\n  spec-diff <old.json> <new.json> [--format markdown|json]\n  spec-report <old.json> <new.json> --old-commit <sha> --new-commit <sha> [--format json]\n  spec-pin <new-openapi.json> --commit <sha> --committed-at <RFC3339> --fetched-at <YYYY-MM-DD> [--spec-dir <dir>]\n\nspec-diff defaults to markdown; spec-report always prints JSON. Spec differences do not cause a failure exit code. contract exits 1 for problems and 2 for invalid arguments or input. coverage --check exits 1 for stale or missing coverage blocks; coverage never inserts missing markers. reference writes the whole resource reference; --check exits 1 if it is stale or missing and never writes.";
+const USAGE: &str = "Usage: cargo xtask <task>\n\nTasks:\n  contract [--spec <openapi.json>] [--patches <dir>] [--format text|json]\n  coverage [--check] [--readme <path>]\n  reference [--check] [--out <path>]\n  spec-diff <old.json> <new.json> [--format markdown|json]\n  spec-report <old.json> <new.json> --old-commit <sha> --new-commit <sha> [--format json]\n  spec-pin <new-openapi.json> --commit <sha> --committed-at <RFC3339> --fetched-at <YYYY-MM-DD> [--spec-dir <dir>]\n\nspec-diff defaults to markdown; spec-report always prints JSON. Spec differences do not cause a failure exit code. contract exits 1 for problems and 2 for invalid arguments or input. coverage --check exits 1 for stale or missing coverage blocks; coverage never inserts missing markers. reference writes the whole resource reference; --check exits 1 if it is stale or missing and never writes. schema writes the JSON Schema of rollout.yml and of each fragment form into schema/; --check exits 1 if any file is stale, missing or no longer generated, and never writes.";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -44,12 +45,13 @@ fn run(args: &[String]) -> Result<TaskOutput, String> {
     let text = match args.first().map(String::as_str) {
         None => Ok(USAGE.to_owned()),
         Some("--help" | "-h") if args.len() == 1 => Ok(USAGE.to_owned()),
-        Some("contract" | "coverage" | "reference" | "spec-report" | "spec-pin") if matches!(&args[1..], [help] if help == "--help" || help == "-h") => {
+        Some("contract" | "coverage" | "reference" | "schema" | "spec-report" | "spec-pin") if matches!(&args[1..], [help] if help == "--help" || help == "-h") => {
             Ok(USAGE.to_owned())
         }
         Some("contract") => return contract::run(&args[1..]),
         Some("coverage") => return coverage::run(&args[1..]),
         Some("reference") => return reference::run(&args[1..]),
+        Some("schema") => return schema::run(&args[1..]),
         Some("spec-diff") => spec_diff(&args[1..]),
         Some("spec-report") => report::run(&args[1..]),
         Some("spec-pin") => pin::run(&args[1..]),

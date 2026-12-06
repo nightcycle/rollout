@@ -109,7 +109,8 @@ fn the_shape_is_a_report_on_the_revisions_of_each_config() {
             sort: Some("/time".to_owned()),
             show: 5,
             pages: DEFAULT_OBSERVED_PAGES,
-            newest_first: true
+            newest_first: true,
+            on_request: false
         })
     );
 }
@@ -733,6 +734,7 @@ fn the_contract_finds_a_sort_pointer_the_response_does_not_have() {
         show: 5,
         pages: 3,
         newest_first: false,
+        on_request: false,
     });
     let problems = validate(&definition, &Spec::embedded().unwrap());
     assert_eq!(problems.len(), 1, "{problems:?}");

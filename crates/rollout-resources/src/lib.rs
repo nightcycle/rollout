@@ -16,17 +16,19 @@ mod member;
 mod observe;
 mod plan;
 mod required;
+mod schema;
 mod writes;
 
-pub use builtin::{builtin, builtin_definition, builtin_with_patches};
+pub use builtin::{builtin, builtin_definition, builtin_description, builtin_with_patches};
 pub use contract::{ContractProblem, validate, validate_blocked_by};
 pub use definition::{
     AbsentOnlyIf, AsList, BlockedBy, CharClass, ConfirmEmpty, DEFAULT_OBSERVED_PAGES, Definition,
     DefinitionError, DraftCompare, EnumValue, FixedLabel, GoneWhen, Grade, IdPart, ImportSource,
     KeptWinner, LabelRule, ListDef, ListId, MembersNeed, Money, ObservedDef, OffsetPage, OnePage,
-    PageDef, ParamValue, PropertyDef, PropertyKind, Publishes, ReadRef, ScopeDef, SourceDef,
-    Translate, Unlisted, ValueRule, Verified, WriteGuard, filtered_by_list,
-    filters_the_project_sets, list_filters_resolve, list_item_matches, unlisted_values,
+    PageDef, ParamValue, PropertyDef, PropertyKind, Publishes, ReadRef, Refusal, RefusalSource,
+    ScopeDef, SourceDef, Translate, Unlisted, ValueRule, Verified, WriteGuard, filtered_by_list,
+    filters_the_project_sets, list_filters_resolve, list_item_left_out, list_item_matches,
+    unlisted_values,
 };
 pub use desired::{
     Difference, add_only_extra, canonical_uuid, check_desired, compare, hollow_members,
@@ -53,12 +55,13 @@ pub use observe::{
 };
 pub use plan::{
     FilePart, NothingToPublishCall, ResetCall, ThenCall, ThenField, WaitCall, WriteBody, WriteCall,
-    call_inputs, carry_held_text, create_carries_nothing, finish_then, fresh_reads,
-    goes_out_unsaved, held_value, plan_create, plan_order, plan_remove, plan_update,
+    call_inputs, carry_held_text, create_carries_nothing, file_extension_problem, finish_then,
+    fresh_reads, goes_out_unsaved, held_value, plan_create, plan_order, plan_remove, plan_update,
     plan_update_target, reported_failure, sent_with, then_reads, translate_entry, translate_label,
     update_targets, update_targets_in, wire_value, written_together,
 };
 pub use required::{MissingField, missing_required};
+pub use schema::{CookieFacts, fragment_schemas, project_schema, render_schema, write_targets};
 pub use writes::{
     Approval, BodyKind, Done, FixedValue, NothingToPublish, OrderDef, RemovalWarning, RemoveDef,
     ResetDef, TargetDef, ThenDef, UnknownWhen, WaitDef, WriteRef,
@@ -135,6 +138,8 @@ mod round52_tests;
 #[cfg(test)]
 mod round53_tests;
 #[cfg(test)]
+mod round62_tests;
+#[cfg(test)]
 mod scheduled_tests;
 #[cfg(test)]
 mod sealed_tests;
@@ -207,7 +212,11 @@ mod kinds_plugin_tests;
 #[cfg(test)]
 mod kinds_report_fields_tests;
 #[cfg(test)]
+mod kinds_report_kinds_tests;
+#[cfg(test)]
 mod kinds_store_product_tests;
+#[cfg(test)]
+mod kinds_translation_report_tests;
 #[cfg(test)]
 mod kinds_translator_tests;
 #[cfg(test)]
@@ -224,5 +233,11 @@ mod round43_tests;
 mod round44_tests;
 #[cfg(test)]
 mod round46_tests;
+#[cfg(test)]
+mod round59_tests;
+#[cfg(test)]
+mod schema_tests;
+#[cfg(test)]
+mod schema_validator;
 #[cfg(test)]
 mod upload_wait_tests;

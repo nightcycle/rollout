@@ -257,6 +257,14 @@ fn lifecycle(definition: &Definition, comments: &Comments) -> Result<String, Str
     // A report: read for each item of the parent, shown by the plan and import, bound by import, never written.
     if let Some(observed) = &definition.observed {
         let parent = definition.parent.as_deref().unwrap_or("item");
+        if observed.on_request {
+            return Ok(format!(
+                "`rollout plan` and `rollout import` read these only when the project asks: when the top-level `observe` list in `rollout.yml` names `{section}`. Without that they are not read and not shown, and nothing is said of them. When asked, they list the {parent}'s items and show the first {show} with a count. `rollout import` binds only the ones shown in state (it lets go of the others), so that `rollout outputs` lists them, and writes none of them to `rollout.yml`.
+rollout never creates, changes or removes one.",
+                section = coverage::section(definition),
+                show = observed.show,
+            ));
+        }
         let order = observed
             .sort
             .as_ref()
@@ -540,6 +548,55 @@ fn notes(
     if let Some(rule) = &property.check {
         notes.push(rule_note(rule));
     }
+    if let PropertyKind::File { content_types, .. } = &property.kind
+        && !content_types.is_empty()
+    {
+        let accepted: Vec<String> = content_types
+            .iter()
+            .map(|(extension, content_type)| {
+                format!(
+                    "{} as {}",
+                    code(&format!(".{extension}")),
+                    code(content_type)
+                )
+            })
+            .collect();
+        notes.push(format!(
+            "accepts only these file extensions, each sent with the content type shown, and the plan refuses a file with another: {}",
+            accepted.join(", ")
+        ));
+    }
+    for refusal in &property.refused_when {
+        let which = match (refusal.is_not, refusal.is.len()) {
+            (true, 1) => "is not",
+            (true, _) => "is none of",
+            (false, _) => "is",
+        };
+        let names: Vec<String> = refusal.is.iter().map(|name| code(name)).collect();
+        let mut scope = String::new();
+        if let Some(value) = &refusal.value {
+            scope.push_str(&format!(" the value {}", code(value)));
+        }
+        if refusal.updates_only {
+            scope.push_str(if scope.is_empty() {
+                " an update"
+            } else {
+                ", as an update"
+            });
+        }
+        let what = if scope.is_empty() {
+            "a write".to_owned()
+        } else {
+            scope.trim_start().to_owned()
+        };
+        notes.push(format!(
+            "the plan refuses {what} while {} {which} {}: {} ({})",
+            code(&refusal.property),
+            join_and(&names),
+            refusal.reason,
+            refusal.source.describe()
+        ));
+    }
     if property.scheduled.is_some() {
         notes.push("Roblox may apply a change later: a value it has queued is no change, and the plan says when it takes effect".to_owned());
     }
@@ -668,9 +725,16 @@ fn sample(property: &PropertyDef) -> Result<Value, String> {
         PropertyKind::Flags { members } => {
             json!([members.first().ok_or("A flags property has no members")?.0])
         }
-        PropertyKind::File { extension, .. } => json!(format!(
+        PropertyKind::File {
+            extension,
+            content_types,
+            ..
+        } => json!(format!(
             "assets/example.{}",
-            extension.as_deref().unwrap_or("bin")
+            extension
+                .as_deref()
+                .or_else(|| content_types.first().map(|(e, _)| e.as_str()))
+                .unwrap_or("bin")
         )),
         PropertyKind::Json
             if property.add_only || property.default.as_ref().is_some_and(Value::is_array) =>
@@ -683,6 +747,20 @@ fn sample(property: &PropertyDef) -> Result<Value, String> {
 }
 
 fn example(definition: &Definition, comments: &Comments) -> Result<String, String> {
+    // Nothing of a report is written, so there is no example of one to write; one read on request says how to ask.
+    if definition
+        .observed
+        .as_ref()
+        .is_some_and(|observed| observed.on_request)
+    {
+        return Ok(format!(
+            "# {section} is reported and never written: leave it out as a section.
+# To have it read, name it in a list at the top of rollout.yml:
+observe: [{section}]
+",
+            section = coverage::section(definition)
+        ));
+    }
     // Nothing of a report is written, so there is no example of one to write.
     if definition.observed.is_some() {
         return Ok(format!(

@@ -152,7 +152,14 @@ pub(crate) async fn build_context<T: Transport, C: Clock>(
         section_includes,
     } = fragments;
     notes.extend(others.note());
-    let sections = resolved.resolved_sections(&environment);
+    // From here the context holds the environment of the resolved project: its overrides have each `$json` replaced
+    // by what its file holds, and everything that plans, applies or reports reads them so. Import's write-back reads
+    // the overrides as `rollout.yml` writes them from the project it loaded, not from here.
+    let environment = resolved
+        .environment(&environment.name)
+        .cloned()
+        .unwrap_or(environment);
+    let sections = resolved.resolved_sections(&environment.name);
     let other_tables = others.tables;
     let unknown_tables = others.unknown;
 
@@ -246,14 +253,15 @@ pub(crate) fn resolve_fragments(
 }
 
 /// As [`resolve_fragments`], for a command that has not loaded the definitions: they are loaded
-/// only when the project has an `$include`, since they say which files a fragment may be. A project
-/// with none is read as it is, with no overlay read for it.
+/// only when the project has an `$include` or a `$json`, since they say which files a fragment may be
+/// and which properties may take a value from a file. A project with neither is read as it is, with
+/// no overlay read for it.
 pub(crate) fn resolve_fragments_lazily(
     dir: &Path,
     project: &Project,
     lookup: &dyn Fn(&str) -> Option<String>,
 ) -> Result<ResolvedProject, String> {
-    if !project.has_includes() {
+    if !project.has_includes() && !project.has_json_files() {
         return resolve_fragments(dir, project, &[], lookup);
     }
     let patches = dir.join("patches");

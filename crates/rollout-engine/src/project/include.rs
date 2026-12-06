@@ -23,6 +23,11 @@ use super::{
     yaml_mapping_to_json_map,
 };
 
+mod json_file;
+
+pub use json_file::JSON_KEY;
+use json_file::{JsonFiles, has_json_key};
+
 /// The key that names a fragment, under a section or under a label.
 pub const INCLUDE_KEY: &str = "$include";
 
@@ -55,6 +60,13 @@ pub trait ProjectFiles {
 
     /// The text of the file at `path`.
     fn read(&self, path: &str) -> Result<String, String>;
+
+    /// The bytes of the file at `path`, for a file that must be told apart when it is not text (a
+    /// `$json` file: see [`json_file`]). A fragment is read as text by [`ProjectFiles::read`]. The
+    /// default gives the bytes of the text, so a source that holds only text need not say more.
+    fn read_bytes(&self, path: &str) -> Result<Vec<u8>, String> {
+        self.read(path).map(String::into_bytes)
+    }
 }
 
 /// The project folder on disk.
@@ -145,6 +157,10 @@ impl ProjectFiles for DiskFiles {
 
     fn read(&self, path: &str) -> Result<String, String> {
         std::fs::read_to_string(self.at(path)).map_err(|error| error.to_string())
+    }
+
+    fn read_bytes(&self, path: &str) -> Result<Vec<u8>, String> {
+        std::fs::read(self.at(path)).map_err(|error| error.to_string())
     }
 }
 
@@ -390,6 +406,19 @@ impl Project {
             .any(|section| section.as_object().is_some_and(has_include_position))
     }
 
+    /// Whether a key `$json` is written anywhere in the sections or in an environment's overrides.
+    /// It may be a `json` property's own data, which is no `$json`; resolving the project then
+    /// finds that it names no file. A project that has none is resolved as it is.
+    pub fn has_json_files(&self) -> bool {
+        self.sections.values().any(has_json_key)
+            || self.environments.iter().any(|environment| {
+                environment
+                    .overrides
+                    .as_ref()
+                    .is_some_and(|overrides| overrides.values().any(has_json_key))
+            })
+    }
+
     /// Read every `$include` of the project and build the project they make: the same project,
     /// but with each `$include` replaced by the resources it names. `definitions` say which
     /// sections and kinds the files can hold; `files` is where they are read from, and `lookup`
@@ -404,7 +433,7 @@ impl Project {
         files: &dyn ProjectFiles,
         lookup: &dyn Fn(&str) -> Option<String>,
     ) -> Result<ResolvedProject, ProjectError> {
-        if !self.has_includes() {
+        if !self.has_includes() && !self.has_json_files() {
             return Ok(ResolvedProject {
                 project: self.clone(),
                 origins: Origins::default(),
@@ -419,28 +448,44 @@ impl Project {
             planned.push(plan_section(key, section, definitions, lookup)?);
         }
 
-        // Then the files are read, in the order of the sections.
+        // Then the files are read, in the order of the sections. A `$json` is read where the
+        // resource that holds it is read, so that what a file holds is taken as it is and is not
+        // looked at for a `$json` again.
         let reader = Reader { files, definitions };
+        let json = JsonFiles {
+            reader: &reader,
+            lookup,
+        };
         let mut sections = Map::new();
         let mut origins = Origins::default();
         let mut said = Said::default();
         for ((key, section), plan) in self.sections.iter().zip(planned) {
             let Some(plan) = plan else {
-                sections.insert(key.clone(), section.clone());
+                let mut section = section.clone();
+                json.resolve_section(key, &mut section, "")?;
+                sections.insert(key.clone(), section);
                 continue;
             };
-            let built = reader.read_section(key, &plan, &mut said)?;
+            let built = reader.read_section(key, &plan, &mut said, &json)?;
             for (address, origin) in built.origins {
                 origins.fragments.insert(address, origin);
             }
             sections.insert(key.clone(), built.section);
         }
+        let mut environments = self.environments.clone();
+        for environment in &mut environments {
+            let name = environment.name.clone();
+            if let Some(overrides) = &mut environment.overrides {
+                json.resolve_overrides(&name, overrides)?;
+            }
+        }
 
         Ok(ResolvedProject {
             project: Project {
-                environments: self.environments.clone(),
+                environments,
                 auth: self.auth,
                 state: self.state,
+                observe: self.observe.clone(),
                 sections,
             },
             origins,
@@ -1175,6 +1220,7 @@ impl Reader<'_> {
         key: &str,
         plan: &SectionPlan<'_>,
         said: &mut Said,
+        json: &JsonFiles<'_>,
     ) -> Result<Built, ProjectError> {
         match plan {
             SectionPlan::Singleton(definition, include) => {
@@ -1183,6 +1229,7 @@ impl Reader<'_> {
                 let mut value =
                     Value::Object(self.read_body(&path, &include.location, Shape::Resource)?);
                 rebase_files(definition, &mut value, folder_of(&path));
+                json.resolve_resource(definition, &mut value, key, folder_of(&path))?;
                 Ok(Built {
                     section: value,
                     origins: vec![(
@@ -1198,11 +1245,20 @@ impl Reader<'_> {
                 let mut made = Vec::new();
                 for slot in slots {
                     match slot {
-                        Slot::Label(label, value) => made.push(Made {
-                            label: label.clone(),
-                            value: value.clone(),
-                            from: None,
-                        }),
+                        Slot::Label(label, value) => {
+                            let mut value = value.clone();
+                            json.resolve_resource(
+                                definition,
+                                &mut value,
+                                &format!("{key}.{label}"),
+                                "",
+                            )?;
+                            made.push(Made {
+                                label: label.clone(),
+                                value,
+                                from: None,
+                            });
+                        }
                         Slot::Fragment(label, include) => {
                             let address = format!("{key}.{label}");
                             let path = self.one_file(include, &address)?;
@@ -1213,6 +1269,12 @@ impl Reader<'_> {
                                 Shape::Resource,
                             )?);
                             rebase_files(definition, &mut value, folder_of(&path));
+                            json.resolve_resource(
+                                definition,
+                                &mut value,
+                                &address,
+                                folder_of(&path),
+                            )?;
                             made.push(Made {
                                 label: label.clone(),
                                 value,
@@ -1225,7 +1287,12 @@ impl Reader<'_> {
                         Slot::Files(includes) => {
                             for include in includes {
                                 for path in self.files_of(include, key, said)? {
-                                    made.extend(self.read_labels(&path, include, definition, key)?);
+                                    made.extend(self.read_labels(
+                                        &path,
+                                        include,
+                                        (definition, key),
+                                        json,
+                                    )?);
                                 }
                             }
                         }
@@ -1255,8 +1322,8 @@ impl Reader<'_> {
         &self,
         path: &str,
         include: &Include,
-        definition: &Definition,
-        key: &str,
+        (definition, key): (&Definition, &str),
+        json: &JsonFiles<'_>,
     ) -> Result<Vec<Made>, ProjectError> {
         let (name, held) = self.check_name(path, include, definition, Position::Section, key)?;
         let shape = match held {
@@ -1271,6 +1338,7 @@ impl Reader<'_> {
                     .map_err(|message| invalid(&include.location, message))?;
                 let mut value = Value::Object(body);
                 rebase_files(definition, &mut value, folder);
+                json.resolve_resource(definition, &mut value, &format!("{key}.{label}"), folder)?;
                 Ok(vec![Made {
                     label,
                     value,
@@ -1296,6 +1364,12 @@ impl Reader<'_> {
                         ));
                     }
                     rebase_files(definition, &mut value, folder);
+                    json.resolve_resource(
+                        definition,
+                        &mut value,
+                        &format!("{key}.{label}"),
+                        folder,
+                    )?;
                     made.push(Made {
                         label,
                         value,

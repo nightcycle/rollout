@@ -1,0 +1,99 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "<name>.places.yml",
+  "description": "A place within the experience. Several resources: a map from label to properties, as it is written under `places` in rollout.yml.",
+  "type": [
+    "object",
+    "null"
+  ],
+  "additionalProperties": {
+    "type": [
+      "object",
+      "null"
+    ],
+    "properties": {
+      "name": {
+        "description": "string.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "description": {
+        "description": "string.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "maxPlayers": {
+        "description": "integer.",
+        "type": [
+          "integer",
+          "null"
+        ]
+      },
+      "serverFill": {
+        "description": "enum: robloxOptimized, maximum, reservedSlots. 🍪 needs a cookie to read. 🍪 needs a cookie to write.",
+        "anyOf": [
+          {
+            "enum": [
+              "robloxOptimized",
+              "maximum",
+              "reservedSlots"
+            ]
+          },
+          {
+            "type": "string",
+            "pattern": "^[rR][oO][bB][lL][oO][xX][oO][pP][tT][iI][mM][iI][zZ][eE][dD]$|^[mM][aA][xX][iI][mM][uU][mM]$|^[rR][eE][sS][eE][rR][vV][eE][dD][sS][lL][oO][tT][sS]$"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "reservedSlots": {
+        "description": "integer. 🍪 needs a cookie to read. 🍪 needs a cookie to write.",
+        "type": [
+          "integer",
+          "null"
+        ]
+      },
+      "allowCopying": {
+        "description": "boolean. 🍪 needs a cookie to read. 🍪 needs a cookie to write.",
+        "type": [
+          "boolean",
+          "null"
+        ]
+      },
+      "file": {
+        "description": "file (a path, relative to the project folder), extension rbxl.",
+        "type": "string",
+        "pattern": "\\S"
+      },
+      "scoringConfiguration": {
+        "description": "string.",
+        "type": [
+          "string",
+          "null"
+        ]
+      }
+    },
+    "additionalProperties": false
+  },
+  "definitions": {
+    "jsonFile": {
+      "description": "$json: the path of a JSON file that holds this property's whole value (relative to the folder of the file that names it, written with /, where ${NAME} and ${NAME:-text} read an environment variable). $json is then the only key.",
+      "type": "object",
+      "properties": {
+        "$json": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "$json"
+      ],
+      "additionalProperties": false
+    }
+  }
+}

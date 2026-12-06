@@ -49,9 +49,34 @@ pub struct WriteCall {
     pub failed: Option<String>,
     /// As `TargetDef::judged_by_read`.
     pub judged_by_read: bool,
+    /// For each file property this call writes that says which extensions it accepts (`content-types`): the property
+    /// and its extension-to-content-type map. A file of a property listed here is sent with the type the map gives
+    /// its extension, and with none else; any other property's file keeps the type its extension usually has.
+    pub content_types: Vec<(String, Vec<(String, String)>)>,
 }
 
 impl WriteCall {
+    /// The content type to send for `property`'s file `file_name`: `Ok(None)` when the property names no types, and
+    /// `Err` (the accepted extensions) when it does and the file's extension is not among them.
+    pub fn content_type_of(
+        &self,
+        property: &str,
+        file_name: &str,
+    ) -> Result<Option<String>, String> {
+        let Some((_, accepted)) = self.content_types.iter().find(|(p, _)| p == property) else {
+            return Ok(None);
+        };
+        let extension = std::path::Path::new(file_name)
+            .extension()
+            .and_then(std::ffi::OsStr::to_str)
+            .map(str::to_ascii_lowercase)
+            .unwrap_or_default();
+        match accepted.iter().find(|(e, _)| *e == extension) {
+            Some((_, content_type)) => Ok(Some(content_type.clone())),
+            None => Err(accepted_extensions(accepted)),
+        }
+    }
+
     /// Put the key `$idempotency` stands for at the field the call set aside for it. `Err` when the
     /// call has no such field, or its body is not JSON.
     pub fn set_idempotency_key(&mut self, key: &str) -> Result<(), String> {
@@ -177,6 +202,7 @@ impl ThenCall {
             failed: None,
             judged_by_read: false,
             masked: false,
+            content_types: Vec::new(),
         })
     }
 }
@@ -1337,7 +1363,55 @@ fn build_call(
         failed: target.failed.clone(),
         judged_by_read: target.judged_by_read,
         masked: target.mask.is_some(),
+        content_types: entries
+            .iter()
+            .filter_map(|e| match &e.definition.kind {
+                PropertyKind::File { content_types, .. } if !content_types.is_empty() => {
+                    Some((e.property.to_owned(), content_types.clone()))
+                }
+                _ => None,
+            })
+            .collect(),
     })
+}
+
+/// The extensions a `content-types` map accepts, as a sentence part: `.rbxm, .rbxmx and .fbx`.
+fn accepted_extensions(accepted: &[(String, String)]) -> String {
+    let names: Vec<String> = accepted.iter().map(|(e, _)| format!(".{e}")).collect();
+    match names.split_last() {
+        Some((last, rest)) if !rest.is_empty() => format!("{} and {last}", rest.join(", ")),
+        Some((last, _)) => last.clone(),
+        None => String::new(),
+    }
+}
+
+/// What is wrong with a project file for a property that says which extensions it accepts (`content-types`): the file's
+/// extension, ignoring case, is not one of them. `None` for a property that says nothing, and for one that is not a
+/// file. A project that has such a file is refused before anything is sent.
+pub fn file_extension_problem(property: &PropertyDef, path: &str) -> Option<String> {
+    let PropertyKind::File { content_types, .. } = &property.kind else {
+        return None;
+    };
+    if content_types.is_empty() {
+        return None;
+    }
+    let extension = std::path::Path::new(path)
+        .extension()
+        .and_then(std::ffi::OsStr::to_str)
+        .map(str::to_ascii_lowercase)
+        .unwrap_or_default();
+    if content_types.iter().any(|(e, _)| *e == extension) {
+        return None;
+    }
+    let shown = if extension.is_empty() {
+        "has no extension".to_owned()
+    } else {
+        format!("has the extension .{extension}")
+    };
+    Some(format!(
+        "{path} {shown}, and Roblox accepts only {} for this file",
+        accepted_extensions(content_types)
+    ))
 }
 
 fn is_late(value: &ParamValue) -> bool {
@@ -1573,6 +1647,7 @@ pub fn finish_then(
         failed: then.failed.clone(),
         judged_by_read: false,
         masked: false,
+        content_types: Vec::new(),
     })
 }
 
@@ -1916,6 +1991,7 @@ pub fn plan_order(
         failed: order.failed.clone(),
         judged_by_read: false,
         masked: false,
+        content_types: Vec::new(),
     }))
 }
 

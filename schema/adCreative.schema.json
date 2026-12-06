@@ -1,0 +1,47 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "<name>.adCreative.yml",
+  "description": "An image asset registered as a creative for the experience's ads, in the ads account's library. One resource, as it is written under a label in rollout.yml.",
+  "type": [
+    "object",
+    "null"
+  ],
+  "properties": {
+    "assetName": {
+      "description": "string. Read-only: rollout cannot write it; leave it out.",
+      "not": {}
+    },
+    "moderationStatus": {
+      "description": "enum: pendingReview, approved, rejected. Read-only: rollout cannot write it; leave it out.",
+      "not": {}
+    },
+    "width": {
+      "description": "integer. Read-only: rollout cannot write it; leave it out.",
+      "not": {}
+    },
+    "height": {
+      "description": "integer. Read-only: rollout cannot write it; leave it out.",
+      "not": {}
+    },
+    "source": {
+      "description": "enum: upload, inHouseGenAi. Read-only: rollout cannot write it; leave it out.",
+      "not": {}
+    }
+  },
+  "additionalProperties": false,
+  "definitions": {
+    "jsonFile": {
+      "description": "$json: the path of a JSON file that holds this property's whole value (relative to the folder of the file that names it, written with /, where ${NAME} and ${NAME:-text} read an environment variable). $json is then the only key.",
+      "type": "object",
+      "properties": {
+        "$json": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "$json"
+      ],
+      "additionalProperties": false
+    }
+  }
+}

@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 
 use clap::Args;
 use rollout_client::Credentials;
-use rollout_engine::import::{AdditionalImport, import_overrides, is_additional_import};
+use rollout_engine::import::{AdditionalImport, import_overrides_over, is_additional_import};
 use rollout_engine::{
     AuthMode, ChosenFragment, Environment, ImportInput, ImportOptions, ImportResult, ImportedFile,
     LockSeen, Placed, Project, SectionInclude, Staging, apply_to_state, import_staged, leaves_for,
@@ -176,10 +176,17 @@ async fn run_inner<T: Transport, C: Clock>(
         .map_err(|error| error.to_string())?;
         // What differs goes into the environment's overrides, in `rollout.yml`, which apply on top of
         // a resource by its address whichever file it came from.
-        let update = import_overrides(
+        // The update starts from the overrides as they are written, so that one that names a `$json`
+        // file keeps its map: import never writes a value in its place, as it writes none into a file.
+        let written_overrides = project
+            .environments
+            .iter()
+            .find(|candidate| candidate.name == context.environment.name)
+            .and_then(|candidate| candidate.overrides.clone());
+        let update = import_overrides_over(
             &context.definitions,
             &context.resolved,
-            &context.environment,
+            (&context.environment, written_overrides.as_ref()),
             &result,
         );
         if !update.written.is_empty()
@@ -324,10 +331,24 @@ async fn run_inner<T: Transport, C: Clock>(
         let _ = writeln!(err, "note: {note}");
     }
 
+    // A kind read on request that the project did not ask for was not read, and is not said. The import has been
+    // through the project's `observe` already: a name it refused stopped it before here.
+    let asked = rollout_engine::observe_requests(&context.definitions, Some(&context.sections))
+        .unwrap_or_default();
+    let said: Vec<Definition> = context
+        .definitions
+        .iter()
+        .filter(|definition| {
+            definition.observed.is_none()
+                || rollout_engine::is_observed_now(definition, &asked)
+                || let_go_of_any(&result, definition)
+        })
+        .cloned()
+        .collect();
     print_report_for(
         &Report {
             environment: &context.environment,
-            definitions: &context.definitions,
+            definitions: &said,
             result: &result,
             added: added.len(),
             yml_written: write_yml,
@@ -519,6 +540,29 @@ fn write_bytes_atomically(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     })
 }
 
+/// The line import puts first in the `rollout.yml` it writes ("Editor support" in `docs/guide/project-file.md`). Import
+/// writes the file from data, so every comment of the old one is dropped; the schema line is the one comment that
+/// keeps the editor checking the file, so it is kept. A file that starts with such a line (after a byte-order mark,
+/// when it has one) keeps that line's text; a file that does not gets none; a new file gets the line `rollout init`
+/// writes. The line is written as import writes everything else: UTF-8 with no byte-order mark, and the line ends in
+/// `\n` whatever ended it before (`\r\n` included).
+fn schema_line_for(before: Option<&[u8]>) -> String {
+    let Some(before) = before else {
+        return crate::init::SCHEMA_LINE.to_owned();
+    };
+    let before = before.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(before);
+    let end = before
+        .iter()
+        .position(|byte| *byte == b'\n')
+        .unwrap_or(before.len());
+    match std::str::from_utf8(&before[..end]) {
+        Ok(line) if line.starts_with("# yaml-language-server:") => {
+            format!("{}\n", line.strip_suffix('\r').unwrap_or(line))
+        }
+        _ => String::new(),
+    }
+}
+
 /// Put `rollout.yml` back as import read it: its bytes, or no file when there was none.
 fn restore_yml(path: &Path, before: Option<&[u8]>) -> std::io::Result<()> {
     match before {
@@ -552,7 +596,8 @@ async fn write_under_the_lock<T: Transport, C: Clock>(
     // The text is made before anything is moved, so that a project that cannot be written stops
     // before it has changed a thing.
     let text = if writes.write_yml {
-        Some(writes.project.to_yaml_string().map_err(|e| e.to_string())?)
+        let body = writes.project.to_yaml_string().map_err(|e| e.to_string())?;
+        Some(format!("{}{body}", schema_line_for(writes.yml_before)))
     } else {
         None
     };
@@ -683,6 +728,7 @@ fn resolve_project(
             environments: vec![environment.clone()],
             auth: AuthMode::default(),
             state: Default::default(),
+            observe: Vec::new(),
             sections: Map::new(),
         };
         return Ok((project, environment, true, true));
@@ -914,6 +960,19 @@ struct Report<'a> {
     yml_written: bool,
 }
 
+/// Whether the import let go of any binding of the kind: said for a kind read on request that the project does not ask
+/// for, which is otherwise left out of the report.
+fn let_go_of_any(result: &ImportResult, definition: &Definition) -> bool {
+    let prefix = format!(
+        "{}.",
+        definition.section.as_deref().unwrap_or(&definition.kind)
+    );
+    result
+        .unbound
+        .iter()
+        .any(|address| address.starts_with(&prefix))
+}
+
 fn plural(count: usize, one: &str, many: &str) -> String {
     if count == 1 {
         format!("{count} {one}")
@@ -998,6 +1057,18 @@ fn print_report_for(
                 .iter()
                 .filter(|address| address.starts_with(&prefix))
                 .count();
+            // A kind read on request that the project did not ask for was not read: one line, only if it let go.
+            if dropped > 0
+                && definition.observed.as_ref().is_some_and(|o| o.on_request)
+                && !result.observed.iter().any(|o| o.section == section)
+            {
+                let _ = writeln!(
+                    out,
+                    "{section}: not asked for in observe; let go of {}",
+                    plural(dropped, "binding", "bindings")
+                );
+                continue;
+            }
             let dropped = if dropped == 0 {
                 String::new()
             } else {

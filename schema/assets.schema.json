@@ -1,0 +1,218 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "<name>.assets.yml",
+  "description": "An asset a developer uploads: an image, audio, model or the like, owned by a user or a group. Several resources: a map from label to properties, as it is written under `assets` in rollout.yml.",
+  "type": [
+    "object",
+    "null"
+  ],
+  "additionalProperties": {
+    "type": [
+      "object",
+      "null"
+    ],
+    "properties": {
+      "type": {
+        "description": "enum: image, tshirt, audio, mesh, lua, html, text, hat, place, model, shirt, pants, decal, avatar, head, face, gear, badge, groupEmblem, animation, arms, legs, torso, rightArm, leftArm, leftLeg, rightLeg, package, youtubeVideo, gamePass, app, code, plugin, solidModel, meshPart, hairAccessory, faceAccessory, neckAccessory, shoulderAccessory, frontAccessory, backAccessory, waistAccessory, climbAnimation, deathAnimation, fallAnimation, idleAnimation, jumpAnimation, runAnimation, swimAnimation, walkAnimation, poseAnimation, localizationTableManifest, localizationTableTranslation, emoteAnimation, video, texturePack, tshirtAccessory, shirtAccessory, pantsAccessory, jacketAccessory, sweaterAccessory, shortsAccessory, leftShoeAccessory, rightShoeAccessory, dressSkirtAccessory, fontFamily, fontFace, meshHiddenSurfaceRemoval, eyebrowAccessory, eyelashAccessory, moodAnimation, dynamicHead, codeSnippet, adsVideo, otaUpdate, screenshot, runtimePropertySet, storePreviewVideo, gamePreviewVideo, creatorExperienceConfig, faceMakeup, lipMakeup, eyeMakeup, voxelFragment, avatarBackground, textDocument, post, animatedImage, computeFunction, voice.",
+        "anyOf": [
+          {
+            "enum": [
+              "image",
+              "tshirt",
+              "audio",
+              "mesh",
+              "lua",
+              "html",
+              "text",
+              "hat",
+              "place",
+              "model",
+              "shirt",
+              "pants",
+              "decal",
+              "avatar",
+              "head",
+              "face",
+              "gear",
+              "badge",
+              "groupEmblem",
+              "animation",
+              "arms",
+              "legs",
+              "torso",
+              "rightArm",
+              "leftArm",
+              "leftLeg",
+              "rightLeg",
+              "package",
+              "youtubeVideo",
+              "gamePass",
+              "app",
+              "code",
+              "plugin",
+              "solidModel",
+              "meshPart",
+              "hairAccessory",
+              "faceAccessory",
+              "neckAccessory",
+              "shoulderAccessory",
+              "frontAccessory",
+              "backAccessory",
+              "waistAccessory",
+              "climbAnimation",
+              "deathAnimation",
+              "fallAnimation",
+              "idleAnimation",
+              "jumpAnimation",
+              "runAnimation",
+              "swimAnimation",
+              "walkAnimation",
+              "poseAnimation",
+              "localizationTableManifest",
+              "localizationTableTranslation",
+              "emoteAnimation",
+              "video",
+              "texturePack",
+              "tshirtAccessory",
+              "shirtAccessory",
+              "pantsAccessory",
+              "jacketAccessory",
+              "sweaterAccessory",
+              "shortsAccessory",
+              "leftShoeAccessory",
+              "rightShoeAccessory",
+              "dressSkirtAccessory",
+              "fontFamily",
+              "fontFace",
+              "meshHiddenSurfaceRemoval",
+              "eyebrowAccessory",
+              "eyelashAccessory",
+              "moodAnimation",
+              "dynamicHead",
+              "codeSnippet",
+              "adsVideo",
+              "otaUpdate",
+              "screenshot",
+              "runtimePropertySet",
+              "storePreviewVideo",
+              "gamePreviewVideo",
+              "creatorExperienceConfig",
+              "faceMakeup",
+              "lipMakeup",
+              "eyeMakeup",
+              "voxelFragment",
+              "avatarBackground",
+              "textDocument",
+              "post",
+              "animatedImage",
+              "computeFunction",
+              "voice"
+            ]
+          },
+          {
+            "type": "string",
+            "pattern": "^[iI][mM][aA][gG][eE]$|^[tT][sS][hH][iI][rR][tT]$|^[aA][uU][dD][iI][oO]$|^[mM][eE][sS][hH]$|^[lL][uU][aA]$|^[hH][tT][mM][lL]$|^[tT][eE][xX][tT]$|^[hH][aA][tT]$|^[pP][lL][aA][cC][eE]$|^[mM][oO][dD][eE][lL]$|^[sS][hH][iI][rR][tT]$|^[pP][aA][nN][tT][sS]$|^[dD][eE][cC][aA][lL]$|^[aA][vV][aA][tT][aA][rR]$|^[hH][eE][aA][dD]$|^[fF][aA][cC][eE]$|^[gG][eE][aA][rR]$|^[bB][aA][dD][gG][eE]$|^[gG][rR][oO][uU][pP][eE][mM][bB][lL][eE][mM]$|^[aA][nN][iI][mM][aA][tT][iI][oO][nN]$|^[aA][rR][mM][sS]$|^[lL][eE][gG][sS]$|^[tT][oO][rR][sS][oO]$|^[rR][iI][gG][hH][tT][aA][rR][mM]$|^[lL][eE][fF][tT][aA][rR][mM]$|^[lL][eE][fF][tT][lL][eE][gG]$|^[rR][iI][gG][hH][tT][lL][eE][gG]$|^[pP][aA][cC][kK][aA][gG][eE]$|^[yY][oO][uU][tT][uU][bB][eE][vV][iI][dD][eE][oO]$|^[gG][aA][mM][eE][pP][aA][sS][sS]$|^[aA][pP][pP]$|^[cC][oO][dD][eE]$|^[pP][lL][uU][gG][iI][nN]$|^[sS][oO][lL][iI][dD][mM][oO][dD][eE][lL]$|^[mM][eE][sS][hH][pP][aA][rR][tT]$|^[hH][aA][iI][rR][aA][cC][cC][eE][sS][sS][oO][rR][yY]$|^[fF][aA][cC][eE][aA][cC][cC][eE][sS][sS][oO][rR][yY]$|^[nN][eE][cC][kK][aA][cC][cC][eE][sS][sS][oO][rR][yY]$|^[sS][hH][oO][uU][lL][dD][eE][rR][aA][cC][cC][eE][sS][sS][oO][rR][yY]$|^[fF][rR][oO][nN][tT][aA][cC][cC][eE][sS][sS][oO][rR][yY]$|^[bB][aA][cC][kK][aA][cC][cC][eE][sS][sS][oO][rR][yY]$|^[wW][aA][iI][sS][tT][aA][cC][cC][eE][sS][sS][oO][rR][yY]$|^[cC][lL][iI][mM][bB][aA][nN][iI][mM][aA][tT][iI][oO][nN]$|^[dD][eE][aA][tT][hH][aA][nN][iI][mM][aA][tT][iI][oO][nN]$|^[fF][aA][lL][lL][aA][nN][iI][mM][aA][tT][iI][oO][nN]$|^[iI][dD][lL][eE][aA][nN][iI][mM][aA][tT][iI][oO][nN]$|^[jJ][uU][mM][pP][aA][nN][iI][mM][aA][tT][iI][oO][nN]$|^[rR][uU][nN][aA][nN][iI][mM][aA][tT][iI][oO][nN]$|^[sS][wW][iI][mM][aA][nN][iI][mM][aA][tT][iI][oO][nN]$|^[wW][aA][lL][kK][aA][nN][iI][mM][aA][tT][iI][oO][nN]$|^[pP][oO][sS][eE][aA][nN][iI][mM][aA][tT][iI][oO][nN]$|^[lL][oO][cC][aA][lL][iI][zZ][aA][tT][iI][oO][nN][tT][aA][bB][lL][eE][mM][aA][nN][iI][fF][eE][sS][tT]$|^[lL][oO][cC][aA][lL][iI][zZ][aA][tT][iI][oO][nN][tT][aA][bB][lL][eE][tT][rR][aA][nN][sS][lL][aA][tT][iI][oO][nN]$|^[eE][mM][oO][tT][eE][aA][nN][iI][mM][aA][tT][iI][oO][nN]$|^[vV][iI][dD][eE][oO]$|^[tT][eE][xX][tT][uU][rR][eE][pP][aA][cC][kK]$|^[tT][sS][hH][iI][rR][tT][aA][cC][cC][eE][sS][sS][oO][rR][yY]$|^[sS][hH][iI][rR][tT][aA][cC][cC][eE][sS][sS][oO][rR][yY]$|^[pP][aA][nN][tT][sS][aA][cC][cC][eE][sS][sS][oO][rR][yY]$|^[jJ][aA][cC][kK][eE][tT][aA][cC][cC][eE][sS][sS][oO][rR][yY]$|^[sS][wW][eE][aA][tT][eE][rR][aA][cC][cC][eE][sS][sS][oO][rR][yY]$|^[sS][hH][oO][rR][tT][sS][aA][cC][cC][eE][sS][sS][oO][rR][yY]$|^[lL][eE][fF][tT][sS][hH][oO][eE][aA][cC][cC][eE][sS][sS][oO][rR][yY]$|^[rR][iI][gG][hH][tT][sS][hH][oO][eE][aA][cC][cC][eE][sS][sS][oO][rR][yY]$|^[dD][rR][eE][sS][sS][sS][kK][iI][rR][tT][aA][cC][cC][eE][sS][sS][oO][rR][yY]$|^[fF][oO][nN][tT][fF][aA][mM][iI][lL][yY]$|^[fF][oO][nN][tT][fF][aA][cC][eE]$|^[mM][eE][sS][hH][hH][iI][dD][dD][eE][nN][sS][uU][rR][fF][aA][cC][eE][rR][eE][mM][oO][vV][aA][lL]$|^[eE][yY][eE][bB][rR][oO][wW][aA][cC][cC][eE][sS][sS][oO][rR][yY]$|^[eE][yY][eE][lL][aA][sS][hH][aA][cC][cC][eE][sS][sS][oO][rR][yY]$|^[mM][oO][oO][dD][aA][nN][iI][mM][aA][tT][iI][oO][nN]$|^[dD][yY][nN][aA][mM][iI][cC][hH][eE][aA][dD]$|^[cC][oO][dD][eE][sS][nN][iI][pP][pP][eE][tT]$|^[aA][dD][sS][vV][iI][dD][eE][oO]$|^[oO][tT][aA][uU][pP][dD][aA][tT][eE]$|^[sS][cC][rR][eE][eE][nN][sS][hH][oO][tT]$|^[rR][uU][nN][tT][iI][mM][eE][pP][rR][oO][pP][eE][rR][tT][yY][sS][eE][tT]$|^[sS][tT][oO][rR][eE][pP][rR][eE][vV][iI][eE][wW][vV][iI][dD][eE][oO]$|^[gG][aA][mM][eE][pP][rR][eE][vV][iI][eE][wW][vV][iI][dD][eE][oO]$|^[cC][rR][eE][aA][tT][oO][rR][eE][xX][pP][eE][rR][iI][eE][nN][cC][eE][cC][oO][nN][fF][iI][gG]$|^[fF][aA][cC][eE][mM][aA][kK][eE][uU][pP]$|^[lL][iI][pP][mM][aA][kK][eE][uU][pP]$|^[eE][yY][eE][mM][aA][kK][eE][uU][pP]$|^[vV][oO][xX][eE][lL][fF][rR][aA][gG][mM][eE][nN][tT]$|^[aA][vV][aA][tT][aA][rR][bB][aA][cC][kK][gG][rR][oO][uU][nN][dD]$|^[tT][eE][xX][tT][dD][oO][cC][uU][mM][eE][nN][tT]$|^[pP][oO][sS][tT]$|^[aA][nN][iI][mM][aA][tT][eE][dD][iI][mM][aA][gG][eE]$|^[cC][oO][mM][pP][uU][tT][eE][fF][uU][nN][cC][tT][iI][oO][nN]$|^[vV][oO][iI][cC][eE]$"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "name": {
+        "description": "string.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "description": {
+        "description": "string.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "creator": {
+        "type": "object",
+        "properties": {
+          "user": {
+            "description": "string.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "group": {
+            "description": "string.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "experience": {
+            "description": "string.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "additionalProperties": false
+      },
+      "file": {
+        "description": "file (a path, relative to the project folder).",
+        "type": "string",
+        "pattern": "\\S"
+      },
+      "state": {
+        "description": "enum: active, archived.",
+        "anyOf": [
+          {
+            "enum": [
+              "active",
+              "archived"
+            ]
+          },
+          {
+            "type": "string",
+            "pattern": "^[aA][cC][tT][iI][vV][eE]$|^[aA][rR][cC][hH][iI][vV][eE][dD]$"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "published": {
+        "description": "boolean.",
+        "type": [
+          "boolean",
+          "null"
+        ]
+      },
+      "moderation": {
+        "description": "enum: reviewing, rejected, approved. Read-only: rollout cannot write it; leave it out.",
+        "not": {}
+      },
+      "revisionTime": {
+        "description": "time (RFC 3339, like 2026-12-20T18:00:00Z). Read-only: rollout cannot write it; leave it out.",
+        "not": {}
+      }
+    },
+    "additionalProperties": false
+  },
+  "definitions": {
+    "jsonFile": {
+      "description": "$json: the path of a JSON file that holds this property's whole value (relative to the folder of the file that names it, written with /, where ${NAME} and ${NAME:-text} read an environment variable). $json is then the only key.",
+      "type": "object",
+      "properties": {
+        "$json": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "$json"
+      ],
+      "additionalProperties": false
+    }
+  }
+}

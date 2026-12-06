@@ -6,9 +6,9 @@ use rollout_spec::{Method, Spec, request_fields, response_fields};
 
 use crate::definition::{
     Definition, IdPart, KEY_ID, ListDef, Money, PIECES_ID, PROPERTY_PLACES, ParamValue,
-    PropertyKind, ReadRef, context_name, create_id_problems, example_label_problem, input_problems,
-    money_name_problems, observed_problems, pieces_problems, starts_as_problems,
-    write_guard_problems,
+    PropertyKind, ReadRef, blocked_writes_problems, content_type_problems, context_name,
+    create_id_problems, example_label_problem, input_problems, money_name_problems,
+    observed_problems, pieces_problems, refusal_problems, starts_as_problems, write_guard_problems,
 };
 use crate::map_fields::{MEMBER, member_fields};
 use crate::member::{ID_SEGMENT, ONLY_SEGMENT, split_id_segment};
@@ -384,6 +384,15 @@ impl Checker<'_> {
         for problem in write_guard_problems(definition) {
             self.problem("bad-guard", &problem.location, problem.message);
         }
+        // The accepted types of a file and the writes Roblox refuses for some value of another property ("Files" and
+        // "A write Roblox refuses for some values of another property" in `docs/13`): loading says the first of
+        // these of a definition made from text; this is for one built another way.
+        for problem in content_type_problems(definition) {
+            self.problem("bad-content-types", &problem.location, problem.message);
+        }
+        for problem in refusal_problems(definition) {
+            self.problem("bad-refusal", &problem.location, problem.message);
+        }
         // What a kind that Roblox refuses to overwrite while another item runs names ("A write that is refused while
         // another item runs" in `docs/13`): its own half, for a definition built another way, and the pointers the
         // draft is judged by, which are in the response of the source's operation.
@@ -441,6 +450,10 @@ impl Checker<'_> {
                         );
                     }
                 }
+            }
+            // Every write is one the guard sees ("A kind whose writes the guard sees" in `docs/13`).
+            for problem in blocked_writes_problems(definition) {
+                self.problem("bad-blocked-by", &problem.location, problem.message);
             }
             if let Some((_, target)) = definition
                 .update

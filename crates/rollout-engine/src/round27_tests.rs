@@ -378,7 +378,7 @@ async fn imported_staging() -> (Project, State, ImportResult) {
         &definitions,
         "200",
         "staging",
-        &project.resolved_sections(&staging),
+        &project.resolved_sections(&staging.name),
     )
     .await;
     let update = import_overrides(&definitions, &project, &staging, &imported);
@@ -401,7 +401,7 @@ async fn a_create_into_a_configuration_this_environment_does_not_list_is_held() 
     let definitions = [definition("customSignal")];
     let (project, state, _) = imported_staging().await;
     let staging = project.environment("staging").unwrap().clone();
-    let sections = project.resolved_sections(&staging);
+    let sections = project.resolved_sections(&staging.name);
 
     let env = Env::new();
     env.lists_configurations("200", staging_configurations());
@@ -431,7 +431,7 @@ async fn a_shared_label_with_no_override_is_not_created_in_another_environments_
     let definitions = [definition("customSignal")];
     let project = Project::from_yaml_str(TWO_CONFIG_PROJECT).unwrap();
     let staging = project.environment("staging").unwrap().clone();
-    let sections = project.resolved_sections(&staging);
+    let sections = project.resolved_sections(&staging.name);
     let env = Env::new();
     env.lists_configurations("200", staging_configurations());
     let applied = run_apply_with(&env, &definitions, "200", &sections, State::new()).await;
@@ -453,7 +453,7 @@ async fn a_create_into_a_configuration_this_environment_lists_is_made() {
         Project::from_yaml_str(&TWO_CONFIG_PROJECT.replace("cfg-prod-casual", "cfg-stage-empty"))
             .unwrap();
     let staging = project.environment("staging").unwrap().clone();
-    let sections = project.resolved_sections(&staging);
+    let sections = project.resolved_sections(&staging.name);
     let env = Env::new();
     env.lists_configurations(
         "200",
@@ -486,7 +486,7 @@ async fn a_removal_and_an_update_in_a_configuration_this_environment_does_not_li
     let definitions = [definition("customSignal")];
     let project = Project::from_yaml_str(TWO_CONFIG_PROJECT).unwrap();
     let staging = project.environment("staging").unwrap().clone();
-    let mut sections = project.resolved_sections(&staging);
+    let mut sections = project.resolved_sections(&staging.name);
     sections.remove("customSignals");
     let mut state = State::new();
     state.bind("customSignals.gone", "cfg-prod-casual/skill");
@@ -508,7 +508,7 @@ async fn a_removal_and_an_update_in_a_configuration_this_environment_does_not_li
     // A bound label whose configuration the list does not have: nothing is sent for it.
     let mut state = State::new();
     state.bind("customSignals.casual", "cfg-prod-casual/skill");
-    let sections = project.resolved_sections(&staging);
+    let sections = project.resolved_sections(&staging.name);
     let env = Env::new();
     env.lists_configurations("200", staging_configurations());
     run_apply_with(&env, &definitions, "200", &sections, state).await;

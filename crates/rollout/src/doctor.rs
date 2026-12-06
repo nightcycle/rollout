@@ -196,7 +196,7 @@ async fn diagnose<T: Transport, C: Clock>(
         None => None,
     };
     let sections = resolved.as_ref().map(|resolved| match environment {
-        Some(environment) => resolved.project.resolved_sections(environment),
+        Some(environment) => resolved.project.resolved_sections(&environment.name),
         None => resolved.project.sections.clone(),
     });
     // No project means no state to check: it is `Local`, which says nothing here.

@@ -2455,7 +2455,7 @@ configs:
         json!({"$include": "x.yml"})
     );
     // Merged as any other value, and nothing in the project is an include to be read.
-    let sections = project.resolved_sections(production);
+    let sections = project.resolved_sections(&production.name);
     assert_eq!(
         sections["configs"]["InExperienceConfig"]["entries"],
         json!({"enabled": true, "$include": "some value"})
@@ -3162,7 +3162,7 @@ experience:
         .resolve_includes(&definitions(), &files, &|_| None)
         .unwrap();
     let environment = found.project.environment("production").unwrap();
-    let sections = found.project.resolved_sections(environment);
+    let sections = found.project.resolved_sections(&environment.name);
     assert_eq!(
         sections["places"],
         json!({"start": {"name": "Forest (live)"}})

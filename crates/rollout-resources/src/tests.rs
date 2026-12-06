@@ -158,7 +158,10 @@ fn parses_the_badge_example_completely() {
     let icon = def.property("icon").unwrap();
     assert_eq!(icon.grade(), Grade::Identity);
     assert_eq!(icon.read[0].pointer, "/iconImageId");
-    let PropertyKind::File { extension, import } = &icon.kind else {
+    let PropertyKind::File {
+        extension, import, ..
+    } = &icon.kind
+    else {
         panic!("not a file");
     };
     assert_eq!(extension.as_deref(), Some("png"));
