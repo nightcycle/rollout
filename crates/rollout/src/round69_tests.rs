@@ -428,6 +428,29 @@ fn the_schema_line_ends_at_every_break_the_reader_accepts() {
     assert_eq!(schema_line_for(Some(&late)), kept);
 }
 
+/// The fifty-fourth reading's finding 1: a line that holds U+FFFD, written as a character in a UTF-8 file, is kept as
+/// it was, as are other characters and trailing spaces. A file of one line with no break is kept whole, as before.
+#[test]
+fn a_schema_line_keeps_every_character_it_holds() {
+    use crate::import::schema_line_for;
+    for line in [
+        "# yaml-language-server: $schema=https://example.invalid/sch\u{FFFD}ma.json",
+        "# yaml-language-server: $schema=https://example.invalid/schéma.json  ",
+        "# yaml-language-server: $schema=x # \u{FFFD} a remark",
+    ] {
+        let text = format!("{line}\nenvironments: {{}}\n");
+        assert_eq!(schema_line_for(Some(text.as_bytes())), format!("{line}\n"));
+    }
+    assert_eq!(
+        schema_line_for(Some(SCHEMA.as_bytes())),
+        format!("{SCHEMA}\n")
+    );
+    // A byte that is not UTF-8 before any break leaves the line incomplete, so none is kept.
+    let mut cut = SCHEMA.as_bytes().to_vec();
+    cut.push(0xC3);
+    assert_eq!(schema_line_for(Some(&cut)), "");
+}
+
 /// A file whose schema line is ended by NEL, LS or PS loads before the import, and after it.
 #[test]
 fn an_import_over_a_schema_line_ended_by_nel_ls_or_ps_writes_a_file_that_loads() {

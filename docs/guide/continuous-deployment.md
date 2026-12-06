@@ -74,7 +74,7 @@ Local state works too. Select it with `state: local`; a project that leaves out 
 state: local
 ```
 
-Commit `.rollout/state/<env>/state.json` and its `history/` folder so a fresh checkout has the bindings. Keep the temporary `lock.json` and the empty `state.lock` out of version control. `rollout init` adds a `.rollout/` rule to `.gitignore` that would hide these files: replace it with the lines under [`.gitignore` with local state](state.md#gitignore-with-local-state). A person at a desk who keeps state local alone leaves that rule as it is.
+Commit `.rollout/state/<env>/state.json` and its `history/` folder so a fresh checkout has the bindings. Keep the temporary `lock.json`, the empty `state.lock` and any `.tmp` file that a run stopped part-way leaves out of version control. `rollout init` adds a `.rollout/` rule to `.gitignore` that would hide these files: replace it with the lines under [`.gitignore` with local state](state.md#gitignore-with-local-state). A person at a desk who keeps state local alone leaves that rule as it is.
 
 A CI runner that starts fresh keeps nothing from one job to the next. With `state: local` and no state folder committed or restored, a job starts with no bindings, and its plan offers to create second copies of the passes, products and badges the first job made. Roblox cannot delete most of those. Local state in CI is safe only where the next job gets the state folder the last one left; where it cannot, keep state in the experience (the default, above).
 

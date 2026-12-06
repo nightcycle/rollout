@@ -75,13 +75,14 @@ The folder is one per environment:
 `rollout init` adds `.env` and `.rollout/` to `.gitignore` (whichever is missing). What to do with the `.rollout/` line depends on how you work:
 
 - **One person at a desk:** keep the line, so the folder stays out of git, and never delete the folder. Back it up if you cannot afford to lose it (see [If state is lost](#if-state-is-lost)).
-- **Continuous deployment, or more than one machine:** commit `.rollout/state/<env>/state.json` and `history/`, and ignore only the lock files. Replace the `.rollout/` line with these lines (see [Commit the local folder](continuous-deployment.md#commit-the-local-folder)):
+- **Continuous deployment, or more than one machine:** commit `.rollout/state/<env>/state.json` and `history/`, and ignore only the lock files and the temporary files a run that was stopped can leave. Replace the `.rollout/` line with these lines (see [Commit the local folder](continuous-deployment.md#commit-the-local-folder)):
 
 ```
 .rollout/*
 !.rollout/state/
 .rollout/state/*/lock.json
 .rollout/state/*/state.lock
+.rollout/state/**/*.tmp
 ```
 
 With either backend, `plan` reads state without writing it; `import` and `apply` save state when needed. `plan`, `import`, `apply`, `outputs` and `rollout state` print where they found it on standard error:

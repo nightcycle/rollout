@@ -554,11 +554,21 @@ pub(crate) fn schema_line_for(before: Option<&[u8]>) -> String {
         return crate::init::SCHEMA_LINE.to_owned();
     };
     let before = before.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(before);
+    // The text up to the first byte that is not UTF-8. The loader refuses such a file, so in practice this is the whole
+    // file; a line that such a byte cuts short is not kept. A U+FFFD written in the file is a character like any other.
+    let (text, whole) = match std::str::from_utf8(before) {
+        Ok(text) => (text, true),
+        Err(error) => (
+            std::str::from_utf8(&before[..error.valid_up_to()]).unwrap_or_default(),
+            false,
+        ),
+    };
     // The line ends where the YAML reader ends it: at CR, LF, NEL (U+0085), LS (U+2028) or PS (U+2029).
-    let text = String::from_utf8_lossy(before);
-    let line = text.split(is_yaml_line_break).next().unwrap_or(&text);
-    // A line that is not UTF-8 is not kept (the lossy reading shows it as U+FFFD).
-    if line.starts_with("# yaml-language-server:") && !line.contains('\u{FFFD}') {
+    let (line, complete) = match text.find(is_yaml_line_break) {
+        Some(end) => (&text[..end], true),
+        None => (text, whole),
+    };
+    if complete && line.starts_with("# yaml-language-server:") {
         format!("{line}\n")
     } else {
         String::new()
