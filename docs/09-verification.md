@@ -2123,6 +2123,25 @@ So no key can make this read, and the cookie can. Until now rollout sent only th
 - **Finding 7:** the project-file guide's table of how an environment is chosen gives doctor plan's row, and has no `check`. `docs/14` §12 still says every property is `documented`; the director's `e281c97` missed it.
 - **The director's choice.** 0.9.0 already changes doctor's exit codes, so findings 2, 3, 5, 6 and 7, the heading's "newest", the `..` path and the label order go into round 75 before the release. The rest are recorded as known limits.
 
+**Round 75 on `dev`** (`ca70ee8`; 2026-12-06). The gate passed (4,995 tests, at 05:50). The worker also ran the `rollout` crate's tests on a detached HEAD (823 passed).
+- Doctor without `ROLLOUT_API_KEY`, and without `--offline`, exits 1 with `"healthy": false`: `Result: ROLLOUT_API_KEY is not set, so nothing that needs it was checked against Roblox: set it, or pass --offline.` A cookie that is set is still checked. With no universe either, one line says both.
+- Doctor with `--env` in a folder with no `rollout.yml` stops with `check`'s error, `--env requires a project with that environment`, and exits 1, `--offline` included.
+- Init's next line ends with the command: `Next: set ROLLOUT_API_KEY, then run: rollout doctor --env production`.
+- An observed kind with no sort says "the first K shown"; one with a sort keeps "the newest". The director made the error for a section of an observed kind say "the items it reads" too.
+- Loading refuses a blank `strip-prefix`, and `docs/13` now says a number's text has the prefix taken off.
+- The client refuses a path parameter that is exactly `.` or `..` (`ClientError::DotSegment`), and apply counts it as not sent. `...`, `a.b` and `%2e%2e` are encoded as before.
+- Docs: the project-file guide's table of how an environment is chosen covers `plan`, `apply`, `doctor` and `check`; `docs/14` §12; `docs/04`, `docs/07`, `docs/11`, `docs/13` and the getting-started guide.
+
+**Round 74, run live on the probe Model** (2026-12-06, 05:04 to 05:30; writes to the probe Model only). Built from round 74's commits, which stay off `dev` until 0.9.0 is cut. The director's scratch project was round 62's: `assets.probe`, a Model at version 7, was given a 6,005,299-byte `.rbxmx`, and a project patch file lowered `above` to 1,000,000 and `chunk-size` to 5,242,880 on both targets, so that the file went in two chunks.
+- **The plan's note read as a skip** (`d4b44ee`): `(the local file changed; apply will skip this: sent in 2 chunks of up to 5242880 bytes (Roblox's multipart upload, EXPERIMENTAL))`. Apply does send the file. `0e7a7fc` makes it a plain note, and its test pins the text.
+- **Base64 MD5 was refused.** The first apply's start call answered `HTTP 400: Invalid MD5 checksum.` Nothing had started, so nothing was aborted. Exit 1.
+- **The first chunk's start position was missing.** With hex MD5, given by the patch file, the start was accepted. rollout refused the answer before sending a chunk (`upload URL 1 of the answer has no usable start position (/contentStart)`) and aborted. Exit 1.
+- **The answer's shape**, seen through a start made by `rollout api call` and then aborted, with the URLs' paths and queries hidden. `operationPath` is `operations/<id>`. Each of the two URLs has `httpVerb: PUT`, a URL on `s3.amazonaws.com`, `expirationTimeMs` (an absolute time in milliseconds, about two weeks ahead), `chunkNum` from `"1"`, and `contentLength`; every number is text. The first has no `contentStart`, because proto3 JSON leaves out a zero; the second has `"5242880"`.
+- **Round 74c** (`9a29d41`): `md5-encoding: hex` in `asset.yml`, and a new key, `url.omitted-when-zero`, that names `offset`.
+- **The update went through** (`9a29d41`; the patch file now lowered only the sizes): `assets.probe: updated`, `wrote: file`, exit 0, in 11 seconds. The two `PUT`s had no `Content-Type`, and each chunk's `ETag` went back as the storage gave it, quotes included. State recorded revision 8 and the file's hash.
+- **Checked.** The next plan had no changes, and showed version 8, moderation approved. Version 8, read back through asset delivery (`GET apis/asset-delivery-api/v1/assetId/{assetId}/version/{versionNumber}`, gzip), was 6,005,299 bytes with the local file's SHA-256.
+- **Not run:** the create path, since one test Model is allowed. Chunks smaller than 5 MiB were not tried. `9729f62` records the run in `asset.yml`, `docs/13`, `docs/14`, the project-file guide and the README. Marks are unchanged: `file` was already `verified` through the one call.
+
 ## Tests
 
 ### Unit tests
