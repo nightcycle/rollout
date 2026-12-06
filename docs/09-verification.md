@@ -2064,6 +2064,31 @@ So no key can make this read, and the cookie can. Until now rollout sent only th
 - **Rokit 1.0.0, in the second new user's project.** `rokit update nightcycle/rollout` changed `rokit.toml` to 0.8.1 but downloaded nothing, and `rollout` then failed with "The system cannot find the path specified. (os error 3)". `rokit install` downloaded the release, and `rollout --version` printed `rollout 0.8.1`. Every changelog section from 0.2.0 on had said to run `rokit update` alone. The changelog, the published 0.8.1 notes and the getting-started guide now say to run `rokit install` after it.
 - Pull request 16 and issue 15 were closed: `main` pins creator-docs `1527460`, and the spec watcher's run on `7e2423c` found nothing newer.
 
+**Rounds 71 and 72 on `dev`** (`f7f5085`, `d0face5`; 2026-12-06). The director's gate passed on round 71 alone (4,957 tests), and again on the two together (4,984 tests and 40 definitions, at 02:43), each in a worktree with its own target directory.
+- **Round 71: the fifty-fourth reading's first limit.**
+  - Doctor chooses its environment as `check` does. Outside git, or on a detached HEAD, with neither `--env` nor `--universe`, it stops with plan's error and exits 1.
+  - A doctor that checked nothing against Roblox ends `Result: nothing was checked against Roblox: no universe is selected.`, exits 1, and gives `"healthy": false` in `--json`.
+  - `rollout init` ends by naming `--env`, and `--project` when it was given a folder.
+  - **The director's corrections.** Two doctor tests ran on a project without `--env`. The CLI tests' scratch folders are inside the checkout, and CI checks pull requests out on a detached HEAD, so both failed when tried that way; they now name the environment. Init's next line had dropped `--project`.
+- **Round 72: the asset quota report** (`docs/14` §12, rank 1). `assetQuotas` is read only when the project names it in `observe`. The user is the owner the universe read gives as `users/<id>`, taken through a context value with the new `strip-prefix` key. An observed kind may now have context values.
+
+**The asset quotas on the sandbox** (`d0face5`; 2026-12-06, 02:44 to 02:45; reads only). The director's scratch project was given `observe: [assetQuotas]` for one plan, then put back as it was.
+- **The plan** exited 0. It said `assetQuotas: none read (a row of the list had no usable ID, so it is not counted)`, with the warning `list assetQuota: /path: expected an item ID, found no usable ID; the item was skipped (x6)`. The list call answered with six rows, so the owner was read and its prefix taken off as the definition says.
+- **The answer itself,** by `rollout api call` with the owner from the universe read: six items on one page, with no `nextPageToken`. Each item had four fields: `quotaType`, `assetType`, `capacity` and `period`. No item had `path`, `usage` or `usageResetTime`. The document marks no field of `AssetQuota` required, so the answer does not contradict it.
+
+  | `quotaType` | `assetType` | `capacity` | `period` |
+  |---|---|---|---|
+  | `RATE_LIMIT_UPLOAD` | `AUDIO` | `"100"` | `MONTH` |
+  | `RATE_LIMIT_UPLOAD` | `VIDEO` | `"20"` | `DAY` |
+  | `RATE_LIMIT_CREATOR_STORE_DISTRIBUTE` | `DECAL` | `"10"` | `MONTH` |
+  | `RATE_LIMIT_CREATOR_STORE_DISTRIBUTE` | `MESH_PART` | `"10"` | `MONTH` |
+  | `RATE_LIMIT_CREATOR_STORE_DISTRIBUTE` | `MODEL` | `"10"` | `MONTH` |
+  | `RATE_LIMIT_CREATOR_STORE_DISTRIBUTE` | `PLUGIN` | `"2"` | `MONTH` |
+
+- Every value of the three enums is one the definition lists.
+- `usage` and `usageResetTime` are probably left out because nothing was used: proto3 JSON leaves out a zero. That has not been confirmed with a quota in use.
+- Round 73 makes the ID from `assetType` and `quotaType`, and marks `usage` and `usageResetTime` as left out when unset.
+
 ## Tests
 
 ### Unit tests
