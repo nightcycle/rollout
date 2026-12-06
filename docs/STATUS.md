@@ -1,6 +1,6 @@
 # Status
 
-Last updated: 2026-12-05 18:31
+Last updated: 2026-12-05 19:28
 
 ## Progress
 
@@ -51,11 +51,11 @@ The live results are in `docs/09-verification.md`.
 
 | Work | Implementer | Milestone | Started |
 |---|---|---|---|
-| The fifty-second reading: round 65 (`f099308`), against the same release bar, before 0.8.0 | Claude Opus (reviewer) | M9 | 2026-12-05 18:31 |
+| The 0.8.0 release: the pull request to `main`, CI, the tag, the release workflow, publishing, and Rokit | Claude (director) | M9 | 2026-12-05 19:28 |
 
 ## Next
 
-1. **0.8.0.** The fiftieth reading's blocker is fixed (round 64), and so is the fifty-first's (B1, round 65, run on the sandbox). Then the fifty-second reading of round 65, the CHANGELOG (drafted), the version bump, the pull request to `main`, and the release.
+1. **0.8.0**, being released (the fifty-second reading found no blocker). Then round 66 for the reading's L1, L2 and L4 (`docs/09`), and 0.8.1.
 2. **M9's done-when test** (`docs/10`), never run as one piece: someone new installs 0.8.0 with Rokit, imports the sandbox and gets a plan with no changes, from the guide alone.
 3. **`docs/14` row 15**: chunked uploads (the JSON-file half is round 63, built). And rank 1, the asset quota report, which needs a way to give a definition the user's ID (`docs/14` §12).
 4. A dashboard, when one made in Creator Hub exists on the sandbox to import.
@@ -108,6 +108,7 @@ Newest first. One line per handoff.
 
 | Date | Agent | What changed | For the next agent |
 |---|---|---|---|
+| 2026-12-05 19:28 | Claude (director) | **The fifty-second reading found no blocker**: B1 is fixed through every command and every way of choosing the environment (140 pairs, inline against file, identical); a project with no `$json` is read as before; no regression (`docs/09`). 0.8.0 prepared: the version is 0.8.0, and `CHANGELOG.md` has its section, with the reading's L1 and L2 under "Known limits". | Round 66, after the release: L1 (a CR-only `rollout.yml` through import), L2 (an import's `null` rules leave an empty group), L4 (quote the environment's name in the way out). The reading's repros are under `target/w-c/review/fifty-second/`. |
 | 2026-12-05 18:31 | Claude (director) | **Round 65 committed after the gate** (`f099308`, 4,912 tests). B1: `resolved_sections` takes the environment's name and merges the project's own environment, so an override's `$json` counts in plan, apply, check, doctor and state. Also: the extension refusal names the way out, and the way out's command names `--env`; import keeps the schema line after a byte-order mark; a duplicate key in a `$json` file is refused; the schema refuses a `$json` the loader refuses; the guide says `--publish` does not guard a Place-type asset. Run on the sandbox, plans only (`docs/09`): before the fix the plan would have published an entry named `$json`; after it, exactly the file's change. The fifty-second reading started at 18:31 (Claude Opus, on a snapshot of `f099308`). | Apply's own `state bind` advice still lacks `--env` (`docs/11`'s round 65 row). |
 | 2026-12-05 18:02 | Claude (director) | **The fifty-first reading found one blocker; 0.8.0 is held again.** B1: an environment override that names a `$json` file is read, then left out: plan and apply merge the override as written, so the guide's own example publishes a wrong config with exit 0. Sound otherwise; no regression (`docs/09`). Round 65 started for B1 and the reading's limits. | The reading's repros are under `target/w-c/review/fifty-first/` (`r51_cli_tests.rs`, `r51_tests.rs`). |
 | 2026-12-05 17:28 | Claude (director) | Round 64 run through the binary on the sandbox, reads only with local state (`docs/09`): an asset bound and imported as `file.bin` plans with no changes (F1); the decal's refused file change names `rollout state bind assets.decal <id> --file-is-current`, which then gives a plan with no changes (F2); import kept the schema line (L9); `$json` on `conditionalRules` gets the new message. | Waiting on the fifty-first reading. |

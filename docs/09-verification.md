@@ -1909,6 +1909,30 @@ It named limits, none of them blocking:
   - **The file held `"rolloutTest": "2"`.** `entries: {"rolloutTest":"1"} → {"rolloutTest":"2"}`, "Plan: 1 to update.", exit 0, with no `$json` anywhere in the output.
   - **The file had `rolloutTest` written twice.** The load stopped with exit 1, before anything was read from Roblox: "environments.sandbox.overrides.configs.InExperienceConfig.entries.$json: configs/sandbox-entries-dup.json: duplicate key `rolloutTest` at line 3 column 15, in an object of the file; a value that is published whole cannot take one of two, so write each key once".
 
+**The fifty-second reading** (Claude Opus, of `f099308`, round 65, on a snapshot, against the same bar) **found no blocker: 0.8.0 may be released.**
+- **B1 is fixed on every path it reached.** It ran seven cases: the fifty-first's five, a `null` member, and a file whose whole value is `null`.
+  - Each case was written as an inline override and as a file override.
+  - Each ran through 20 command lines: plan, apply, check, doctor, outputs, `state show` and `state bind`, as text and as `--json`.
+  - The environment was given with `--env` and also chosen by the git branch.
+
+  In all 140 pairs, the inline run and the file run gave the same exit code, output, requests and bodies.
+- **A project with no `$json` is read as before.** A 3,239-line transcript of four such projects through every command was made from `3067142` and from `f099308`. The two differ only in the new `--env production` in the way-out sentence, and in a random lock token.
+- **The duplicate-key reader.**
+  - For 10,831 of 12,000 random files, and for 237 chosen texts, it gave `serde_json`'s value. The chosen texts cover numbers at the limits, escapes, surrogates, and nesting to a depth of 500.
+  - It refused the 1,030 files with a duplicated key.
+  - For the 139 malformed files, it gave `serde_json`'s own message.
+- **The schema's `not`** refuses nothing the loader accepts. This was tested with 19 `json` properties and 23 values, in sections, overrides and fragments.
+- **No regression.**
+  - The r49 sweep's 84 summaries are identical: 116,452 runs, no harm.
+  - The old repros give the fifty-first's results, apart from those that asserted B1.
+- **Limits it named.** None meets the bar. L1 and L2 are to be fixed for 0.8.1, and the CHANGELOG lists both under "Known limits".
+  - **L1.** `rollout import` over a `rollout.yml` whose lines end in CR alone takes the whole old file as the schema line. It writes a file that no command loads. This has been so since round 64; 0.7.0 kept no line.
+  - **L2.** Take an import for a second environment whose config has no conditional rules, where the project sets them. It writes `rules: null` and `rulesOrder: null` into the override. That leaves an empty `conditionalRules` group, and the next command stops with "unknown property". 0.7.0 does the same.
+  - **L3.** An additional import keeps an override that names a file as written. So the next plan sets Roblox's newer values back to the file's. The guide documents this under "Importing".
+  - **L4.** The way-out command does not quote an environment name that has a space in it, and it has no `--project`.
+
+**0.8.0** was prepared at 19:28 on 2026-12-05 from the fifty-second reading's commit plus its documents: the version is 0.8.0 and `CHANGELOG.md` has its section.
+
 ## Tests
 
 ### Unit tests
