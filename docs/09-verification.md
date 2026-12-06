@@ -1868,6 +1868,27 @@ It named limits, none of them blocking:
 - **The values from files.** The project was then written with `entries: { $json: configs/InExperienceConfig.entries.json }` and `conditionalRules.rules: { $json: configs/InExperienceConfig.rules.json }`. The second file starts with a byte-order mark. The plan read state and the config, said "Plan: no changes.", and exited 0. Inline, the same values give the same plan.
 - **A missing file.** With the entries file renamed, the plan stopped with exit 1 before it read state or anything from Roblox: "configs.InExperienceConfig.entries.$json: configs/InExperienceConfig.entries.json: no such file".
 
+**The fifty-first reading** (Claude Opus, of `3067142`, rounds 63 and 64, on a snapshot, against the fiftieth's bar) **found one blocker: 0.8.0 is held again.**
+- **B1, the blocker (no wrong answer needed).** An environment's override that names a `$json` file is read, then left out. `context.rs` merges the overrides of the environment as `rollout.yml` writes it. Round 63 put the resolved overrides only into the resolved project's environments. So the `{ $json: <path> }` map is merged into the base as if it were data. `check.rs` and `doctor.rs` do the same. Reproduced through the CLI with a fake Roblox:
+  - **The base has entries.** The guide's own first example published the base's entries plus an entry named `$json`, exit 0.
+  - **The base has none.** Every entry was taken away and the config published Immediate, exit 0.
+  - **Both name files.** Only the base's file counted.
+  - **The rules.** An override of the rules from files became a rule named `$json` and was skipped, exit 0.
+
+  With the one call changed to the resolved environment, every case sends exactly what the same project sends inline. The tests had used the resolved environment, and round 63's sandbox run put files only in the base.
+- **Sound.**
+  - F1 and F2 are fixed. The fiftieth's F1 scenarios now plan as 0.7.0 did, and through the CLI `r50_c2` exits 0 with no changes.
+  - Every other case of `$json` gives the inline result: base files, overrides over a file base, fragments, variables, `{}`, `null`, a `null` entry, a byte-order mark, and the first and additional imports.
+  - Projects without `$json` take the same path as before.
+- **Regressions: none.** The r49 sweep's 84 summaries are identical: 116,452 runs, no harm. The old repros give the same outcomes, apart from those that asserted F1 and F2.
+- **Limits it named:**
+  - A Place-type asset's file under `assets` is not guarded by `--publish`, as in 0.7.0.
+  - The extension refusal comes before `refuse_sent`, so it lacks the way out.
+  - The way out's command lacks `--env`.
+  - A byte-order mark before the schema line loses the line, and a CRLF file ends up with mixed line endings.
+  - A `$json` file with a duplicate key is read with the last value winning, where inline YAML refuses it.
+  - The schema accepts `{ $json: 5 }` and `{ $json: x, other: 1 }`, which the loader refuses.
+
 **Round 64 through the binary** (`3067142`, 2026-12-05 17:25 to 17:28). A scratch project kept local state, so the sandbox's own state was not touched. Everything on Roblox was a read.
 - **The schema line through an import (L9).** The project was made with `rollout init --env sandbox --universe <id>`, which wrote the schema line first, and `state: datastore` was changed to `state: local`. `rollout import` then rewrote the file with 180 values, and the schema line was still its first line.
 - **F1, the blocker.** The probe Model and the sandbox's decal were bound with `rollout state bind`, then `rollout import` ran. It wrote the Model's download to `assets/assets/probe/file.bin` and recorded it. The decal's download failed ("the response has no URL at `/location`": the decal is archived), so import gave the decal no `file`. The next plan said "Plan: no changes." and exited 0. Before round 64, the `.bin` file stopped that plan.
