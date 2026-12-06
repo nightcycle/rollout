@@ -2064,10 +2064,14 @@ pub(crate) fn update_targets_for(definition: &Definition, change: &PropertyChang
 }
 
 fn add_note(change: &mut PropertyChange, reason: &str) {
-    let skip = format!("apply will skip this: {reason}");
+    append_note(change, &format!("apply will skip this: {reason}"));
+}
+
+/// Adds a note to a change that apply still makes, after any note it has.
+fn append_note(change: &mut PropertyChange, text: &str) {
     change.note = Some(match change.note.take() {
-        Some(existing) => format!("{existing}; {skip}"),
-        None => skip,
+        Some(existing) => format!("{existing}; {text}"),
+        None => text.to_owned(),
     });
 }
 
@@ -2165,7 +2169,8 @@ fn note_chunked(
             ),
             Err(reason) => format!("cannot be sent in chunks: {reason}"),
         };
-        add_note(change, &text);
+        // Not a skip: apply sends the file, in chunks (or fails with the reason the plan gives).
+        append_note(change, &text);
     }
 }
 

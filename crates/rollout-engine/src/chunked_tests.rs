@@ -832,8 +832,14 @@ async fn the_plan_says_when_a_file_will_go_in_chunks_and_that_the_calls_are_expe
         .unwrap();
     let change = found.changes.iter().find(|c| c.name == "file").unwrap();
     let note = change.note.as_deref().unwrap();
-    assert!(note.contains("sent in 3 chunks of up to 8 bytes"), "{note}");
-    assert!(note.contains("EXPERIMENTAL"), "{note}");
+    // The note says what apply will do; it is not a skip (seen live: it once read "apply will skip this: sent in ...").
+    assert!(!note.contains("skip"), "{note}");
+    assert!(
+        note.ends_with(
+            "sent in 3 chunks of up to 8 bytes (Roblox's multipart upload, EXPERIMENTAL)"
+        ),
+        "{note}"
+    );
     // The same in the plan's JSON, in the change's `note`.
     let json = planned.to_json();
     let notes: Vec<&str> = json["resources"][0]["changes"]
@@ -844,6 +850,7 @@ async fn the_plan_says_when_a_file_will_go_in_chunks_and_that_the_calls_are_expe
         .map(|c| c["note"].as_str().unwrap())
         .collect();
     assert!(notes[0].contains("EXPERIMENTAL"), "{notes:?}");
+    assert!(!notes[0].contains("skip"), "{notes:?}");
 
     // A file at `above` has no such note.
     let env = Env::new("plan-no-note");
