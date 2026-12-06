@@ -1436,3 +1436,42 @@ fn doctor_does_not_use_the_state_it_reads_the_entry_of_and_never_writes_it() {
     );
     assert!(!result.out.contains("serial"));
 }
+
+/// With the pin of creator-docs 1527460 every built-in overlay still changes the document (the
+/// check behind `rollout patch check` and doctor's overlay section), and after them one operation
+/// only makes doctor list `universe.localization:read` for an API key: the target-language read,
+/// which `localization-scope-not-offered` leaves alone.
+#[test]
+fn the_overlays_are_all_active_and_one_read_keeps_the_localization_scope_in_doctor() {
+    let loaded = rollout_overlay::load_spec(None).unwrap();
+    assert!(loaded.applied.iter().all(|applied| !applied.is_stale()));
+    let definitions = rollout_resources::builtin().unwrap();
+    let mut keyed = Vec::new();
+    for (uses, label) in [
+        (
+            rollout_engine::operations_used(&definitions, &loaded.spec),
+            "read",
+        ),
+        (
+            rollout_engine::write_operations_used(&definitions, &loaded.spec),
+            "write",
+        ),
+    ] {
+        for used in uses {
+            if used.auth == rollout_engine::AuthNeed::Key
+                && used
+                    .scopes
+                    .iter()
+                    .any(|s| s.starts_with("universe.localization"))
+            {
+                keyed.push(format!("{label} {}", used.operation));
+            }
+        }
+    }
+    assert_eq!(
+        keyed,
+        [
+            "read GET gameinternationalization/v1/automatic-translation/languages/{languageCode}/target-languages"
+        ]
+    );
+}

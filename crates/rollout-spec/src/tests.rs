@@ -591,6 +591,30 @@ fn extensions_content_types_and_request_body_refs_are_read() {
     assert!(spec.warnings().is_empty());
 }
 
+/// Decided in round 68: a scope the document marks `firstPartyOAuthOnly` is still a scope of the
+/// transport, so rollout still asks API keys for it. Whether a key needs it cannot be read from
+/// Open Cloud; asking for one too many is harmless, dropping one a key needs is a 403.
+#[test]
+fn a_first_party_oauth_only_scope_is_still_a_scope_of_the_transport() {
+    let spec = spec(json!({"/test": {"get": {
+        "security": [{"roblox-api-key": []}],
+        "x-roblox-scopes": [
+            {"name": "universe.localization:read", "targetResourceSpecifier": "games",
+             "firstPartyOAuthOnly": true},
+            {"name": "universe:read", "firstPartyOAuthOnly": false},
+            {"name": "other:read"}
+        ]
+    }}}));
+    let operation = spec.operations().next().unwrap();
+    let transport = &operation.transports[0];
+    assert!(transport.auth.api_key && !transport.auth.oauth2);
+    assert_eq!(
+        transport.scopes,
+        ["universe.localization:read", "universe:read", "other:read"]
+    );
+    assert!(spec.warnings().is_empty());
+}
+
 #[test]
 fn oddly_typed_optional_metadata_is_absent_without_warnings() {
     let spec = spec(json!({"/test": {"get": {

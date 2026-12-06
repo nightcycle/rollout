@@ -40,6 +40,8 @@ Both variables can come from a `.env` file. Whether rollout should also read the
 
 The spec lists the scopes each operation needs in `x-roblox-scopes`. Before applying a plan, the client collects the scopes for every operation in it and prints them, so a missing scope is reported as a list to add to the key, not as a string of 403 errors.
 
+An entry can carry `"firstPartyOAuthOnly": true`. The pin of creator-docs `1527460` sets it on 196 operations, 40 of them used by the resource definitions: 9 localization operations (8 reads and a write), 19 matchmaking, 5 notification and 6 thumbnail-personalization operations, and `POST universes/v1/{universeId}/places/{placeId}/versions`. The client ignores the flag: such a scope is still a scope of the transport, a test pins this, and a key is still asked for it. Whether an API key needs a flagged scope cannot be checked, because Open Cloud documents no way to read a key's scopes. Asking for one too many is harmless, and dropping one a key needs makes the read fail with 403. This is a Proposed, open question in `docs/11-decisions.md`: if Roblox stops offering a scope for API keys, a patch file would drop it. The same pin removed `roblox-oauth2` from `security` on the localization operations, reads and writes, so the client no longer lists OAuth 2 as a way in for them.
+
 ## Rate limits and retries
 
 - `x-roblox-rate-limits` gives a per-operation limit. The client keeps a token bucket per operation and waits instead of sending a request it expects to be refused.

@@ -275,13 +275,18 @@ fn it_has_no_create_because_roblox_answers_one_with_a_resource_path() {
     assert!(fields.contains_key("/path"));
     assert!(!fields.keys().any(|pointer| pointer.to_lowercase() == "/id"));
     let schema = product_schema(&spec, CREATE, false);
-    assert_eq!(
-        schema["properties"]["path"]["description"],
-        "The resource path of the creator store product.\n\nFormat: `creator-store-products/{creator_store_product_id}`"
-    );
-    assert_eq!(
-        schema["properties"]["path"]["example"],
-        "creator-store-products/123"
+    // The document words the rest of the description (and the example's number) as it likes;
+    // what matters is that it names the resource path and its format.
+    let description = schema["properties"]["path"]["description"]
+        .as_str()
+        .unwrap();
+    assert!(description.starts_with("The resource path of the creator store product."));
+    assert!(description.contains("Format: `creator-store-products/{creator_store_product_id}`"));
+    assert!(
+        schema["properties"]["path"]["example"]
+            .as_str()
+            .unwrap()
+            .starts_with("creator-store-products/")
     );
     // So no create is defined, and no property writes to one.
     for (name, property) in &d.properties {

@@ -1,20 +1,17 @@
 rollout-patch:
-  reason: On 2026-12-01 these three operations, which the document labels API key and OAuth only, each answered 200 to a request with a `.ROBLOSECURITY` cookie and no API key.
+  reason: On 2026-12-01 these three operations, which the document labels API key only (the earlier pin also listed OAuth 2; the current one does not), each answered 200 to a request with a `.ROBLOSECURITY` cookie and no API key.
   verified: 2026-12-01
 
 operations:
   "GET gameinternationalization/v1/name-description/games/{gameId}":
     security:
       - roblox-api-key: []
-      - roblox-oauth2: [universe.localization:read]
       - roblox-legacy-cookie: []
   "GET gameinternationalization/v1/source-language/games/{gameId}":
     security:
       - roblox-api-key: []
-      - roblox-oauth2: [universe.localization:read]
       - roblox-legacy-cookie: []
   "GET gameinternationalization/v1/game-thumbnails/games/{gameId}/images":
     security:
       - roblox-api-key: []
-      - roblox-oauth2: [universe.localization:read]
       - roblox-legacy-cookie: []

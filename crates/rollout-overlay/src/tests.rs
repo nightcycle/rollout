@@ -836,7 +836,7 @@ fn event_create_requirements_change_only_its_request_and_become_stale() {
 }
 
 #[test]
-fn localization_reads_add_cookie_and_preserve_key_oauth_and_scopes() {
+fn localization_reads_add_cookie_and_preserve_key_and_scopes_without_adding_oauth() {
     let before = Spec::embedded().unwrap();
     let overlay = builtin()
         .unwrap()
@@ -854,16 +854,12 @@ fn localization_reads_add_cookie_and_preserve_key_oauth_and_scopes() {
         for transport in &operation.transports {
             assert!(transport.auth.api_key, "{id}");
             assert!(transport.auth.cookie, "{id}");
-            assert!(transport.auth.oauth2, "{id}");
+            // The pin of creator-docs 1527460 marks the scope first-party OAuth only and lists
+            // no OAuth 2 for these reads; the overlay does not put it back.
+            assert!(!transport.auth.oauth2, "{id}");
             assert_eq!(transport.scopes, ["universe.localization:read"]);
             let mut expected = before.pointer(&transport.pointer).unwrap().clone();
-            assert_eq!(
-                expected["security"],
-                json!([
-                    {"roblox-api-key": []},
-                    {"roblox-oauth2": ["universe.localization:read"]},
-                ])
-            );
+            assert_eq!(expected["security"], json!([{"roblox-api-key": []}]));
             expected["security"]
                 .as_array_mut()
                 .unwrap()

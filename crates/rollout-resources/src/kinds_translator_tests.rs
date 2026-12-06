@@ -69,7 +69,7 @@ fn all_three_definitions_match_the_pinned_spec_including_required_fields() {
 }
 
 #[test]
-fn the_indexed_operations_accept_keys_cookies_and_oauth_with_localization_scopes() {
+fn the_indexed_operations_accept_keys_and_cookies_with_localization_scopes_and_no_oauth() {
     let spec = Spec::embedded().unwrap();
     for (id, scope, parameters) in [
         (LIST, "universe.localization:read", vec!["gameId", "role"]),
@@ -83,7 +83,9 @@ fn the_indexed_operations_accept_keys_cookies_and_oauth_with_localization_scopes
         assert_eq!(transport.base_url, "https://translationroles.roblox.com");
         assert!(transport.auth.api_key);
         assert!(transport.auth.cookie);
-        assert!(transport.auth.oauth2);
+        // The pin of creator-docs 1527460 marks the scope first-party OAuth only and no longer
+        // lists OAuth 2 for these operations.
+        assert!(!transport.auth.oauth2);
         assert_eq!(transport.scopes, [scope]);
         assert_eq!(
             transport
@@ -108,7 +110,6 @@ fn the_indexed_operations_accept_keys_cookies_and_oauth_with_localization_scopes
             json!([
                 {"roblox-legacy-cookie": []},
                 {"roblox-api-key": []},
-                {"roblox-oauth2": [scope]},
             ])
         );
     }

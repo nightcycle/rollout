@@ -1,111 +1,85 @@
 rollout-patch:
-  reason: On 2026-12-01, GET apis/cloud-authentication/v1/scopes returned 99 entries with no universe.localization scope, and a call with an API key answered 403 Scope not authorized. These operations cannot use an API key; their cookie and OAuth options are preserved.
+  reason: On 2026-12-01, GET apis/cloud-authentication/v1/scopes returned 99 entries with no universe.localization scope, and a call with an API key answered 403 Scope not authorized. These operations cannot use an API key; the cookie and any other way in the document lists are kept. The document lists OAuth 2 for none of them, because the scope is first-party OAuth only, so this overlay does not add it.
   verified: 2026-12-01
 
 operations:
   "GET gameinternationalization/v1/automatic-translation/games/{gameId}/feature-status":
     security:
       - roblox-legacy-cookie: []
-      - roblox-oauth2: [universe.localization:read]
   "GET gameinternationalization/v1/automatic-translation/games/{gameId}/quota":
     security:
       - roblox-legacy-cookie: []
-      - roblox-oauth2: [universe.localization:read]
   "GET gameinternationalization/v1/game-localization-status/translation-counts-for-language-or-locale":
     security:
       - roblox-legacy-cookie: []
-      - roblox-oauth2: [universe.localization:read]
   "GET gameinternationalization/v1/game-localization-status/{gameId}/translation-counts":
     security:
       - roblox-legacy-cookie: []
-      - roblox-oauth2: [universe.localization:read]
   "GET gameinternationalization/v1/game-thumbnails/games/{gameId}/images":
     security:
-      - roblox-oauth2: [universe.localization:read]
       - roblox-legacy-cookie: []
   "GET gameinternationalization/v1/name-description/games/{gameId}":
     security:
-      - roblox-oauth2: [universe.localization:read]
       - roblox-legacy-cookie: []
   "GET gameinternationalization/v1/source-language/games/{gameId}":
     security:
-      - roblox-oauth2: [universe.localization:read]
       - roblox-legacy-cookie: []
   "GET gameinternationalization/v1/supported-languages/games/{gameId}":
     security:
       - {}
       - roblox-legacy-cookie: []
-      - roblox-oauth2: [universe.localization:read]
   "GET gameinternationalization/v1/supported-languages/games/{gameId}/in-experience-language-selection":
     security:
       - roblox-legacy-cookie: []
-      - roblox-oauth2: [universe.localization:read]
   "GET gameinternationalization/v1/translation-analytics/games/{gameId}/download-translation-analytics-report":
     security:
       - roblox-legacy-cookie: []
-      - roblox-oauth2: [universe.localization:read]
   "GET gameinternationalization/v1/user-localization-settings/player-choice/{universeId}":
     security:
       - roblox-legacy-cookie: []
-      - roblox-oauth2: [universe.localization:read]
   "GET gameinternationalization/v1/user-localization-settings/universe/{universeId}":
     security:
       - roblox-legacy-cookie: []
-      - roblox-oauth2: [universe.localization:read]
   "GET gameinternationalization/v2/supported-languages/games/{gameId}":
     security:
       - {}
       - roblox-legacy-cookie: []
-      - roblox-oauth2: [universe.localization:read]
   "GET localizationtables/v1/localization-table/tables/{tableId}/asset-entries":
     security:
       - roblox-legacy-cookie: []
-      - roblox-oauth2: [universe.localization:read]
   "GET translationroles/v1/game-localization-roles/games/{gameId}/current-user/roles":
     security:
       - roblox-legacy-cookie: []
-      - roblox-oauth2: [universe.localization:read]
   "GET translationroles/v1/game-localization-roles/games/{gameId}/roles/{role}/assignees":
     security:
       - roblox-legacy-cookie: []
-      - roblox-oauth2: [universe.localization:read]
   "GET translationroles/v1/game-localization-roles/roles/{role}/current-user":
     security:
       - roblox-legacy-cookie: []
-      - roblox-oauth2: [universe.localization:read]
   "PATCH localizationtables/v1/auto-localization-table/games/{gameId}/ingestion":
     security:
       - roblox-legacy-cookie: []
-      - roblox-oauth2: [universe.localization:write]
   "PATCH localizationtables/v1/autolocalization/games/{gameId}/autolocalizationtable":
     security:
       - roblox-legacy-cookie: []
-      - roblox-oauth2: [universe.localization:write]
   "PATCH translationroles/v1/game-localization-roles/games/{gameId}":
     security:
       - roblox-legacy-cookie: []
-      - roblox-oauth2: [universe.localization:write]
   "POST gameinternationalization/v1/translation-analytics/games/{gameId}/request-translation-analytics-report":
     security:
       - roblox-legacy-cookie: []
-      - roblox-oauth2: [universe.localization:write]
   "POST gameinternationalization/v1/user-localization-settings/universe/{universeId}":
     security:
       - roblox-legacy-cookie: []
-      - roblox-oauth2: [universe.localization:write]
   "POST localizationtables/v1/auto-localization-table/games/{gameId}/assets-generation-request":
     security:
       - roblox-legacy-cookie: []
-      - roblox-oauth2: [universe.localization:write]
   "POST localizationtables/v1/auto-localization-table/games/{gameId}/auto-scrape-cleanup-request":
     security:
       - roblox-legacy-cookie: []
-      - roblox-oauth2: [universe.localization:write]
   "POST localizationtables/v1/localization-table/tables":
     security:
       - roblox-legacy-cookie: []
-      - roblox-oauth2: [universe.localization:write]
   "POST localizationtables/v1/localization-table/tables/{tableId}/entries/translation-feedback":
     security:
       - roblox-legacy-cookie: []
-      - roblox-oauth2: [universe.localization:read]
