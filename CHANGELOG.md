@@ -1,5 +1,53 @@
 # Changelog
 
+## 0.8.1 (2026-12-06)
+
+Update with `rokit update nightcycle/rollout`. State and project files are unchanged from 0.8.0. **If you used 0.8.0's `rollout import --env` for an additional environment, read the second item under Fixed before your next apply.**
+
+### Fixed
+
+- **`rollout import` for a second environment now writes an override that the project loads.**
+  - **The problem.** Take a project that sets a config's conditional rules, where that environment's config has none. Import wrote `rules: null` and `rulesOrder: null` into the environment's override, and the next command stopped with "unknown property".
+  - **Now.** Import writes one `null` for the group (`conditionalRules: null`), and the next plan has no change. This holds for every group of properties in the definitions, and never for a JSON value: an override that empties `entries` still means a config with no entries.
+  - **By hand.** A group left with no properties gets a message that says what to write.
+  - **A member from a `$json` file.** Sometimes one member of the group comes from a `$json` file that holds `null`, and Roblox has none of the group's values. Import then leaves the group as it is written, and a note says what to write by hand. Before, it wrote `null` for the other member, and the project no longer loaded.
+- **An import for an additional environment no longer drops that environment's overrides.**
+  - **The problem.** In 0.8.0 this could happen when the override held `null` on the path of a value that import writes. An example is `conditionalRules: null` in a config whose rules Roblox has. Import dropped the environment's overrides for the whole section, while it said it had added values. The next apply then undid them on Roblox:
+    - a config's entries went back to the shared ones;
+    - another config in the same section changed too;
+    - an environment's `visibility: private` override was lost, so the plan offered to make that environment public.
+  - **Now.** Import replaces only that `null`.
+  - **If you used 0.8.0's `rollout import --env` for an additional environment,** compare that environment's overrides in `rollout.yml` with what you meant (for example with `git diff`) before your next apply.
+- **A `rollout.yml` whose lines end in a carriage return alone** keeps its schema line through `rollout import`, and is written so that it loads. The same holds when the schema line ends at U+0085, U+2028 or U+2029, which the YAML reader also takes as line breaks.
+- **The way-out command for a refused file change can be pasted as printed.** The environment's name and the project folder are quoted when they need it, and `--project` is given when the run had one. A name that starts with `-` is joined to its flag (`--env=-x`), so that the command is not refused.
+- **Import's count of values added** counts a group's `null` once, not once more for each member it stands for.
+
+### Changed
+
+- **The pinned OpenAPI document is creator-docs `1527460`** (it was `92a1139`). The spec watcher proposed it in pull request 16. What changed for the operations rollout uses:
+  - The localization operations no longer list OAuth 2, which rollout does not use. Two built-in patch files no longer add it back.
+  - These operations' scope, `universe.localization:read`, is now marked first-party OAuth only. rollout still asks an API key for such a scope (`docs/11-decisions.md`).
+  - The event read has a new optional parameter.
+
+  The pin by itself changes nothing that rollout sends or reads. The last three items below come from reading it.
+- **The getting-started guide follows a new user's first run.** It now:
+  - shows `rollout init`, and the way to local state;
+  - lists the scopes a first import needs;
+  - gives `--env` with every command;
+  - says what a first import does without the cookie, and what a clean plan prints;
+  - says which files under `.rollout/` to commit for continuous deployment.
+- **A language's `automaticTranslationAllowed` is read with the cookie.** Roblox's document lists that read for an API key only, but no key can be given its scope, and the read answered with the cookie (seen live on 2026-12-05). A new built-in patch file gives the read the cookie. So the value is no longer unknown when the cookie is set, and `rollout doctor` no longer lists `universe.localization:read`.
+- **`experience.visibility` is marked in doubt.** The new document says that the universe update accepts `visibility` but does not apply it, and marks the field read-only. A plan that changes it says so. This has not been tested against Roblox.
+- **`rollout doctor` asks an asset project for `asset:write` only, as before.** The new document also lists `universe-places:write` and `universe:publish` on the asset update, as scopes "accepted instead of" `asset:write`. A new built-in patch file keeps the asset update to `asset:write`, so doctor does not ask for the two others.
+
+### Known limits
+
+- **Apply's own `rollout state bind` advice gives no `--env`.** Examples are an item it could not find, and a binding to check. Add `--env <name>`, and `--project <folder>` if you use one, by hand.
+- **In Windows PowerShell 5.1, a printed command fails for a name holding `'`, `"` or `’`.** The command is quoted for POSIX shells and PowerShell 7. A relative `--project` is printed as given, so run the command from the same folder.
+- **An additional import believes two empty answers.** When Roblox answers both the read and its confirmation ten seconds later with an empty config, import writes `entries: null` and `conditionalRules: null` for that environment. Later shared changes are then not offered to it. Check the plan after an import that reports far fewer values than you expect.
+- **`rollout doctor` without `--env` checks nothing where it cannot tell the environment,** for example outside a git repository. It prints `not run - no universe selected` and still ends with `Result: ok`. Give it `--env`.
+- **A later import whose reads all fail exits 0,** with a warning for each read. A first import whose experience cannot be read exits 1 and writes nothing.
+
 ## 0.8.0 (2026-12-05)
 
 Update with `rokit update nightcycle/rollout`. State is unchanged from 0.7.0. A project that uses the new top-level `observe` key is refused by 0.7.0.
