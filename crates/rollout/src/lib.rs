@@ -442,4 +442,7 @@ mod round65_tests;
 mod round66_tests;
 
 #[cfg(test)]
+mod round69_tests;
+
+#[cfg(test)]
 mod outputs_tests;

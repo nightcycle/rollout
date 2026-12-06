@@ -2238,6 +2238,8 @@ pub struct OverridesUpdate {
     /// The address (`passes.gold`) of each resource written whole, because the project as the
     /// environment sees it has no such label: a label the overrides add.
     pub new_labels: Vec<String>,
+    /// What to tell the person about a group import left as it was: see [`collapse_empty_groups`].
+    pub notes: Vec<String>,
 }
 
 /// Work out what to write into `environment`'s overrides after an import. Pure: it reads
@@ -2280,6 +2282,7 @@ pub fn import_overrides_over(
     let resolved = project.resolved_sections(&environment.name);
     let mut root = Value::Object(written_overrides.cloned().unwrap_or_default());
     let mut written = Vec::new();
+    let mut notes = Vec::new();
     let mut new_labels = Vec::new();
     let views = Views {
         shared: &project.sections,
@@ -2301,7 +2304,7 @@ pub fn import_overrides_over(
                 &views,
                 (section, None),
                 imported,
-                (&mut root, &mut written),
+                (&mut root, &mut written, &mut notes),
             );
             continue;
         }
@@ -2319,7 +2322,7 @@ pub fn import_overrides_over(
                     &views,
                     (section, Some(label)),
                     value,
-                    (&mut root, &mut written),
+                    (&mut root, &mut written, &mut notes),
                 );
                 continue;
             }
@@ -2345,6 +2348,7 @@ pub fn import_overrides_over(
         overrides,
         written,
         new_labels,
+        notes,
     }
 }
 
@@ -2403,32 +2407,117 @@ fn put(root: &mut Value, path: &str, value: Value) -> bool {
     set_path(root, path, value)
 }
 
+/// Each place under `value` where a map names a file (`{ $json: path }`): its path, relative to `value`, and the file's
+/// name.
+fn file_members(value: &Value, prefix: &str, out: &mut Vec<(String, String)>) {
+    let Some(map) = value.as_object() else { return };
+    if names_a_file(value) {
+        let file = map
+            .get(JSON_KEY)
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        out.push((prefix.to_owned(), file.to_owned()));
+        return;
+    }
+    for (key, child) in map {
+        let path = if prefix.is_empty() {
+            key.clone()
+        } else {
+            format!("{prefix}.{key}")
+        };
+        file_members(child, &path, out);
+    }
+}
+
+/// `value` without the maps that name a file.
+fn without_files(value: &Value) -> Value {
+    match value {
+        Value::Object(map) if !names_a_file(value) => Value::Object(
+            map.iter()
+                .filter(|(_, child)| !names_a_file(child))
+                .map(|(key, child)| (key.clone(), without_files(child)))
+                .collect(),
+        ),
+        other => other.clone(),
+    }
+}
+
 /// Make the override of one resource leave no empty group. A group is what the definition gives
 /// ([`groups_of`]); a map at it that holds nothing once the override is merged over the shared item is refused by the
 /// project loader ("sets none of its properties"), so it is written as one `null` for the group instead of a `null`
 /// for each member. Only a group is collapsed: a `json` property is a property, not a group, and its value is never
 /// pruned.
+///
+/// A group is judged by its values as the project loads them: a member written as `{ $json: file }` counts as what its
+/// file holds, which is what `current` (the item as the environment sees it) has there. When the group is empty and
+/// one of its members is written that way, the group's `null` would replace the file's map, which import never does:
+/// then the group is put back as it was written before this import (`before`), nothing is written for it, and a note
+/// says what to write by hand.
 fn collapse_empty_groups(
     definition: &Definition,
-    base: Option<&Value>,
+    (base, current, before): (Option<&Value>, Option<&Value>, Option<&Value>),
     (root, address): (&mut Value, &str),
-    written: &mut Vec<String>,
+    (written, notes): (&mut Vec<String>, &mut Vec<String>),
 ) {
     for group in groups_of(definition) {
         let at = format!("{address}.{group}");
-        if !get_path(root, &at).is_some_and(Value::is_object) {
+        let Some(over_group) = get_path(root, &at).filter(|value| value.is_object()) else {
             continue;
-        }
+        };
+        let mut files = Vec::new();
+        file_members(over_group, "", &mut files);
         let mut merged = base.cloned().unwrap_or_else(|| Value::Object(Map::new()));
         if let Some(over) = get_path(root, address) {
-            merge(&mut merged, over);
+            merge(&mut merged, &without_files(over));
+        }
+        for (member, _) in &files {
+            let path = if member.is_empty() {
+                group.clone()
+            } else {
+                format!("{group}.{member}")
+            };
+            match current.and_then(|item| get_path(item, &path)) {
+                Some(value) if !value.is_null() => {
+                    put(&mut merged, &path, value.clone());
+                }
+                _ => {
+                    // Taken away as an override does, which leaves the group a map with what is left in it.
+                    let mut over = Value::Null;
+                    for part in path.rsplit('.') {
+                        over = Value::Object(Map::from_iter([(part.to_owned(), over)]));
+                    }
+                    merge(&mut merged, &over);
+                }
+            }
         }
         let empty = get_path(&merged, &group)
             .and_then(Value::as_object)
             .is_some_and(Map::is_empty);
-        if empty && put(root, &at, Value::Null) {
-            written.push(at);
+        if !empty {
+            continue;
         }
+        let members = format!("{at}.");
+        let Some((_, file)) = files.first() else {
+            if put(root, &at, Value::Null) {
+                // The group's `null` stands for the members that were written; they are not counted again.
+                written.retain(|path| !path.starts_with(&members));
+                written.push(at);
+            }
+            continue;
+        };
+        // Put the group back as it was written, and write nothing for it.
+        match before.and_then(|item| get_path(item, &group)) {
+            Some(value) => {
+                put(root, &at, value.clone());
+            }
+            None => {
+                remove_path(root, &at);
+            }
+        }
+        written.retain(|path| !path.starts_with(&members));
+        notes.push(format!(
+            "{at}: Roblox has none of this group's values, and {file} gives one of its members, so import wrote nothing for it. To match Roblox, write `{group}: null` in its place under the environment's overrides, or set one of its members."
+        ));
     }
 }
 
@@ -2437,7 +2526,7 @@ fn compare_resource(
     views: &Views<'_>,
     (section, label): (&str, Option<&str>),
     live: &Value,
-    (root, written): (&mut Value, &mut Vec<String>),
+    (root, written, notes): (&mut Value, &mut Vec<String>, &mut Vec<String>),
 ) {
     let address = match label {
         Some(label) => format!("{section}.{label}"),
@@ -2445,6 +2534,7 @@ fn compare_resource(
     };
     let current = item_in(views.resolved, section, label);
     let base = item_in(views.shared, section, label);
+    let before = get_path(root, &address).cloned();
     for (name, property) in &definition.properties {
         if property.read_only || !is_readable(property) {
             continue;
@@ -2494,7 +2584,12 @@ fn compare_resource(
             written.push(at);
         }
     }
-    collapse_empty_groups(definition, base, (root, &address), written);
+    collapse_empty_groups(
+        definition,
+        (base, current, before.as_ref()),
+        (root, &address),
+        (written, notes),
+    );
 }
 
 /// Whether what the project says for a property is what Roblox has, by the property's own
