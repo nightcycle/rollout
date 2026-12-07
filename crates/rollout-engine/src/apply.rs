@@ -6050,17 +6050,6 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
         // A file that goes in chunks ("A file sent in chunks" in `docs/13`). An update that also changes something the
         // chunked update cannot carry makes the ordinary update first, without the file.
         let chunking = self.chunking(call);
-        if let Some(chunking) = &chunking
-            && let Some(ordinary) = chunking.ordinary_first(call)
-        {
-            match Box::pin(self.send_tolerating(&ordinary, tolerate)).await {
-                Sent::Made(..) => {}
-                other => return other,
-            }
-            self.late_create_id = None;
-            self.reported_failure = None;
-            self.table_reads.clear();
-        }
         let options = &self.input.options;
         if matches!(call.body, WriteBody::Raw { .. }) && !options.publish {
             return Sent::NotMade(PUBLISH_REASON.to_owned());
@@ -6087,24 +6076,75 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
                 Fate::NotSent,
             );
         }
+        // A file that goes in chunks is read a piece at a time, so it is not read whole here: its size, hash and checksum
+        // are taken by reading it through once, and it must still be the file the plan saw. This is done before anything is
+        // sent, the ordinary update included: a file that cannot be sent leaves the other properties as they were.
+        let facts = match &chunking {
+            Some(chunking) => match self.chunk_facts(call, chunking) {
+                Ok(facts) => Some(facts),
+                Err(message) => return Sent::Failed(message, None, Fate::NotSent),
+            },
+            None => None,
+        };
+        // An update that also changes something the chunked update cannot carry makes the ordinary update first, without
+        // the file. If anything after it fails, the message says what it wrote and what is known of the file.
+        let mut written: Option<String> = None;
+        if let Some(chunking) = &chunking
+            && let Some(ordinary) = chunking.ordinary_first(call)
+        {
+            match Box::pin(self.send_tolerating(&ordinary, tolerate)).await {
+                Sent::Made(..) => {}
+                other => return other,
+            }
+            self.late_create_id = None;
+            self.reported_failure = None;
+            self.table_reads.clear();
+            written = Some(chunking.ordinary_properties(call).join(", "));
+        }
+        let sent = Box::pin(self.send_checked(call, tolerate, chunking, facts)).await;
+        let Some(written) = written else {
+            return sent;
+        };
+        let already = format!("the ordinary update had already written {written}");
+        match sent {
+            Sent::Failed(message, status, fate) => {
+                // A failure whose outcome is not known (the completion answered a 5xx, or the wait for its operation
+                // failed) may have left the file on Roblox: the message does not say it was not uploaded.
+                let file = match fate {
+                    Fate::Unknown | Fate::Open => "whether the file was uploaded is not known",
+                    Fate::NotSent | Fate::Refused | Fate::Failed => "the file was not uploaded",
+                };
+                Sent::Failed(format!("{message}; {already}, and {file}"), status, fate)
+            }
+            Sent::NotMade(reason) => Sent::NotMade(format!(
+                "{reason}; {already}, and the file was not uploaded"
+            )),
+            made => made,
+        }
+    }
+
+    /// The rest of [`Applier::send_tolerating`]: the lock, the save before the first write, and the call itself, once
+    /// its guards are passed, and, for a file that goes in chunks, what reading it through found.
+    async fn send_checked(
+        &mut self,
+        call: &WriteCall,
+        tolerate: bool,
+        chunking: Option<chunked::Chunking<'_>>,
+        facts: Option<chunked::ChunkFacts>,
+    ) -> Sent {
         if !self.keep_lock().await {
             return Sent::Failed(self.lost_message(), None, Fate::NotSent);
         }
         if self.out_of_time {
             return Sent::Failed(OUT_OF_TIME.to_owned(), None, Fate::NotSent);
         }
-        // A file that goes in chunks is read a piece at a time, so it is not read whole here: its size, hash and checksum
-        // are taken by reading it through once, and it must still be the file the plan saw.
-        let (body, hashes, in_chunks) = match &chunking {
-            Some(chunking) => match self.chunk_facts(call, chunking) {
-                Ok(facts) => (
-                    CallBody::None,
-                    vec![(chunking.part.property.clone(), facts.sha256.clone())],
-                    Some(facts),
-                ),
-                Err(message) => return Sent::Failed(message, None, Fate::NotSent),
-            },
-            None => match self.prepare(call) {
+        let (body, hashes, in_chunks) = match (&chunking, facts) {
+            (Some(chunking), Some(facts)) => (
+                CallBody::None,
+                vec![(chunking.part.property.clone(), facts.sha256.clone())],
+                Some(facts),
+            ),
+            _ => match self.prepare(call) {
                 Ok((body, hashes)) => (body, hashes, None),
                 Err(message) => return Sent::Failed(message, None, Fate::NotSent),
             },

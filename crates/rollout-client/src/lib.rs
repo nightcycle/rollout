@@ -26,7 +26,7 @@ use serde_json::{Map, Value};
 mod storage;
 
 pub use rollout_http::Secret;
-pub use storage::StorageAnswer;
+pub use storage::{StorageAnswer, UrlRefusal, upload_host};
 
 /// Everything except the RFC 3986 unreserved characters is encoded.
 const ENCODE: &AsciiSet = &NON_ALPHANUMERIC

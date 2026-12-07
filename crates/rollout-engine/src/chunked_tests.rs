@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use md5::{Digest, Md5};
 use rollout_http::testing::{FakeClock, RoutedTransport};
-use rollout_http::{Body, HttpRequest, Method};
+use rollout_http::{Body, HttpRequest, Method, TransportError};
 use rollout_resources::Definition;
 use rollout_state::{FileBinding, MemoryStore, State, StateStore};
 use serde_json::{Map, Value, json};
@@ -1003,7 +1003,7 @@ async fn an_http_url_is_refused_before_any_chunk_is_sent_and_the_upload_is_abort
     );
     assert_refused(
         &env,
-        "the upload URL for chunk 2 is not an https:// URL, and rollout sends a chunk only to one",
+        "the upload URL for chunk 2 is refused: only https:// URLs are accepted (the host read from it is storage.example.test)",
         1,
     )
     .await;
@@ -2026,4 +2026,766 @@ async fn a_zero_that_is_present_and_a_length_that_is_absent_are_read_as_each_fie
         "{:?}",
         logo.error
     );
+}
+
+// ------------------------------------------------------------------- round 76: the fifty-sixth reading's findings
+
+/// Every place a run's result can be read by someone: the resource's error and the report's JSON, and the warnings.
+fn everything_said(applied: &Applied) -> String {
+    let mut said = applied.report.to_json().to_string();
+    for warning in applied.report.warnings.iter() {
+        said.push('\n');
+        said.push_str(&warning.to_string());
+    }
+    for resource in &applied.report.resources {
+        said.push('\n');
+        said.push_str(resource.error.as_deref().unwrap_or(""));
+    }
+    said
+}
+
+/// A chunked update of the model, ready: the state, and the routes of `route_update`. `before` adds routes that must
+/// answer first (the first route that matches answers).
+fn update_env(name: &str, before: &dyn Fn(&Env)) -> (Env, State) {
+    let env = Env::new(name);
+    before(&env);
+    let state = bound(&env, b"old bytes");
+    route_update(
+        &env,
+        "Model",
+        model_read("Logo", "1", "Model"),
+        model_read("Logo", "3", "Model"),
+    );
+    (env, state)
+}
+
+/// A chunked create, ready: the routes of `route_create`.
+fn create_env(name: &str, before: &dyn Fn(&Env)) -> (Env, State) {
+    let env = Env::new(name);
+    env.file("logo.png", FILE);
+    before(&env);
+    env.route_create();
+    (env, State::new())
+}
+
+async fn run_either(env: &Env, state: State, update: bool) -> Applied {
+    if update {
+        run_apply(env, asset(), model_project("Logo", "model"), state).await
+    } else {
+        run_apply(env, asset(), project(), state).await
+    }
+}
+
+/// An apply that uses a plan made before the file changed.
+async fn run_apply_stale(
+    env: &Env,
+    definition: Definition,
+    project: Value,
+    planned: &Plan,
+    state: State,
+) -> Applied {
+    let sections: Map<String, Value> = project.as_object().cloned().unwrap();
+    let definitions = [definition];
+    let input = ApplyInput {
+        definitions: &definitions,
+        sections: &sections,
+        universe: "100",
+        project_dir: &env.dir,
+        other_tables: &[],
+        unknown_tables: &[],
+        options: ApplyOptions {
+            allow_purchases: true,
+            allow_spending: false,
+            publish: false,
+            written_by: "test",
+            written_at: "2026-12-01T00:00:00Z",
+            lock_owner: "me",
+            now: 1_000,
+            lock_seconds: 600,
+        },
+    };
+    let store = MemoryStore::new();
+    let mut state = state;
+    let mut version = None;
+    let report = crate::apply::apply_plan(
+        &env.client,
+        &input,
+        planned,
+        &mut state,
+        &mut version,
+        &store,
+    )
+    .await
+    .unwrap();
+    Applied { report, state }
+}
+
+// ---- item 1: a file that changes while it is sent
+
+#[tokio::test]
+async fn t56_file_changes_between_hash_and_read() {
+    for update in [false, true] {
+        let (env, state) = if update {
+            update_env("race-update", &|_| {})
+        } else {
+            create_env("race-create", &|_| {})
+        };
+        // The file is rewritten, with the same size, as soon as the first chunk has gone.
+        let path = env.dir.join("logo.png");
+        env.transport
+            .after_request(Method::Put, "chunk/1?", move || {
+                std::fs::write(&path, b"ABCDEFGHIJKLMNOPQRST").unwrap();
+            });
+
+        let applied = run_either(&env, state, update).await;
+
+        let logo = result(&applied, "assets.logo");
+        assert_eq!(logo.outcome, Outcome::Failed, "{update}");
+        assert_eq!(
+            logo.error.as_deref(),
+            Some(
+                "logo.png: the file changed while it was being sent, so the upload was abandoned and nothing was made"
+            ),
+            "{update}"
+        );
+        // The completion is never sent, and the upload is aborted once.
+        assert!(env.of(Method::Post, OP_9_DONE).is_empty(), "{update}");
+        assert_eq!(env.of(Method::Delete, OP_9_ABORT).len(), 1, "{update}");
+        // Nothing recorded, nothing pending.
+        if update {
+            let file = applied
+                .state
+                .resource("assets.logo")
+                .unwrap()
+                .files
+                .get("file")
+                .unwrap()
+                .clone();
+            assert_eq!(file.remote_id, "1");
+            assert_eq!(file.sha256, sha(b"old bytes"));
+        } else {
+            assert!(applied.state.resource("assets.logo").is_none());
+        }
+        assert!(!applied.state.is_pending("assets.logo"), "{update}");
+    }
+}
+
+#[tokio::test]
+async fn a_file_that_does_not_change_while_it_is_sent_is_completed_as_before() {
+    // The hook runs, and writes the bytes that are already there.
+    let (env, state) = create_env("race-none", &|_| {});
+    let path = env.dir.join("logo.png");
+    env.transport
+        .after_request(Method::Put, "chunk/1?", move || {
+            std::fs::write(&path, FILE).unwrap();
+        });
+    let applied = run_either(&env, state, false).await;
+    assert_eq!(result(&applied, "assets.logo").outcome, Outcome::Created);
+    assert_eq!(env.of(Method::Post, OP_9_DONE).len(), 1);
+}
+
+// ---- item 2: no part of a signed URL in any output
+
+#[tokio::test]
+async fn t56_signed_url_in_a_failed_put() {
+    for tail in [
+        "",
+        "&note=(x)",
+        "&list=a,b",
+        "&v=1)",
+        "&q='x'",
+        "&q=\"x\"",
+        "&gt=>",
+    ] {
+        for update in [false, true] {
+            // The first route for the chunk's URL answers: this one is an error that quotes the URL.
+            let quoting = |env: &Env| {
+                env.transport.route_error(
+                    Method::Put,
+                    "chunk/1?",
+                    TransportError::Other(format!(
+                        "error sending request for url (https://{STORAGE}/chunk/1?X-Sig=SIGNATURE1{tail}): connection reset SIGNATURE2"
+                    )),
+                );
+            };
+            let (env, state) = if update {
+                update_env("leak-update", &quoting)
+            } else {
+                create_env("leak-create", &quoting)
+            };
+            let applied = run_either(&env, state, update).await;
+            let logo = result(&applied, "assets.logo");
+            assert_eq!(logo.outcome, Outcome::Failed);
+            let error = logo.error.as_deref().unwrap();
+            assert!(error.contains("chunk 1 of 3 could not be sent"), "{error}");
+            assert!(error.contains(STORAGE), "{error}");
+            // The text report prints this error as it is; `--json` prints the report's JSON.
+            for said in [error.to_owned(), everything_said(&applied)] {
+                for secret in [
+                    "SIGNATURE",
+                    "X-Sig",
+                    "/chunk/1",
+                    "note=",
+                    "list=",
+                    "q=",
+                    "gt=",
+                ] {
+                    assert!(!said.contains(secret), "{tail:?}: {secret} in {said}");
+                }
+                assert!(!said.contains("://"), "{tail:?}: {said}");
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn t56_a_url_in_the_wrong_field() {
+    let url = "https://storage.example.test/chunk/9?X-Sig=SIGSECRET";
+    // Each field of the answer's URL list, holding a URL where it should not.
+    for (field, in_message) in [
+        ("httpVerb", "an unusable verb"),
+        ("chunkNum", "has no usable chunk number"),
+        ("contentStart", "has no usable start position"),
+        ("contentLength", "has no usable length"),
+    ] {
+        let env = refusal_env(
+            "wrong-field",
+            answer_with(|urls| urls[1][field] = json!(url)),
+        );
+        let applied = assert_refused(&env, in_message, 1).await;
+        let said = everything_said(&applied);
+        assert!(!said.contains("SIGSECRET"), "{field}: {said}");
+        assert!(!said.contains("X-Sig"), "{field}: {said}");
+        assert!(env.storage().is_empty(), "{field}");
+        if field != "httpVerb" {
+            // The warning names the place and the kind of value found.
+            let warning = applied
+                .report
+                .warnings
+                .iter()
+                .find(|w| w.pointer.starts_with("/uploadUrls/1/"))
+                .unwrap_or_else(|| panic!("{field}: no warning in {:?}", applied.report.warnings));
+            assert_eq!(warning.found, "text", "{field}");
+        }
+    }
+
+    // The URL list itself is the URL.
+    let mut answer = start_answer(&[]);
+    answer["uploadUrls"] = json!(url);
+    let env = refusal_env("url-for-the-list", answer);
+    let applied = assert_refused(&env, "the answer gave no upload URLs", 1).await;
+    assert!(!everything_said(&applied).contains("SIGSECRET"));
+
+    // The expiry is where the URL is: a refused chunk does not quote it.
+    let env = Env::new("url-for-the-expiry");
+    env.file("logo.png", FILE);
+    let mut answer = start_answer(&[(1, 0, 8), (2, 8, 8), (3, 16, 4)]);
+    answer["uploadUrls"][0]["expirationTimeMs"] = json!(url);
+    env.route_start(Method::Post, START_CREATE, answer);
+    env.route_chunk(1, 403, None);
+    env.transport
+        .route_json(Method::Delete, OP_9_ABORT, 200, json!({}));
+    let applied =
+        assert_refused(&env, "chunk 1 of 3 was refused by the storage: HTTP 403", 1).await;
+    let said = everything_said(&applied);
+    assert!(
+        !said.contains("SIGSECRET") && !said.contains("expirationTimeMs"),
+        "{said}"
+    );
+
+    // A verb of letters is named; one that is long, or holds anything else, is not.
+    for (verb, named) in [
+        ("POST", true),
+        ("DELETE", true),
+        ("P-U-T", false),
+        ("ABCDEFGHIJK", false),
+    ] {
+        let env = refusal_env(
+            "verbs",
+            answer_with(|urls| urls[0]["httpVerb"] = json!(verb)),
+        );
+        let expected = if named {
+            format!("names the verb {verb}, and rollout sends a chunk only with PUT")
+        } else {
+            "names an unusable verb, and rollout sends a chunk only with PUT".to_owned()
+        };
+        assert_refused(&env, &expected, 1).await;
+    }
+
+    // An expiry of digits is quoted, as before.
+    let env = Env::new("digits-expiry");
+    env.file("logo.png", FILE);
+    env.route_start(
+        Method::Post,
+        START_CREATE,
+        start_answer(&[(1, 0, 8), (2, 8, 8), (3, 16, 4)]),
+    );
+    env.route_chunk(1, 403, None);
+    env.transport
+        .route_json(Method::Delete, OP_9_ABORT, 200, json!({}));
+    assert_refused(
+        &env,
+        "chunk 1 of 3 was refused by the storage: HTTP 403 (the upload URL's `/expirationTimeMs` was 1790000000000)",
+        1,
+    )
+    .await;
+}
+
+// ---- item 3: the file is examined before the ordinary update is sent
+
+/// An update that changes the name and the file, planned, and then the file changed.
+async fn stale_plan_with_a_metadata_change(name: &str, changed: &[u8]) -> (Env, Applied) {
+    let env = Env::new(name);
+    let state = bound(&env, b"old bytes");
+    env.transport.route_json(
+        Method::Get,
+        READ_555,
+        200,
+        model_read("Old name", "1", "Model"),
+    );
+    env.transport.route_json(
+        Method::Patch,
+        "assets/v1/assets/555?",
+        200,
+        json!({"operationId": "op-2", "done": true, "error": null, "response": {"assetId": "555", "revisionId": "2"}}),
+    );
+    let project = model_project("New name", "model");
+    let planned = run_plan(&env, asset(), project.clone(), &state).await;
+    env.file("logo.png", changed);
+    let applied = run_apply_stale(&env, asset(), project, &planned, state).await;
+    (env, applied)
+}
+
+#[tokio::test]
+async fn t56_stale_plan_with_a_metadata_change() {
+    let (env, applied) =
+        stale_plan_with_a_metadata_change("stale-meta", b"ABCDEFGHIJKLMNOPQRST").await;
+    let logo = result(&applied, "assets.logo");
+    assert_eq!(logo.outcome, Outcome::Failed);
+    assert!(
+        logo.error
+            .as_deref()
+            .unwrap()
+            .contains("changed after the plan was made"),
+        "{:?}",
+        logo.error
+    );
+    // The name is not written, and the error does not say it was.
+    assert!(env.writes().is_empty(), "{:?}", env.writes());
+    assert!(
+        !logo.error.as_deref().unwrap().contains("already written"),
+        "{:?}",
+        logo.error
+    );
+}
+
+#[tokio::test]
+async fn a_file_that_cannot_be_read_sends_nothing_with_a_metadata_change() {
+    let (env, applied) = {
+        let env = Env::new("unreadable");
+        let state = bound(&env, b"old bytes");
+        env.transport.route_json(
+            Method::Get,
+            READ_555,
+            200,
+            model_read("Old name", "1", "Model"),
+        );
+        let project = model_project("New name", "model");
+        let planned = run_plan(&env, asset(), project.clone(), &state).await;
+        std::fs::remove_file(env.dir.join("logo.png")).unwrap();
+        let applied = run_apply_stale(&env, asset(), project, &planned, state).await;
+        (env, applied)
+    };
+    let logo = result(&applied, "assets.logo");
+    assert_eq!(logo.outcome, Outcome::Failed);
+    assert!(env.writes().is_empty(), "{:?}", env.writes());
+}
+
+#[tokio::test]
+async fn t56_plan_note_and_size_edges() {
+    // A file that needs 10,001 chunks and a new name: nothing is written.
+    let env = Env::new("too-many");
+    let state = bound(&env, b"old bytes");
+    env.file("logo.png", &vec![b'x'; 80_001]);
+    env.transport.route_json(
+        Method::Get,
+        READ_555,
+        200,
+        model_read("Old name", "1", "Model"),
+    );
+    let applied = run_apply(&env, asset(), model_project("New name", "model"), state).await;
+    let logo = result(&applied, "assets.logo");
+    assert_eq!(logo.outcome, Outcome::Failed);
+    assert_eq!(
+        logo.error.as_deref(),
+        Some(
+            "not sent: logo.png cannot be sent in chunks, because a file of 80001 bytes in chunks of 8 would be 10001 chunks, and rollout plans for at most 10000"
+        )
+    );
+    assert!(env.writes().is_empty(), "{:?}", env.writes());
+
+    // One chunk is `1 chunk`, and 2 or more are `chunks`.
+    for (size, chunk_size, expected) in [
+        (
+            11_usize,
+            20_u64,
+            "sent in 1 chunk of up to 20 bytes (Roblox's multipart upload, EXPERIMENTAL)",
+        ),
+        (
+            11,
+            8,
+            "sent in 2 chunks of up to 8 bytes (Roblox's multipart upload, EXPERIMENTAL)",
+        ),
+    ] {
+        let env = Env::new("note");
+        env.file("logo.png", &vec![b'x'; size]);
+        let planned = run_plan(&env, asset_with(10, chunk_size), project(), &State::new()).await;
+        let found = planned
+            .resources
+            .iter()
+            .find(|r| r.address == "assets.logo")
+            .unwrap();
+        let note = found
+            .changes
+            .iter()
+            .find(|c| c.name == "file")
+            .unwrap()
+            .note
+            .clone()
+            .unwrap();
+        assert!(note.ends_with(expected), "{note}");
+    }
+}
+
+#[tokio::test]
+async fn a_failure_after_the_ordinary_update_says_what_it_wrote_and_that_the_file_was_not_uploaded()
+{
+    let env = Env::new("after-ordinary");
+    let state = bound(&env, b"old bytes");
+    env.transport.route_json_times(
+        Method::Get,
+        READ_555,
+        200,
+        model_read("Old name", "1", "Model"),
+        1,
+    );
+    env.transport.route_json(
+        Method::Get,
+        READ_555,
+        200,
+        model_read("New name", "2", "Model"),
+    );
+    env.transport.route_json(
+        Method::Patch,
+        "assets/v1/assets/555?",
+        200,
+        json!({"operationId": "op-2", "done": true, "error": null, "response": {"assetId": "555", "revisionId": "2"}}),
+    );
+    env.transport.route_json(
+        Method::Patch,
+        START_UPDATE,
+        200,
+        start_answer(&[(1, 0, 8), (2, 8, 8), (3, 16, 4)]),
+    );
+    env.route_chunk(1, 500, None);
+    env.transport
+        .route_json(Method::Delete, OP_9_ABORT, 200, json!({}));
+
+    let applied = run_apply(&env, asset(), model_project("New name", "model"), state).await;
+
+    let logo = result(&applied, "assets.logo");
+    assert_eq!(logo.outcome, Outcome::Failed);
+    assert_eq!(
+        logo.error.as_deref(),
+        Some(
+            "chunk 1 of 3 was refused by the storage: HTTP 500 (the upload URL's `/expirationTimeMs` was 1790000000000); the ordinary update had already written name, and the file was not uploaded"
+        )
+    );
+    // The ordinary update was sent, and then the failed chunk's upload was aborted.
+    assert_eq!(
+        env.writes()[0],
+        "PATCH assets/v1/assets/555?updateMask=displayName"
+    );
+    assert_eq!(env.of(Method::Delete, OP_9_ABORT).len(), 1);
+}
+
+/// After the ordinary update, a completion that answers a 5xx may have been applied: the message does not say the file
+/// was not uploaded, and no abort is sent.
+#[tokio::test]
+async fn a_completion_of_unknown_outcome_after_the_ordinary_update_does_not_say_the_file_was_not_uploaded()
+ {
+    let env = Env::new("after-ordinary-unknown");
+    let state = bound(&env, b"old bytes");
+    env.transport.route_json_times(
+        Method::Get,
+        READ_555,
+        200,
+        model_read("Old name", "1", "Model"),
+        1,
+    );
+    env.transport.route_json(
+        Method::Get,
+        READ_555,
+        200,
+        model_read("New name", "2", "Model"),
+    );
+    env.transport.route_json(
+        Method::Patch,
+        "assets/v1/assets/555?",
+        200,
+        json!({"operationId": "op-2", "done": true, "error": null, "response": {"assetId": "555", "revisionId": "2"}}),
+    );
+    env.transport.route_json(
+        Method::Patch,
+        START_UPDATE,
+        200,
+        start_answer(&[(1, 0, 8), (2, 8, 8), (3, 16, 4)]),
+    );
+    for n in 1..=3 {
+        env.route_chunk(n, 200, Some(&format!("\"etag-{n}\"")));
+    }
+    env.transport
+        .route_json(Method::Post, OP_9_CHUNK_DONE, 200, json!({}));
+    env.transport
+        .route_json(Method::Post, OP_9_DONE, 500, json!({"message": "internal"}));
+    env.transport
+        .route_json(Method::Delete, OP_9_ABORT, 200, json!({}));
+
+    let applied = run_apply(&env, asset(), model_project("New name", "model"), state).await;
+
+    let logo = result(&applied, "assets.logo");
+    assert_eq!(logo.outcome, Outcome::Failed);
+    let error = logo.error.as_deref().unwrap_or_default();
+    assert!(
+        error.ends_with(
+            "; the ordinary update had already written name, and whether the file was uploaded is not known"
+        ),
+        "{error}"
+    );
+    assert!(!error.contains("was not uploaded"), "{error}");
+    assert_eq!(
+        env.writes()[0],
+        "PATCH assets/v1/assets/555?updateMask=displayName"
+    );
+    assert_eq!(env.of(Method::Post, OP_9_DONE).len(), 1);
+    assert!(env.of(Method::Delete, OP_9_ABORT).is_empty());
+}
+
+// ---- item 4: an upload URL is judged with a URL parser, before any chunk goes
+
+#[tokio::test]
+async fn an_upload_url_the_judge_refuses_is_refused_before_any_chunk_with_one_abort() {
+    for (mutate_url, reason) in [
+        (
+            format!("https://evil.example\\@{STORAGE}/chunk/2?X-Sig=SIGSECRET"),
+            "the upload URL for chunk 2 is refused: the URL holds a backslash, whitespace or a control character (the host read from it is evil.example)",
+        ),
+        (
+            format!("https://user:PASSWD@{STORAGE}/chunk/2?X-Sig=SIGSECRET"),
+            "the upload URL for chunk 2 is refused: the URL carries a user name or a password (the host read from it is storage.example.test)",
+        ),
+        (
+            format!("https://{STORAGE}/chunk/2?X-Sig=SIG SECRET"),
+            "the upload URL for chunk 2 is refused: the URL holds a backslash, whitespace or a control character (the host read from it is storage.example.test)",
+        ),
+        (
+            format!("https://{STORAGE}/chunk/2\n?X-Sig=SIGSECRET"),
+            "the upload URL for chunk 2 is refused: the URL holds a backslash, whitespace or a control character",
+        ),
+        (
+            "https://:443/chunk/2?X-Sig=SIGSECRET".to_owned(),
+            "the upload URL for chunk 2 is refused: the URL cannot be read",
+        ),
+        (
+            format!("ftp://{STORAGE}/chunk/2?X-Sig=SIGSECRET"),
+            "the upload URL for chunk 2 is refused: only https:// URLs are accepted (the host read from it is storage.example.test)",
+        ),
+        (
+            format!("{STORAGE}/chunk/2?X-Sig=SIGSECRET"),
+            "the upload URL for chunk 2 is refused: only https:// URLs are accepted",
+        ),
+    ] {
+        let env = refusal_env(
+            "judge",
+            answer_with(|urls| urls[1]["url"] = json!(mutate_url)),
+        );
+        let applied = assert_refused(&env, reason, 1).await;
+        let said = everything_said(&applied);
+        for secret in ["SIGSECRET", "PASSWD", "X-Sig", "SIG SECRET"] {
+            assert!(!said.contains(secret), "{secret} in {said}");
+        }
+        // No chunk went, not even the first.
+        assert!(env.storage().is_empty(), "{mutate_url}");
+    }
+}
+
+#[tokio::test]
+async fn a_bad_url_as_the_last_of_three_sends_no_chunk_at_all() {
+    let env = refusal_env(
+        "last-bad",
+        answer_with(|urls| {
+            urls[2]["url"] = json!(format!("https://user:PASSWD@{STORAGE}/chunk/3?X"))
+        }),
+    );
+    assert_refused(&env, "the upload URL for chunk 3 is refused", 1).await;
+    assert!(env.storage().is_empty());
+    assert!(env.of(Method::Post, OP_9_CHUNK_DONE).is_empty());
+}
+
+#[tokio::test]
+async fn a_chunk_number_given_twice_is_refused_wherever_it_is_in_the_list() {
+    // Not next to each other once sorted by position: 1 at 0, 2 at 8, 1 at 16.
+    let env = refusal_env(
+        "repeat-apart",
+        start_answer(&[(1, 0, 8), (2, 8, 8), (1, 16, 4)]),
+    );
+    assert_refused(&env, "the answer gave two upload URLs for chunk 1", 1).await;
+    assert!(env.storage().is_empty());
+}
+
+#[tokio::test]
+async fn one_url_given_for_two_chunks_is_refused() {
+    let env = refusal_env(
+        "same-url",
+        answer_with(|urls| {
+            let first = urls[0]["url"].clone();
+            urls[1]["url"] = first.clone();
+            urls[2]["url"] = first;
+        }),
+    );
+    assert_refused(
+        &env,
+        "the answer gave one upload URL for both chunk 1 and chunk 2",
+        1,
+    )
+    .await;
+    assert!(env.storage().is_empty());
+}
+
+// ---- item 5: no abort after a completion whose outcome is unknown
+
+#[tokio::test]
+async fn a_completion_that_may_have_been_applied_is_not_aborted() {
+    for update in [false, true] {
+        for dropped in [false, true] {
+            // The first route for the completion answers.
+            let failing = |env: &Env| {
+                if dropped {
+                    env.transport.route_error(
+                        Method::Post,
+                        OP_9_DONE,
+                        TransportError::Connect("connection reset".to_owned()),
+                    );
+                } else {
+                    env.transport.route_json(
+                        Method::Post,
+                        OP_9_DONE,
+                        500,
+                        json!({"message": "internal"}),
+                    );
+                }
+            };
+            let (env, state) = if update {
+                update_env("unknown-done-update", &failing)
+            } else {
+                create_env("unknown-done-create", &failing)
+            };
+
+            let applied = run_either(&env, state, update).await;
+
+            let logo = result(&applied, "assets.logo");
+            assert_eq!(logo.outcome, Outcome::Failed, "{update} {dropped}");
+            assert_eq!(env.of(Method::Post, OP_9_DONE).len(), 1);
+            // No abort, to an upload that may be complete.
+            assert!(
+                env.of(Method::Delete, OP_9_ABORT).is_empty(),
+                "{update} {dropped}: {:?}",
+                env.sequence()
+            );
+            if update {
+                // State is as it was: the next plan offers the file again.
+                let file = applied
+                    .state
+                    .resource("assets.logo")
+                    .unwrap()
+                    .files
+                    .get("file")
+                    .unwrap()
+                    .clone();
+                assert_eq!(file.remote_id, "1");
+                assert_eq!(file.sha256, sha(b"old bytes"));
+            } else {
+                // A create stays pending, as the ordinary create does after an answer it cannot trust.
+                assert!(applied.state.resource("assets.logo").is_none());
+                assert!(applied.state.is_pending("assets.logo"), "{dropped}");
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_completion_roblox_refuses_with_a_404_is_still_aborted() {
+    for update in [false, true] {
+        let refusing = |env: &Env| {
+            env.transport.route_json(
+                Method::Post,
+                OP_9_DONE,
+                404,
+                json!({"message": "no such upload"}),
+            );
+        };
+        let (env, state) = if update {
+            update_env("refused-done-update", &refusing)
+        } else {
+            create_env("refused-done-create", &refusing)
+        };
+        let applied = run_either(&env, state, update).await;
+        assert_eq!(
+            result(&applied, "assets.logo").outcome,
+            Outcome::Failed,
+            "{update}"
+        );
+        assert_eq!(env.of(Method::Delete, OP_9_ABORT).len(), 1, "{update}");
+    }
+}
+
+// ---- item 6: the plan's hash does not hold the file in memory
+
+/// A file of `size` bytes: byte `i` is `i % 251`.
+fn patterned(size: usize) -> Vec<u8> {
+    (0..size)
+        .map(|i| u8::try_from(i % 251).unwrap_or(0))
+        .collect()
+}
+
+#[test]
+fn the_hash_of_a_file_is_the_same_whatever_the_block_it_is_read_in() {
+    let dir = dir("hash");
+    let block = 1_usize << 20;
+    // Hashes taken with another SHA-256 (Python's hashlib).
+    for (size, expected) in [
+        (
+            0,
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        ),
+        (
+            block,
+            "631b84027d6b9e52b539c4e8373622d23032dfadc64d60af87339c9037e4f769",
+        ),
+        (
+            block + 5,
+            "b5c324a19845fd0e5fd3bb9471d9ced2215154672c50aca851fc0ca780f761da",
+        ),
+        (
+            3 * block + 1,
+            "fc66cb381d8de4396b685896bfef3b1811ca920b052873bea5227a354fd64f37",
+        ),
+    ] {
+        let path = dir.join(format!("f{size}.bin"));
+        std::fs::write(&path, patterned(size)).unwrap();
+        assert_eq!(crate::plan::file_sha256(&path).unwrap(), expected, "{size}");
+    }
+    // The same error as before for a file that is not there.
+    let error = crate::plan::file_sha256(&dir.join("missing.bin")).unwrap_err();
+    assert!(error.to_string().contains("missing.bin"), "{error}");
 }

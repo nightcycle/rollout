@@ -145,18 +145,139 @@ fn a_chunk_put_error_never_quotes_the_signed_url() {
     let text = error.to_string();
     assert!(!text.contains("SECRETSIGNATURE"), "{text}");
     assert!(!text.contains("X-Signature"), "{text}");
+    assert!(!text.contains("/upload/abc"), "{text}");
     assert!(text.contains("storage.example.test"), "{text}");
-    assert!(text.contains("connection reset"), "{text}");
+    assert!(text.contains("a URL was left out"), "{text}");
 }
 
 #[test]
-fn urls_in_a_message_are_cut_down_to_their_host() {
+fn a_chunk_put_marks_its_request_as_one_whose_url_is_not_shown() {
+    let (client, transport) = client(true, true);
+    transport.push_response(200, vec![], "");
+    put(&client, STORAGE_URL, "PUT").unwrap();
+    assert!(transport.requests()[0].hide_url);
+}
+
+/// `scrub_urls` cuts the message at the first URL, whatever the URL holds.
+#[test]
+fn c56_scrub_cases() {
     use crate::storage::scrub_urls;
+    let left_out = "(a URL was left out, and everything after it)";
+    // A URL holding each character that used to end it, and a signature after it.
+    for odd in ["(", ")", ",", "'", "\"", ">", " "] {
+        let message = format!(
+            "error sending request for url (https://h.test/p{odd}x?sig=SECRET1): reset SECRET2"
+        );
+        let out = scrub_urls(&message);
+        assert_eq!(
+            out,
+            format!("error sending request for url ({left_out}"),
+            "{odd}"
+        );
+        assert!(!out.contains("SECRET"), "{odd}: {out}");
+        assert!(!out.contains("://"), "{odd}: {out}");
+    }
+    // Two URLs in one message: the second is after the first, so it goes with it.
+    let out = scrub_urls("a https://one.test/x?sig=SECRET1 then http://two.test/y?sig=SECRET2 end");
+    assert_eq!(out, format!("a {left_out}"));
+    // The scheme goes with the URL, whatever it is.
+    assert_eq!(scrub_urls("x wss://h.test/p"), format!("x {left_out}"));
+    assert_eq!(scrub_urls("://h.test/p"), left_out);
+    // No URL: the message is kept as it is.
+    assert_eq!(scrub_urls("no url here"), "no url here");
+    assert_eq!(scrub_urls(""), "");
+}
+
+#[test]
+fn the_upload_host_judge_gives_the_parsed_host_or_the_reason() {
+    const SPACE: &str = "the URL holds a backslash, whitespace or a control character";
+    assert_eq!(upload_host(STORAGE_URL).unwrap(), "storage.example.test");
     assert_eq!(
-        scrub_urls("a https://h.test/p?q=1 b (http://h.test/x) c", "h.test"),
-        "a https://h.test b (http://h.test) c"
+        upload_host("HTTPS://STORAGE.example.test:8443/x?y=1#z").unwrap(),
+        "storage.example.test"
     );
-    assert_eq!(scrub_urls("no url here", "h.test"), "no url here");
+    assert_eq!(
+        upload_host("https://[2001:db8::1]/up").unwrap(),
+        "[2001:db8::1]"
+    );
+    let refused = |url: &str| upload_host(url).unwrap_err();
+    for url in [
+        "http://storage.example.test/x",
+        "ftp://storage.example.test/x",
+        "storage.example.test/x",
+        "//storage.example.test/x",
+        "",
+    ] {
+        assert_eq!(
+            refused(url).reason,
+            "only https:// URLs are accepted",
+            "{url}"
+        );
+    }
+    let no_host = refused("https://:443/up?sig=SECRET");
+    assert_eq!(no_host.host, None);
+    assert!(!no_host.reason.contains("SECRET"), "{no_host:?}");
+    let user = refused("https://user:PASSWD@storage.example.test/up?sig=SECRET");
+    assert_eq!(user.reason, "the URL carries a user name or a password");
+    assert_eq!(user.host.as_deref(), Some("storage.example.test"));
+    let user_only = refused("https://user@storage.example.test/up");
+    assert_eq!(
+        user_only.reason,
+        "the URL carries a user name or a password"
+    );
+    // A backslash before an `@` changes the host: the one named is the one the parser reads.
+    let backslash = refused("https://evil.example\\@storage.example.test/up?sig=SECRET");
+    assert_eq!(backslash.reason, SPACE);
+    assert_eq!(backslash.host.as_deref(), Some("evil.example"));
+    for url in [
+        "https://storage.example.test/a b?sig=SECRET",
+        "https://storage.example.test/a\nb?sig=SECRET",
+        "https://storage.example.test/a\tb",
+        "https://storage.example.test/a\u{7f}b",
+        " https://storage.example.test/a",
+        "https://storage.example.test/a ",
+    ] {
+        assert_eq!(refused(url).reason, SPACE, "{url:?}");
+    }
+    // No refusal holds any part of the URL beyond the host.
+    for url in [
+        "https://user:PASSWD@storage.example.test/up?sig=SECRET",
+        "https://storage.example.test/a b?sig=SECRET",
+        "http://storage.example.test/up?sig=SECRET",
+    ] {
+        let text = format!("{:?}", refused(url));
+        assert!(
+            !text.contains("SECRET") && !text.contains("PASSWD") && !text.contains("/up"),
+            "{text}"
+        );
+    }
+}
+
+#[test]
+fn a_chunk_put_to_a_url_the_judge_refuses_is_refused_with_no_request() {
+    for (url, reason) in [
+        (
+            "https://user:PASSWD@storage.example.test/up?sig=SECRET",
+            "user name or a password",
+        ),
+        (
+            "https://evil.example\\@storage.example.test/up?sig=SECRET",
+            "backslash, whitespace or a control character",
+        ),
+        (
+            "https://storage.example.test/a\nb?sig=SECRET",
+            "backslash, whitespace or a control character",
+        ),
+    ] {
+        let (client, transport) = client(true, true);
+        let text = put(&client, url, "PUT").unwrap_err().to_string();
+        assert!(text.contains(reason), "{text}");
+        assert!(
+            !text.contains("SECRET") && !text.contains("PASSWD"),
+            "{text}"
+        );
+        assert!(transport.requests().is_empty(), "{url}");
+    }
 }
 
 /// The module that sends to a storage URL does not name anything of the path that adds a credential. If this fails, a

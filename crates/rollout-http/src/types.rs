@@ -81,6 +81,9 @@ pub struct HttpRequest {
     /// Follow no redirect for this request: a 3xx answer is returned as it is, whatever policy the transport was
     /// built with. For a request that goes to a URL the caller does not control (a pre-signed upload URL).
     pub no_redirects: bool,
+    /// The URL is not to be shown (a pre-signed upload URL carries a signature): a transport takes it out of the text
+    /// of any error it makes, so that no part of it is shown.
+    pub hide_url: bool,
 }
 
 impl HttpRequest {
@@ -95,6 +98,7 @@ impl HttpRequest {
             idempotent: false,
             rate_limit_key: None,
             no_redirects: false,
+            hide_url: false,
         }
     }
 

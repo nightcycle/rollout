@@ -172,7 +172,11 @@ impl Transport for ReqwestTransport {
             }
         }
 
-        let response = builder.send().await.map_err(map_reqwest_error)?;
+        let hide_url = request.hide_url;
+        let response = builder
+            .send()
+            .await
+            .map_err(|err| map_reqwest_error(err, hide_url))?;
         let status = response.status().as_u16();
 
         let mut headers = Vec::with_capacity(response.headers().len());
@@ -184,7 +188,11 @@ impl Transport for ReqwestTransport {
             headers.push((name.as_str().to_owned(), value_str));
         }
 
-        let body = response.bytes().await.map_err(map_reqwest_error)?.to_vec();
+        let body = response
+            .bytes()
+            .await
+            .map_err(|err| map_reqwest_error(err, hide_url))?
+            .to_vec();
 
         Ok(HttpResponse {
             status,
@@ -194,7 +202,9 @@ impl Transport for ReqwestTransport {
     }
 }
 
-fn map_reqwest_error(err: reqwest::Error) -> TransportError {
+/// The error a request came to. With `hide_url`, the URL is taken off the error first, so its text holds no part of it.
+fn map_reqwest_error(err: reqwest::Error, hide_url: bool) -> TransportError {
+    let err = if hide_url { err.without_url() } else { err };
     if err.is_timeout() {
         TransportError::Timeout
     } else if err.is_connect() {
@@ -226,5 +236,42 @@ mod tests {
             transport.client_for(&request),
             &transport.unredirected
         ));
+    }
+
+    /// A closed port on the loopback address: the connection is refused and nothing else happens.
+    fn closed_port() -> u16 {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        drop(listener);
+        port
+    }
+
+    #[tokio::test]
+    async fn c56_a_secret_url_is_not_in_the_text_of_a_transport_error() {
+        // The limit is long on purpose: a refused connection answers at once on Linux and macOS and after a second or
+        // so on Windows, and a timeout has no text to judge.
+        let transport = ReqwestTransport::with_redirects(
+            "rollout-test/0.1",
+            Duration::from_secs(30),
+            Redirects::SameHost,
+        )
+        .unwrap();
+        let url = format!(
+            "http://127.0.0.1:{}/up?X-Signature=SECRETSIG",
+            closed_port()
+        );
+        let mut request = HttpRequest::new(Method::Put, url);
+        request.hide_url = true;
+        let hidden = transport.send(&request).await.unwrap_err().to_string();
+        // It is the error that carries the library's own text, which is the text that could quote the URL.
+        assert!(hidden.starts_with("connection failed: "), "{hidden}");
+        assert!(!hidden.contains("SECRETSIG"), "{hidden}");
+        assert!(!hidden.contains("://"), "{hidden}");
+        assert!(!hidden.contains("X-Signature"), "{hidden}");
+
+        // Another request is as it was: the error quotes the URL.
+        request.hide_url = false;
+        let plain = transport.send(&request).await.unwrap_err().to_string();
+        assert!(plain.contains("://"), "{plain}");
     }
 }

@@ -37,6 +37,15 @@ impl Chunking<'_> {
         };
         Some(ordinary)
     }
+
+    /// What the ordinary update written first carries: the call's properties but the file's.
+    pub(super) fn ordinary_properties(&self, call: &WriteCall) -> Vec<String> {
+        call.properties
+            .iter()
+            .filter(|p| **p != self.part.property)
+            .cloned()
+            .collect()
+    }
 }
 
 /// What reading the file through once found.
@@ -122,33 +131,53 @@ fn check_urls(
     if entries.is_empty() {
         return Err(format!("{start_op}: the answer gave no upload URLs"));
     }
+    // Every URL is judged before any chunk is sent: by the one judge the client's request uses, which names the host the
+    // request would go to and never another part of the URL.
     for entry in &entries {
-        if !entry
-            .url
-            .get(..8)
-            .is_some_and(|prefix| prefix.eq_ignore_ascii_case("https://"))
-        {
+        if let Err(refusal) = rollout_client::upload_host(&entry.url) {
+            let host = refusal
+                .host
+                .map(|host| format!(" (the host read from it is {host})"))
+                .unwrap_or_default();
             return Err(format!(
-                "{start_op}: the upload URL for chunk {} is not an https:// URL, and rollout sends a chunk only to one",
-                entry.chunk
+                "{start_op}: the upload URL for chunk {} is refused: {}{host}",
+                entry.chunk, refusal.reason
             ));
         }
         if !entry.verb.eq_ignore_ascii_case("PUT") {
+            let verb = if (1..=10).contains(&entry.verb.len())
+                && entry.verb.chars().all(|c| c.is_ascii_alphabetic())
+            {
+                format!("the verb {}", entry.verb)
+            } else {
+                "an unusable verb".to_owned()
+            };
             return Err(format!(
-                "{start_op}: the upload URL for chunk {} names the verb {}, and rollout sends a chunk only with PUT",
-                entry.chunk, entry.verb
+                "{start_op}: the upload URL for chunk {} names {verb}, and rollout sends a chunk only with PUT",
+                entry.chunk
+            ));
+        }
+    }
+    // Wherever they are in the list: a chunk number twice, and one URL for two chunks.
+    let mut chunks = BTreeSet::new();
+    for entry in &entries {
+        if !chunks.insert(entry.chunk) {
+            return Err(format!(
+                "{start_op}: the answer gave two upload URLs for chunk {}",
+                entry.chunk
+            ));
+        }
+    }
+    let mut urls: BTreeMap<&str, u64> = BTreeMap::new();
+    for entry in &entries {
+        if let Some(first) = urls.insert(entry.url.as_str(), entry.chunk) {
+            return Err(format!(
+                "{start_op}: the answer gave one upload URL for both chunk {first} and chunk {}",
+                entry.chunk
             ));
         }
     }
     entries.sort_by_key(|entry| (entry.offset, entry.chunk));
-    for pair in entries.windows(2) {
-        if pair[0].chunk == pair[1].chunk {
-            return Err(format!(
-                "{start_op}: the answer gave two upload URLs for chunk {}",
-                pair[0].chunk
-            ));
-        }
-    }
     if entries.len() != plan.len() {
         return Err(format!(
             "{start_op}: the answer gave {} upload URLs for a file sent as {} chunks",
@@ -173,6 +202,115 @@ fn check_urls(
         expected_offset = expected_offset.saturating_add(entry.length);
     }
     Ok(entries)
+}
+
+/// What kind of value this is, for a message that must not quote it.
+fn kind_of(value: Option<&Value>) -> &'static str {
+    match value {
+        None => "missing",
+        Some(Value::Null) => "null",
+        Some(Value::Bool(_)) => "true or false",
+        Some(Value::Number(_)) => "a number",
+        Some(Value::String(_)) => "text",
+        Some(Value::Array(_)) => "a list",
+        Some(Value::Object(_)) => "an object",
+    }
+}
+
+/// The warnings a reader recorded while reading `root`, with what was found at each place named by its kind and not
+/// by its value, and the place given in full (`prefix` and the pointer read). The upload URLs are signed, so no value
+/// of the list is quoted.
+fn without_values(found: Warnings, root: &Value, prefix: &str) -> Warnings {
+    let mut out = Warnings::new();
+    for warning in &found {
+        let kind = kind_of(root.pointer(&warning.pointer));
+        out.push(Warning {
+            context: warning.context.clone(),
+            pointer: format!("{prefix}{}", warning.pointer),
+            expected: warning.expected.clone(),
+            found: kind.to_owned(),
+        });
+    }
+    out
+}
+
+/// One element of the start answer's URL list, read one field at a time.
+fn read_url_entry(
+    element: &Value,
+    index: usize,
+    def: &ChunkedDef,
+    warnings: &mut Warnings,
+) -> Result<UrlEntry, String> {
+    let names = &def.url;
+    let mut reader = Reader::new(element, def.start.op.clone(), warnings);
+    let unusable = |what: &str, pointer: &str| {
+        format!(
+            "{}: upload URL {} of the answer has no usable {what} (`{pointer}`)",
+            def.start.op,
+            index + 1
+        )
+    };
+    // A number the answer leaves out when it is zero, where the definition says so: absent is 0. A null or a
+    // mistyped value is still unusable.
+    let zero = |name: &str, pointer: &str| {
+        names.omitted_when_zero.iter().any(|n| n == name) && element.pointer(pointer).is_none()
+    };
+    let chunk = if zero("chunk", &names.chunk) {
+        0
+    } else {
+        reader
+            .unsigned(&names.chunk)
+            .known()
+            .ok_or_else(|| unusable("chunk number", &names.chunk))?
+    };
+    let verb = reader
+        .string(&names.verb)
+        .known()
+        .filter(|verb| !verb.trim().is_empty())
+        .ok_or_else(|| {
+            format!(
+                "{}: the upload URL for chunk {chunk} names no verb, and rollout sends a chunk only with PUT",
+                def.start.op
+            )
+        })?;
+    let url = reader
+        .string(&names.url)
+        .known()
+        .filter(|url| !url.trim().is_empty())
+        .ok_or_else(|| unusable("URL", &names.url))?;
+    let offset = if zero("offset", &names.offset) {
+        0
+    } else {
+        reader
+            .unsigned(&names.offset)
+            .known()
+            .ok_or_else(|| unusable("start position", &names.offset))?
+    };
+    let length = if zero("length", &names.length) {
+        0
+    } else {
+        reader
+            .unsigned(&names.length)
+            .known()
+            .ok_or_else(|| unusable("length", &names.length))?
+    };
+    // The expiry is quoted in a message only if it is digits (a time in milliseconds): the URL is not, and a URL in
+    // this field must not be shown.
+    let expires = names
+        .expires
+        .as_deref()
+        .and_then(|pointer| reader.string(pointer).known())
+        .filter(|value| {
+            (1..=20).contains(&value.len()) && value.chars().all(|c| c.is_ascii_digit())
+        });
+    Ok(UrlEntry {
+        chunk,
+        verb,
+        url,
+        offset,
+        length,
+        expires,
+    })
 }
 
 impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
@@ -213,8 +351,12 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
         let (size, sha256, md5) = read_through(&self.input.project_dir.join(&part.path))
             .map_err(|e| format!("{}: could not read the file: {e}", part.path))?;
         self.matches_plan(&part.property, &part.path, &sha256)?;
-        let plan = chunk_plan(size, chunking.chunked.def.chunk_size)
-            .map_err(|reason| format!("not sent: {} {reason}", part.path))?;
+        let plan = chunk_plan(size, chunking.chunked.def.chunk_size).map_err(|reason| {
+            format!(
+                "not sent: {} cannot be sent in chunks, because {reason}",
+                part.path
+            )
+        })?;
         Ok(ChunkFacts {
             content_type,
             size,
@@ -331,6 +473,9 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
             ))
         })?;
         let total = entries.len();
+        // The bytes are hashed as they are read for sending. The URLs tile the file in order, so the chunks in order are the
+        // file: if their hash is not the one taken at the start, the file changed while it was sent.
+        let mut sent = Sha256::new();
         for entry in &entries {
             let held = self.go().await.map_err(nothing_made)?;
             let data = read_chunk(&mut file, entry.offset, entry.length).map_err(|e| {
@@ -342,6 +487,7 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
                     entry.chunk
                 ))
             })?;
+            sent.update(&data);
             let answer = match self
                 .client
                 .put_chunk(&entry.url, &entry.verb, data, &held)
@@ -402,6 +548,16 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
             }
         }
 
+        // The file as it was read for sending is the file as it was hashed: if not, it was changed while it was sent, and
+        // what Roblox holds is a mix of old and new bytes. It is not completed.
+        let sent: String = sent.finalize().iter().map(|b| format!("{b:02x}")).collect();
+        if sent != facts.sha256 {
+            return Err(refused(format!(
+                "{}: the file changed while it was being sent, so the upload was abandoned and nothing was made",
+                chunking.part.path
+            )));
+        }
+
         // 3. Done: the answer is an operation, waited for as the one call's is.
         let mut params = Map::new();
         params.insert(def.done.param.clone(), Value::String(named));
@@ -412,7 +568,15 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
             .await
         {
             Ok(completed) => completed,
-            Err(error) => return Err(self.failure_of(error)),
+            Err(error) => {
+                let failed = self.failure_of(error);
+                // A completion that may have been applied (a 5xx, a dropped connection) is not aborted: the upload may be
+                // complete, which is the case an abort is not sent in. One Roblox refused is aborted, as before.
+                if matches!(failed, Sent::Failed(_, _, Fate::Unknown)) {
+                    *operation = None;
+                }
+                return Err(failed);
+            }
         };
         // The completion was accepted: the upload is complete on the storage's side, and Roblox documents nothing about
         // aborting it now. From here a failure is the ordinary upload's wait failure, with its fate, and no abort is sent.
@@ -475,7 +639,8 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
         }
     }
 
-    /// The upload URLs of the start call's answer, each read one field at a time.
+    /// The upload URLs of the start call's answer, each read one field at a time. A warning about a value in the list
+    /// names the place and the kind of value found, never the value: the list holds signed URLs.
     fn read_urls(
         &mut self,
         started: &CallOutcome,
@@ -485,78 +650,19 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
         let Some(json) = &started.json else {
             return Err(none());
         };
-        let list = Reader::new(json, def.start.op.clone(), &mut self.warnings)
+        let mut found = Warnings::new();
+        let list = Reader::new(json, def.start.op.clone(), &mut found)
             .array(&def.start.urls)
-            .known()
-            .ok_or_else(none)?;
-        let names = &def.url;
+            .known();
+        self.warnings.extend(without_values(found, json, ""));
+        let list = list.ok_or_else(none)?;
         let mut entries = Vec::with_capacity(list.len());
         for (index, element) in list.iter().enumerate() {
-            let mut reader = Reader::new(element, def.start.op.clone(), &mut self.warnings);
-            let unusable = |what: &str, pointer: &str| {
-                format!(
-                    "{}: upload URL {} of the answer has no usable {what} (`{pointer}`)",
-                    def.start.op,
-                    index + 1
-                )
-            };
-            // A number the answer leaves out when it is zero, where the definition says so: absent is 0. A null or a
-            // mistyped value is still unusable.
-            let zero = |name: &str, pointer: &str| {
-                names.omitted_when_zero.iter().any(|n| n == name)
-                    && element.pointer(pointer).is_none()
-            };
-            let chunk = if zero("chunk", &names.chunk) {
-                0
-            } else {
-                reader
-                    .unsigned(&names.chunk)
-                    .known()
-                    .ok_or_else(|| unusable("chunk number", &names.chunk))?
-            };
-            let verb = reader
-                .string(&names.verb)
-                .known()
-                .filter(|verb| !verb.trim().is_empty())
-                .ok_or_else(|| {
-                    format!(
-                        "{}: the upload URL for chunk {chunk} names no verb, and rollout sends a chunk only with PUT",
-                        def.start.op
-                    )
-                })?;
-            let url = reader
-                .string(&names.url)
-                .known()
-                .filter(|url| !url.trim().is_empty())
-                .ok_or_else(|| unusable("URL", &names.url))?;
-            let offset = if zero("offset", &names.offset) {
-                0
-            } else {
-                reader
-                    .unsigned(&names.offset)
-                    .known()
-                    .ok_or_else(|| unusable("start position", &names.offset))?
-            };
-            let length = if zero("length", &names.length) {
-                0
-            } else {
-                reader
-                    .unsigned(&names.length)
-                    .known()
-                    .ok_or_else(|| unusable("length", &names.length))?
-            };
-            let expires = names
-                .expires
-                .as_deref()
-                .and_then(|pointer| reader.string(pointer).known());
-            entries.push(UrlEntry {
-                chunk,
-                verb,
-                url,
-                offset,
-                length,
-                expires,
-            });
+            let mut found = Warnings::new();
+            let entry = read_url_entry(element, index, def, &mut found);
+            let place = format!("{}/{index}", def.start.urls);
+            self.warnings.extend(without_values(found, element, &place));
+            entries.push(entry?);
         }
         Ok(entries)
     }

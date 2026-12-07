@@ -540,13 +540,27 @@ pub fn spends_money(definition: &Definition, resource: &ResourcePlan) -> bool {
 
 /// Lower-case hex SHA-256 of a file's contents.
 pub fn file_sha256(path: &Path) -> Result<String, EngineError> {
-    let bytes = std::fs::read(path).map_err(|e| EngineError::File {
+    use std::io::Read;
+    let failed = |e: std::io::Error| EngineError::File {
         path: path.display().to_string(),
         message: e.to_string(),
-    })?;
-    let digest = Sha256::digest(&bytes);
-    Ok(digest.iter().map(|b| format!("{b:02x}")).collect())
+    };
+    // Read a block at a time: the file is not held in memory, whatever its size.
+    let mut file = std::fs::File::open(path).map_err(failed)?;
+    let mut sha = Sha256::new();
+    let mut block = vec![0_u8; HASH_BLOCK];
+    loop {
+        let read = file.read(&mut block).map_err(failed)?;
+        if read == 0 {
+            break;
+        }
+        sha.update(&block[..read]);
+    }
+    Ok(sha.finalize().iter().map(|b| format!("{b:02x}")).collect())
 }
+
+/// The block `file_sha256` reads a file in.
+const HASH_BLOCK: usize = 1 << 20;
 
 fn edit_distance(a: &str, b: &str) -> usize {
     let a: Vec<char> = a.chars().collect();
@@ -2163,8 +2177,9 @@ fn note_chunked(
         }
         let text = match rollout_resources::chunk_plan(size, chunked.chunk_size) {
             Ok(plan) => format!(
-                "sent in {} chunks of up to {} bytes (Roblox's multipart upload, EXPERIMENTAL)",
+                "sent in {} {} of up to {} bytes (Roblox's multipart upload, EXPERIMENTAL)",
                 plan.len(),
+                if plan.len() == 1 { "chunk" } else { "chunks" },
                 chunked.chunk_size
             ),
             Err(reason) => format!("cannot be sent in chunks: {reason}"),
