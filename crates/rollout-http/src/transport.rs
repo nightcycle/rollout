@@ -248,6 +248,15 @@ mod tests {
 
     #[tokio::test]
     async fn c56_a_secret_url_is_not_in_the_text_of_a_transport_error() {
+        // The HTTP library sends a request to a proxy named in the environment, the loopback address included, and
+        // this test is for a connection that is refused: with a proxy set it is not run.
+        if ["HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy"]
+            .iter()
+            .any(|name| std::env::var_os(name).is_some())
+        {
+            eprintln!("not run: a proxy is set in the environment");
+            return;
+        }
         // The limit is long on purpose: a refused connection answers at once on Linux and macOS and after a second or
         // so on Windows, and a timeout has no text to judge.
         let transport = ReqwestTransport::with_redirects(

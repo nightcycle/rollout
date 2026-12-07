@@ -38,8 +38,8 @@ impl StorageAnswer {
     }
 }
 
-/// Why a URL is not one a chunk is sent to, and the host the parser read from it, if it read one. The reason is
-/// never a part of the URL.
+/// Why a URL is not one a chunk is sent to, and, for an `https` URL, the host the parser read from it, if it read one.
+/// The reason is never a part of the URL. The host of a URL with another scheme is not given: it can be any text.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UrlRefusal {
     pub reason: String,
@@ -53,7 +53,10 @@ pub struct UrlRefusal {
 pub fn upload_host(url: &str) -> Result<String, UrlRefusal> {
     let read = url::Url::parse(url);
     let parsed = read.as_ref().ok();
+    // Only an `https` URL's host is kept for a message: it is a domain or an address. The "host" the parser reads from
+    // a URL with another scheme can be any text, a signature included.
     let host = parsed
+        .filter(|parsed| parsed.scheme() == "https")
         .and_then(|parsed| parsed.host_str())
         .filter(|host| !host.is_empty())
         .map(str::to_owned);
@@ -110,7 +113,8 @@ pub(crate) async fn put_chunk<T: Transport, C: Clock>(
         message,
     };
     if !verb.eq_ignore_ascii_case("PUT") {
-        return Err(refuse(format!("only PUT is accepted, not {verb}")));
+        // The verb is Roblox's answer's, and is not quoted: a field of that answer can hold anything.
+        return Err(refuse("only PUT is accepted".to_owned()));
     }
     let mut request = HttpRequest::new(Method::Put, url);
     request.body = Some(Body::Bytes {

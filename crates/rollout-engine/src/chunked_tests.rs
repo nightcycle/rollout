@@ -1003,7 +1003,7 @@ async fn an_http_url_is_refused_before_any_chunk_is_sent_and_the_upload_is_abort
     );
     assert_refused(
         &env,
-        "the upload URL for chunk 2 is refused: only https:// URLs are accepted (the host read from it is storage.example.test)",
+        "the upload URL for chunk 2 is refused: only https:// URLs are accepted",
         1,
     )
     .await;
@@ -2571,6 +2571,150 @@ async fn a_completion_of_unknown_outcome_after_the_ordinary_update_does_not_say_
     assert!(env.of(Method::Delete, OP_9_ABORT).is_empty());
 }
 
+/// After the ordinary update, an upload whose operation reports a failure: the message gives that as Roblox's word,
+/// and does not say on its own that the file was not uploaded.
+#[tokio::test]
+async fn an_operation_that_fails_after_the_ordinary_update_is_given_as_what_roblox_reported() {
+    let env = Env::new("after-ordinary-failed");
+    let state = bound(&env, b"old bytes");
+    env.transport.route_json_times(
+        Method::Get,
+        READ_555,
+        200,
+        model_read("Old name", "1", "Model"),
+        1,
+    );
+    env.transport.route_json(
+        Method::Get,
+        READ_555,
+        200,
+        model_read("New name", "2", "Model"),
+    );
+    env.transport.route_json(
+        Method::Patch,
+        "assets/v1/assets/555?",
+        200,
+        json!({"operationId": "op-2", "done": true, "error": null, "response": {"assetId": "555", "revisionId": "2"}}),
+    );
+    env.transport.route_json(
+        Method::Patch,
+        START_UPDATE,
+        200,
+        start_answer(&[(1, 0, 8), (2, 8, 8), (3, 16, 4)]),
+    );
+    for n in 1..=3 {
+        env.route_chunk(n, 200, Some(&format!("\"etag-{n}\"")));
+    }
+    env.transport
+        .route_json(Method::Post, OP_9_CHUNK_DONE, 200, json!({}));
+    env.transport
+        .route_json(Method::Post, OP_9_DONE, 200, pending("op-9"));
+    env.transport.route_json(
+        Method::Get,
+        OPERATION,
+        200,
+        json!({"operationId": "op-9", "done": true, "error": {"code": 3, "message": "the file is not a model"}}),
+    );
+    env.transport
+        .route_json(Method::Delete, OP_9_ABORT, 200, json!({}));
+
+    let applied = run_apply(&env, asset(), model_project("New name", "model"), state).await;
+
+    let logo = result(&applied, "assets.logo");
+    assert_eq!(logo.outcome, Outcome::Failed);
+    let error = logo.error.as_deref().unwrap_or_default();
+    assert!(
+        error.contains("operation op-9 failed: the file is not a model"),
+        "{error}"
+    );
+    assert!(
+        error.ends_with(
+            "; the ordinary update had already written name, and Roblox reported that the upload of the file failed"
+        ),
+        "{error}"
+    );
+    assert!(!error.contains("was not uploaded"), "{error}");
+    assert!(!error.contains("is not known"), "{error}");
+    // The completion was accepted, so no abort is sent.
+    assert!(env.of(Method::Delete, OP_9_ABORT).is_empty());
+}
+
+/// A reader that is interrupted before every read it answers, and gives a few bytes at a time.
+struct Stutter<'a> {
+    left: &'a [u8],
+    interrupt: bool,
+    interrupted: usize,
+}
+
+impl std::io::Read for Stutter<'_> {
+    fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+        self.interrupt = !self.interrupt;
+        if self.interrupt {
+            self.interrupted += 1;
+            return Err(std::io::ErrorKind::Interrupted.into());
+        }
+        let n = self.left.len().min(buffer.len()).min(3);
+        buffer[..n].copy_from_slice(&self.left[..n]);
+        self.left = &self.left[n..];
+        Ok(n)
+    }
+}
+
+/// A reader that fails once it has given some bytes.
+struct Broken(bool);
+
+impl std::io::Read for Broken {
+    fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+        if self.0 {
+            return Err(std::io::Error::other("the disk went away"));
+        }
+        self.0 = true;
+        buffer[0] = b'a';
+        Ok(1)
+    }
+}
+
+#[test]
+fn an_interrupted_read_is_made_again_and_another_failure_is_the_failure() {
+    let mut reader = Stutter {
+        left: FILE,
+        interrupt: false,
+        interrupted: 0,
+    };
+    let mut seen = Vec::new();
+    let size =
+        crate::plan::read_blocks(&mut reader, |block| seen.extend_from_slice(block)).unwrap();
+    assert_eq!(seen, FILE);
+    assert_eq!(size, 20);
+    // Every read that answered was interrupted first, the last one (the end of the file) included.
+    assert_eq!(reader.interrupted, 8);
+
+    let mut seen = Vec::new();
+    let error = crate::plan::read_blocks(&mut Broken(false), |block| seen.extend_from_slice(block))
+        .unwrap_err();
+    assert_eq!(error.to_string(), "the disk went away");
+    assert_eq!(seen, b"a");
+}
+
+/// The host of a URL that is not `https` is not named in the refusal: it can be any text.
+#[tokio::test]
+async fn a_url_of_another_scheme_is_refused_without_its_host() {
+    let env = refusal_env(
+        "other-scheme",
+        answer_with(|urls| urls[1]["url"] = json!("foo://sig=SIGSECRET/chunk/2")),
+    );
+    let applied = assert_refused(
+        &env,
+        "the upload URL for chunk 2 is refused: only https:// URLs are accepted",
+        1,
+    )
+    .await;
+    let said = everything_said(&applied);
+    assert!(!said.contains("SIGSECRET"), "{said}");
+    assert!(!said.contains("the host read from it"), "{said}");
+    assert!(env.storage().is_empty());
+}
+
 // ---- item 4: an upload URL is judged with a URL parser, before any chunk goes
 
 #[tokio::test]
@@ -2598,7 +2742,7 @@ async fn an_upload_url_the_judge_refuses_is_refused_before_any_chunk_with_one_ab
         ),
         (
             format!("ftp://{STORAGE}/chunk/2?X-Sig=SIGSECRET"),
-            "the upload URL for chunk 2 is refused: only https:// URLs are accepted (the host read from it is storage.example.test)",
+            "the upload URL for chunk 2 is refused: only https:// URLs are accepted",
         ),
         (
             format!("{STORAGE}/chunk/2?X-Sig=SIGSECRET"),

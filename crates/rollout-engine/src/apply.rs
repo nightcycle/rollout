@@ -6109,10 +6109,12 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
         match sent {
             Sent::Failed(message, status, fate) => {
                 // A failure whose outcome is not known (the completion answered a 5xx, or the wait for its operation
-                // failed) may have left the file on Roblox: the message does not say it was not uploaded.
+                // failed) may have left the file on Roblox: the message does not say it was not uploaded. An operation
+                // that reported a failure is Roblox's word that the upload failed, and is given as that.
                 let file = match fate {
                     Fate::Unknown | Fate::Open => "whether the file was uploaded is not known",
-                    Fate::NotSent | Fate::Refused | Fate::Failed => "the file was not uploaded",
+                    Fate::Failed => "Roblox reported that the upload of the file failed",
+                    Fate::NotSent | Fate::Refused => "the file was not uploaded",
                 };
                 Sent::Failed(format!("{message}; {already}, and {file}"), status, fate)
             }

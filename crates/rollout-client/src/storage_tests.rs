@@ -102,13 +102,23 @@ fn a_chunk_put_to_a_url_that_is_not_https_is_refused_with_no_request() {
 
 #[test]
 fn a_chunk_put_with_any_verb_but_put_is_refused_with_no_request() {
-    for verb in ["POST", "GET", "PATCH", "DELETE", "", "PUTT"] {
+    // The last verb is a URL: the verb is a field of Roblox's answer, can hold anything, and is not quoted.
+    for verb in [
+        "POST",
+        "GET",
+        "PATCH",
+        "DELETE",
+        "",
+        "PUTT",
+        "https://storage.example.test/up?sig=SECRET",
+    ] {
         let (client, transport) = client(true, true);
         let error = put(&client, STORAGE_URL, verb).unwrap_err();
         assert!(
             error.to_string().contains("only PUT is accepted"),
             "{verb}: {error}"
         );
+        assert!(!error.to_string().contains("SECRET"), "{verb}: {error}");
         assert!(transport.requests().is_empty(), "{verb}");
     }
     // The verb is matched without regard to case.
@@ -214,6 +224,14 @@ fn the_upload_host_judge_gives_the_parsed_host_or_the_reason() {
             "{url}"
         );
     }
+    // The host of a URL with another scheme is not given: it can be any text.
+    let other = refused("foo://sig=SECRET/x");
+    assert_eq!(other.reason, "only https:// URLs are accepted");
+    assert_eq!(other.host, None);
+    assert_eq!(
+        refused("http://storage.example.test/up?sig=SECRET").host,
+        None
+    );
     let no_host = refused("https://:443/up?sig=SECRET");
     assert_eq!(no_host.host, None);
     assert!(!no_host.reason.contains("SECRET"), "{no_host:?}");

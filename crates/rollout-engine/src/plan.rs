@@ -540,7 +540,6 @@ pub fn spends_money(definition: &Definition, resource: &ResourcePlan) -> bool {
 
 /// Lower-case hex SHA-256 of a file's contents.
 pub fn file_sha256(path: &Path) -> Result<String, EngineError> {
-    use std::io::Read;
     let failed = |e: std::io::Error| EngineError::File {
         path: path.display().to_string(),
         message: e.to_string(),
@@ -548,19 +547,35 @@ pub fn file_sha256(path: &Path) -> Result<String, EngineError> {
     // Read a block at a time: the file is not held in memory, whatever its size.
     let mut file = std::fs::File::open(path).map_err(failed)?;
     let mut sha = Sha256::new();
-    let mut block = vec![0_u8; HASH_BLOCK];
-    loop {
-        let read = file.read(&mut block).map_err(failed)?;
-        if read == 0 {
-            break;
-        }
-        sha.update(&block[..read]);
-    }
+    read_blocks(&mut file, |block| sha.update(block)).map_err(failed)?;
     Ok(sha.finalize().iter().map(|b| format!("{b:02x}")).collect())
 }
 
-/// The block `file_sha256` reads a file in.
+/// The block a file is read in when it is hashed.
 const HASH_BLOCK: usize = 1 << 20;
+
+/// Read `reader` to its end a block at a time, and hand each block to `each`. A read that was interrupted is made
+/// again, as the standard library's own whole-file read does. Gives the number of bytes read.
+pub(crate) fn read_blocks(
+    reader: &mut impl std::io::Read,
+    mut each: impl FnMut(&[u8]),
+) -> std::io::Result<u64> {
+    let mut block = vec![0_u8; HASH_BLOCK];
+    let mut size: u64 = 0;
+    loop {
+        let read = match reader.read(&mut block) {
+            Ok(0) => break,
+            Ok(read) => read,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e),
+        };
+        if let Some(bytes) = block.get(..read) {
+            each(bytes);
+        }
+        size = size.saturating_add(u64::try_from(read).unwrap_or(0));
+    }
+    Ok(size)
+}
 
 fn edit_distance(a: &str, b: &str) -> usize {
     let a: Vec<char> = a.chars().collect();

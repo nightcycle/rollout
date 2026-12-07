@@ -74,17 +74,10 @@ fn read_through(path: &Path) -> std::io::Result<(u64, String, [u8; 16])> {
     let mut file = File::open(path)?;
     let mut sha = Sha256::new();
     let mut md5 = Md5::new();
-    let mut block = vec![0_u8; 1 << 20];
-    let mut size: u64 = 0;
-    loop {
-        let read = file.read(&mut block)?;
-        if read == 0 {
-            break;
-        }
-        sha.update(&block[..read]);
-        md5.update(&block[..read]);
-        size += u64::try_from(read).unwrap_or(0);
-    }
+    let size = crate::plan::read_blocks(&mut file, |block| {
+        sha.update(block);
+        md5.update(block);
+    })?;
     let sha256 = sha.finalize().iter().map(|b| format!("{b:02x}")).collect();
     let mut digest = [0_u8; 16];
     digest.copy_from_slice(&md5.finalize());
