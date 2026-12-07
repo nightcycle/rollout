@@ -2204,6 +2204,34 @@ So no key can make this read, and the cookie can. Until now rollout sent only th
 - **Settled:** the ordinary update before a chunked one works against Roblox, and the chunked update, which carries no mask, left the description as the ordinary update had written it.
 - **Still not run live:** the create path (one test Model is allowed), the built-in 16 MiB chunk, and a failure after the first chunk.
 
+**The fifty-sixth reading's follow-up** (Opus, offline; 2026-12-07, 14:45 to 15:51). It read round 76 (`9761ebd..ebb8b26`), each build from a fresh snapshot. **Verdict: 0.10.0 can be cut from `ebb8b26` plus a version bump.** No finding meets the bar, and nothing regressed against `9761ebd`.
+- **Checks.** The gate on `ebb8b26` with git hidden passed (5,089 tests). The `rollout` crate (824 tests) and the engine (1,943) gave the same results with git hidden, on a detached HEAD and on a branch. Each repro of findings 1 to 8 now gives the fixed result.
+- **The judge.** One process ran `upload_host`, the request reqwest builds (never sent) and `http::Uri` over about 13.2 million URLs: 221 by hand, every Unicode scalar value at ten places, every percent-encoded byte in the host, and 2,041,200 combinations of pieces. In no case did the judge name one host and reqwest's request another, and no accepted URL gave the request a header. Every user-name form is refused, a fullwidth backslash before `@` included. `https://@host/` and `https://:@host/` are accepted, and reqwest adds no header for them.
+- **Leaks.** 966 cases over URLs holding `( ) , ' " >`, each failure and the retry path: none shows any part of a URL after the host (54 did on `9761ebd`). 72 cases with a URL in every field of the start answer: none.
+- **The hash check.** 434 cases of a file changed, grown, cut, replaced or removed at each request: no completion follows a difference, and state is unchanged. An unchanged file completes.
+- **The abort rule.** No abort after a completion that answers 5xx, drops or times out (24 aborts reached a completed upload on `9761ebd`, none now); one abort after a 403, a 404 or a 429.
+- **Against `9761ebd`.** Of 681 single damaged answers, 583 are identical and the rest differ by the abort that is gone, the note, or the new cut text; one verdict differs (finding 1). The 14,825 pairs flag the same cases. The predecessors' probes, the r49 sweep's 84 summaries and the CLI modules match.
+- **The loopback test** passed 20 times of 20 alone and 20 of 20 under load.
+- **Finding 1:** after an accepted completion, an operation that reports an error made the note say `the file was not uploaded`. If the report were wrong, the sentence would be too.
+- **Finding 2:** when the lease ends while the ordinary update is in flight, its failure has no note. It is the message any one-call update gives.
+- **Finding 3:** the loopback test goes to a proxy when `HTTP_PROXY` or `ALL_PROXY` is set, and then fails.
+- **Finding 4, needing a hostile start answer:** two URLs that differ only in case or a fragment pass as different; the "host read" of a URL that is not `https` can be any text (`foo://sig=SECRET/` gave `(the host read from it is sig=SECRET)`); a URL in `operationPath` goes back to Roblox as the operation's ID, and is not printed.
+- **Finding 5:** a changed file is noticed only after every chunk has gone.
+- **Finding 6:** `docs/13` said the start call is sent again after a 5xx; that is true of an update's `PATCH` and not of a create's `POST`.
+- **Finding 7:** `put_chunk`'s own verb refusal quoted the verb (apply refuses first); `scrub_urls` cuts only at `://` (the transport cannot give it anything else).
+- **Finding 8:** the block reader did not make an interrupted read again, which `std::fs::read` did.
+- **Not settled offline:** whether an upload left open after a completion of unknown outcome blocks another start on the same asset.
+
+**Round 76b on `dev`** (`bfe89ae`; 2026-12-07), the director's, from the follow-up's findings 1, 3, 4, 6, 7 and 8. The gate passed (5,092 tests).
+- After an ordinary update, a failure the upload's operation reported ends `... and Roblox reported that the upload of the file failed`.
+- A refusal names the host only of an `https` URL.
+- `put_chunk`'s verb refusal is `only PUT is accepted`, with no verb.
+- One block reader (`read_blocks`) serves the plan's hash and the chunked upload's first reading, and makes an interrupted read again.
+- The loopback test is not run when a proxy is set in the environment.
+- `docs/13` says which start call is sent again.
+- Four mutations (the old note for a reported failure, an interrupted read as a failure, the host of any scheme, the verb quoted) were each caught by a test.
+- Left as they are: findings 2 and 5, the duplicate URLs that differ in case, and `scrub_urls`.
+
 ## Tests
 
 ### Unit tests
