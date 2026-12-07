@@ -2250,6 +2250,16 @@ So no key can make this read, and the cookie can. Until now rollout sent only th
 - **The dashboard list, read at 16:28:15:** still no dashboards. The answer is a `capabilities` map (`canCreate`, `canEdit`, `canPublish` and `canDelete` are true, with ten limits) and no `dashboards` field, as on 2026-12-01.
 - **What follows:** round 77 makes `experience.visibility` read-only in the built-in definition and gives `experience.active` a doubt.
 
+**0.10.0 released** (2026-12-07).
+- The version bump, `bd66346`, changed only the ten workspace crates' versions in `Cargo.lock`, `Cargo.toml` and the changelog. The gate passed on a clean snapshot on a detached HEAD (5,092 tests, at 16:21).
+- A build of that commit ran a chunked update on the probe Model (above).
+- Pull request 21's CI passed on Linux, macOS and Windows (40, 40 and 39 minutes), and the pull request was merged at 17:03. `v0.10.0` was tagged on the merge, `ce04515`, whose tree is `bd66346`'s.
+- The release workflow ran from 17:03 to 17:36: Verify, then five builds and a draft.
+- Every checksum in `SHA256SUMS` matched. The Windows binary printed `rollout 0.10.0` and the spec `15274606f1`.
+- The notes were set from `CHANGELOG.md`, and the release was published as the latest at 17:37.
+- The schema URL that `rollout init` writes for 0.10.0 served the file (HTTP 200), identical to the tagged `schema/rollout.schema.json`.
+- **Rokit 1.0.0, in the second new user's project:** `rokit update nightcycle/rollout` changed `rokit.toml` from 0.9.0 to 0.10.0, `rokit install` installed it, and `rollout --version` printed `rollout 0.10.0`.
+
 ## Tests
 
 ### Unit tests
