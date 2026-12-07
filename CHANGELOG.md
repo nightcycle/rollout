@@ -1,5 +1,33 @@
 # Changelog
 
+## 0.10.0 (2026-12-07)
+
+Update with `rokit update nightcycle/rollout`, then `rokit install`. State and project files are unchanged from 0.9.0.
+
+**An asset file of more than 20,000,000 bytes now goes to Roblox in chunks.** Roblox's guide limits one upload call to 20 MB, and 0.9.0 sent every file in one call. A file of 20,000,001 to 20,971,520 bytes, which may have gone through in one call, goes in chunks now: rollout reads "20 MB" as the smaller of its two meanings.
+
+### Added
+
+- **Chunked asset uploads.** An `asset` file larger than 20,000,000 bytes is sent through Roblox's multipart upload calls, in chunks of up to 16 MiB. Roblox marks these calls EXPERIMENTAL, and the plan says so beside the file, for example `sent in 3 chunks of up to 16777216 bytes (Roblox's multipart upload, EXPERIMENTAL)`.
+  - **No credential leaves Roblox's API.** The chunks go to storage addresses that Roblox names. rollout sends them no API key, cookie or other header of its own, sends only to `https` addresses, and follows no redirect. Of a storage address, rollout prints the host and nothing else, in an error or anywhere else.
+  - **rollout checks what it sends.** The file must be the one the plan saw, and its bytes are hashed again as they are sent. If the file changes during the upload, rollout aborts the upload and records nothing.
+  - **A failed upload is aborted.** If a step fails before Roblox accepts the completion, rollout aborts the upload and records nothing. When the completion's own outcome is not known, it sends no abort, because the upload may be complete; the next plan reads what Roblox holds.
+  - **With other changes to the same asset,** rollout examines the file first, then makes the ordinary update, then sends the file. If the file then fails, the error says which properties were already written.
+  - **Run against Roblox:** a content update of a Model in two chunks, alone and together with a description change. Each was read back byte for byte. Creating an asset this way has not been run against Roblox.
+- **For patch files and definitions: the `chunked` block** on `create` and on an update target says how a large file is sent. A project patch file for the `asset` kind can lower `above` and `chunk-size`, to try the path on a small file or on a slow connection.
+
+### Changed
+
+- **A file is hashed a block at a time.** `rollout plan`, `apply` and `check` no longer read a whole file into memory to hash it.
+
+### Known limits
+
+- **Creating an asset in chunks has not been run against Roblox,** and neither has the built-in 16 MiB chunk: the live runs used chunks of 5 MiB.
+- **A chunk has 60 seconds,** as any request has, so a 16 MiB chunk needs an upload speed of about 2.3 Mbit/s. On a slower connection, lower `chunk-size` with a patch file.
+- **rollout has no list of storage hosts,** because Roblox documents none. A chunk's bytes go, with no credential, to whatever `https` host Roblox's answer names.
+- **An upload whose start answer was lost stays open at Roblox until it expires.** After a 5xx, rollout sends an update's start call again, and a create's start call fails. Either way, it cannot abort an upload whose operation it was never told.
+- **A file that changes during the upload is noticed only after every chunk has gone.** The upload is then aborted, so the time spent on it is lost.
+
 ## 0.9.0 (2026-12-06)
 
 Update with `rokit update nightcycle/rollout`, then `rokit install`. State and project files are unchanged from 0.8.1. A project that names `assetQuotas` in `observe` is refused by 0.8.1.
