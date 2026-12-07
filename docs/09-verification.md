@@ -2232,6 +2232,24 @@ So no key can make this read, and the cookie can. Until now rollout sent only th
 - Four mutations (the old note for a reported failure, an interrupted read as a failure, the host of any scheme, the verb quoted) were each caught by a test.
 - Left as they are: findings 2 and 5, the duplicate URLs that differ in case, and `scrub_urls`.
 
+**The 0.10.0 commit, run live on the probe Model** (2026-12-07, with a binary built from `bd66346`, which printed `rollout 0.10.0`). Round 76b changed the block reader after round 76's live runs, so the release build was run too. The project is the one of round 76's run.
+- 16:11:15, `rollout plan`: no changes at version 10. The plan's hash, read through the new block reader, matched the state's.
+- A copy of the file with bytes changed in both chunks (the same 6,005,299 bytes) planned as `sent in 2 chunks`.
+- 16:11:49, `rollout apply`: `updated`, `wrote: file`, in 12 seconds. The next plan had no changes and showed 11 versions.
+- Version 11, read back through asset delivery, was the local file byte for byte.
+
+**`experience.visibility` and `experience.active`, run live on the sandbox** (2026-12-07, the same binary; with the owner's go-ahead for the visibility test, given that day). The project held only `experience: { visibility: private, active: false }`, with local state. Each plan was read before its apply.
+- **Before.** The universe read `visibility: PRIVATE`, and the plan had no changes.
+- **16:29:03, `visibility: private → public`.** The plan showed the one change, with its doubt. `rollout apply` answered `experience: updated`, `wrote: visibility`, `unconfirmed: visibility - written, but the live value did not change`, and exited 0.
+- **After.** Reads of the universe at 16:29:12 and 16:29:31 gave `PRIVATE`, and the plan at 16:29:19 still showed the change. At 16:30:51 the universe's `updateTime` had not moved from 2026-12-01. With the project back at `private`, the plan had no changes.
+- **Settled: Roblox accepts a write of `visibility` (HTTP 200) and does not apply it,** as its document says. rollout's report of it was true. The other direction, public to private, was not tried: the sandbox could not be made public.
+- **16:30:42, `active: false → true`.** `rollout apply` failed: `POST develop/v1/universes/{universeId}/activate: HTTP 403: You are not authorized to configure this universe.`, exit 1. A dry run shows the call goes to `apis.roblox.com/legacy-develop/...` with the API key. The universe still read `PRIVATE`, and with the project back at `active: false` the plan had no changes.
+- **The key has the scope.** At 16:33:01 the key alone read `GET develop/v1/universes/{universeId}/permissions`, which needs `legacy-universe:manage` as activate does: `canManage: true`, `canCloudEdit: true`.
+- **Not known:** why activate was refused (the account, the experience, or the key route). Deactivate was not tried. `active` stays `probed`.
+- **The sandbox was never public.**
+- **The dashboard list, read at 16:28:15:** still no dashboards. The answer is a `capabilities` map (`canCreate`, `canEdit`, `canPublish` and `canDelete` are true, with ten limits) and no `dashboards` field, as on 2026-12-01.
+- **What follows:** round 77 makes `experience.visibility` read-only in the built-in definition and gives `experience.active` a doubt.
+
 ## Tests
 
 ### Unit tests

@@ -51,18 +51,19 @@ The live results are in `docs/09-verification.md`.
 
 | Work | Implementer | Milestone | Started |
 |---|---|---|---|
+| Round 77: `experience.visibility` read-only, and a doubt on `experience.active`. | Claude Sonnet (worker) | M8 | 2026-12-07 17:04 |
 | The 0.10.0 release: the changelog, the version bump, a pull request to `main`, the tag and the release. | Claude (director) | M9 | 2026-12-07 16:07 |
 
 ## Next
 
 1. **0.10.0** (In progress): chunked uploads, rounds 74, 76 and 76b. The follow-up reading cleared it.
-2. **`experience.visibility`, live**, only with the owner's go-ahead: testing the write means making the sandbox public for a moment.
+2. **Round 77** (In progress): `experience.visibility` becomes read-only, after its live run on 2026-12-07 (`docs/09`): Roblox accepts the write and does not apply it. A reading follows, then a release.
 3. A dashboard, when one made in Creator Hub exists on the sandbox to import.
 
 ## Waiting on the project owner
 
 - **The spec watcher's AI drafting job** (`docs/10`, M9): build it, or drop it. It would spend money on each run and needs a model API key as a repository secret. The director recommends dropping it.
-- **`experience.visibility`, live** (Next, item 2): a go-ahead to make the sandbox public for a moment.
+- **Why Roblox refuses to activate the sandbox** (not blocking): the API key's activate call answered 403 on 2026-12-07, though the key has the scope. If making the sandbox public by hand in Creator Hub is refused too, it is a rule about the account; if it works, the key route is what Roblox refuses.
 
 The asset-rollback question was answered on 2026-12-05: a test Model may be uploaded. The probe then showed rollback is not worth building (`docs/16`).
 
@@ -110,6 +111,7 @@ Newest first. One line per handoff.
 
 | Date | Agent | What changed | For the next agent |
 |---|---|---|---|
+| 2026-12-07 17:04 | Claude (director) | **`experience.visibility` run live** on the sandbox with the owner's go-ahead (`docs/09`): Roblox answered 200 and changed nothing, as its document says, and rollout reported the value as unconfirmed. Activating the experience with the key was refused with a 403, though the key has the scope. The sandbox was never public.<br>**The 0.10.0 commit was run live** on the probe Model: a chunked update, version 11, read back byte for byte.<br>**Pull request 21 merged** at 17:03 after CI passed on three systems, and `v0.10.0` was tagged on the merge (`ce04515`). The release workflow is running. Round 77 started. The progress figure does not move. | Round 77 is a breaking change for a project file that import wrote: it holds `visibility`, and will be refused until the line is removed. The owner was told. The scratch project of the run is `live-vis`. |
 | 2026-12-07 16:07 | Claude (director) | **The follow-up reading cleared 0.10.0** at 15:51 (`docs/09`): no finding meets the bar, nothing regressed, and about 13.2 million URLs found no case where the judge names one host and the request goes to another.<br>**Round 76b committed** (`bfe89ae`) after the gate (5,092 tests), the director's: a reported failure is given as Roblox's word, a refusal names the host only of an `https` URL, the verb refusal quotes no verb, one block reader makes an interrupted read again, and the loopback test is not run behind a proxy. Four mutations, each caught.<br>The 0.10.0 release starts. The progress figure does not move. | The release follows 0.9.0's record in `docs/09`. The changelog draft is in the director's scratch folder. |
 | 2026-12-07 14:48 | Claude (director) | **Round 76 committed** (`ebb8b26`) after the gate (5,089 tests), and pushed: the fifty-sixth reading's findings 1 to 8 on chunked uploads (`docs/09`). The director corrected one message that said `the file was not sent` after a failure whose outcome is not known, and broke each fix in turn: fourteen mutations, each caught by a test.<br>**Run live on the probe Model** with a binary from `ebb8b26`: a chunked update of the file alone (version 9), then a description and a file in one apply (version 10). Both were read back byte for byte, and the description stayed as written.<br>The follow-up reading started. The progress figure does not move. | After the reading: the changelog's 0.10.0 section, the version bump, the gate on a clean snapshot, a pull request to `main`, the tag and the release, as for 0.9.0. The live project is `live-chunk` in the director's scratch folder; its file is now `model-chunked-3.rbxmx` and the probe Model is at version 10. |
 | 2026-12-07 14:01 | Claude (director) | **The fifty-sixth reading ended at 13:52: 0.10.0 can be cut from `9761ebd`**, and no finding meets the bar (`docs/09`). It found nine things in chunked uploads all the same: a file that changes while it is sent goes as a mix; a signed URL can be quoted in an error when it holds `(`, `)`, `,` or `'`; the ordinary update goes before the file is examined; a URL with a user name, or a backslash before `@`, is accepted; duplicate chunk numbers are caught only when adjacent; an abort follows a completion whose outcome is unknown; and the plan's hash reads the whole file.<br>**Round 76 started**, to fix findings 1 to 8 before the release, since chunked uploads are in no release yet.<br>Old build output was removed to free disk space: the `target` folders of the readings before the fifty-sixth and of the finished worktrees. Their probes, logs and sources are kept. The progress figure does not move. | After round 76: gate, review the diff, break each fix to see its test fail, then a follow-up reading and a live chunked update on the probe Model before 0.10.0. The drive was at 99% (24 GB free) before the clean-up; a reading leaves several target folders, so remove a reading's build output once its release is out. |
