@@ -93,15 +93,32 @@ impl Transport for FakeTransport {
 struct Route {
     method: Method,
     url_contains: String,
-    response: HttpResponse,
+    response: Result<HttpResponse, TransportError>,
     /// `None` answers forever; `Some(n)` answers `n` more requests.
     remaining: Option<usize>,
+}
+
+/// A function to run once, after the first request that matches.
+struct Hook {
+    method: Method,
+    url_contains: String,
+    run: Option<Arc<dyn Fn() + Send + Sync>>,
+}
+
+impl std::fmt::Debug for Hook {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Hook")
+            .field("method", &self.method)
+            .field("url_contains", &self.url_contains)
+            .finish_non_exhaustive()
+    }
 }
 
 #[derive(Debug, Default)]
 struct RoutedTransportState {
     request_limit: Duration,
     routes: Vec<Route>,
+    hooks: Vec<Hook>,
     requests: Vec<HttpRequest>,
     unmatched: Vec<HttpRequest>,
 }
@@ -123,7 +140,7 @@ impl RoutedTransport {
         &self,
         method: Method,
         url_contains: &str,
-        response: HttpResponse,
+        response: Result<HttpResponse, TransportError>,
         remaining: Option<usize>,
     ) -> &Self {
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
@@ -157,7 +174,7 @@ impl RoutedTransport {
         self.add(
             method,
             url_contains,
-            Self::json_response(status, &body),
+            Ok(Self::json_response(status, &body)),
             None,
         )
     }
@@ -174,11 +191,11 @@ impl RoutedTransport {
         self.add(
             method,
             url_contains,
-            HttpResponse {
+            Ok(HttpResponse {
                 status,
                 headers,
                 body,
-            },
+            }),
             None,
         )
     }
@@ -195,9 +212,32 @@ impl RoutedTransport {
         self.add(
             method,
             url_contains,
-            Self::json_response(status, &body),
+            Ok(Self::json_response(status, &body)),
             Some(times),
         )
+    }
+
+    /// Answer matching requests with a transport error, as a dropped connection does.
+    pub fn route_error(&self, method: Method, url_contains: &str, error: TransportError) -> &Self {
+        self.add(method, url_contains, Err(error), None)
+    }
+
+    /// Run `hook` once, right after the first request that matches has been answered: a test uses it to change
+    /// something outside the transport (a file on disk) at a chosen point of a run.
+    pub fn after_request(
+        &self,
+        method: Method,
+        url_contains: &str,
+        hook: impl Fn() + Send + Sync + 'static,
+    ) -> &Self {
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        state.hooks.push(Hook {
+            method,
+            url_contains: url_contains.to_owned(),
+            run: Some(Arc::new(hook)),
+        });
+        drop(state);
+        self
     }
 
     /// Set what [`Transport::request_limit`] says. It is zero until a test sets it.
@@ -230,23 +270,38 @@ impl Transport for RoutedTransport {
     async fn send(&self, request: &HttpRequest) -> Result<HttpResponse, TransportError> {
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         state.requests.push(request.clone());
+        // The hooks this request sets off, taken out so each runs once, and run after the lock is let go.
+        let hooks: Vec<_> = state
+            .hooks
+            .iter_mut()
+            .filter(|hook| {
+                hook.method == request.method && request.url.contains(&hook.url_contains)
+            })
+            .filter_map(|hook| hook.run.take())
+            .collect();
         let found = state.routes.iter_mut().find(|route| {
             route.method == request.method
                 && request.url.contains(&route.url_contains)
                 && route.remaining != Some(0)
         });
-        if let Some(route) = found {
+        let answer = if let Some(route) = found {
             if let Some(left) = route.remaining.as_mut() {
                 *left -= 1;
             }
-            return Ok(route.response.clone());
+            route.response.clone()
+        } else {
+            state.unmatched.push(request.clone());
+            Ok(HttpResponse {
+                status: 404,
+                headers: vec![("content-type".to_owned(), "application/json".to_owned())],
+                body: br#"{"errors":[{"code":0,"message":"no route"}]}"#.to_vec(),
+            })
+        };
+        drop(state);
+        for hook in hooks {
+            hook();
         }
-        state.unmatched.push(request.clone());
-        Ok(HttpResponse {
-            status: 404,
-            headers: vec![("content-type".to_owned(), "application/json".to_owned())],
-            body: br#"{"errors":[{"code":0,"message":"no route"}]}"#.to_vec(),
-        })
+        answer
     }
 }
 

@@ -115,6 +115,7 @@ fn by_hand_create() -> TargetDef {
         warn_when: None,
         only_when: Vec::new(),
         starts_as: Vec::new(),
+        chunked: None,
     }
 }
 

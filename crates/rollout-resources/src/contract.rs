@@ -4,6 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use rollout_spec::{Method, Spec, request_fields, response_fields};
 
+use crate::chunked::ChunkedDef;
 use crate::definition::{
     Definition, IdPart, KEY_ID, ListDef, Money, PIECES_ID, PROPERTY_PLACES, ParamValue,
     PropertyKind, ReadRef, blocked_writes_problems, content_type_problems, context_name,
@@ -25,7 +26,7 @@ pub struct ContractProblem {
     /// `bad-expression`, `duplicate-enum-value`, `flag-not-boolean`, `unknown-target`,
     /// `unknown-write-pointer`, `bad-raw-target`, `bad-write`, `bad-context`,
     /// `unknown-context`, `unknown-property`, `bad-label`, `bad-list`, `bad-order`, `bad-wait`,
-    /// `bad-id`, `bad-then`, `bad-read`, `bad-observed` or `missing-required`.
+    /// `bad-id`, `bad-then`, `bad-read`, `bad-observed`, `bad-chunked` or `missing-required`.
     pub kind: String,
     /// Where in the definition, such as `properties.icon.import[1].op`.
     pub location: String,
@@ -39,6 +40,7 @@ type RequiredCheck = (String, String, BodyKind, bool, Vec<Vec<String>>);
 /// What the spec says about one operation.
 struct OpInfo {
     is_get: bool,
+    method: Method,
     params: BTreeSet<String>,
     /// Lower-cased response field paths with `[]` for array items, to their kinds.
     fields: BTreeMap<String, String>,
@@ -156,6 +158,7 @@ fn op_info(spec: &Spec, id: &str) -> Option<OpInfo> {
         .collect();
     Some(OpInfo {
         is_get: op.method == Method::Get,
+        method: op.method,
         params,
         fields,
         request,
@@ -201,6 +204,22 @@ pub fn validate(definition: &Definition, spec: &Spec) -> Vec<ContractProblem> {
             .chain(definition.update.iter().map(|(_, t)| t))
             .filter_map(|t| t.then.as_ref())
             .map(|t| t.op.as_str()),
+    );
+    // The five calls of a file sent in chunks (the target's own call is the sixth, and is listed above).
+    ops.extend(
+        definition
+            .create
+            .iter()
+            .chain(definition.update.iter().map(|(_, t)| t))
+            .filter_map(|t| t.chunked.as_ref())
+            .flat_map(|c| {
+                [
+                    c.start.op.as_str(),
+                    c.chunk_done.op.as_str(),
+                    c.done.op.as_str(),
+                    c.abort.op.as_str(),
+                ]
+            }),
     );
     // The call that resets a draft after a publish that had nothing to publish.
     ops.extend(
@@ -1876,6 +1895,9 @@ impl Checker<'_> {
             if let Some(then) = &target.then {
                 self.check_then(&loc, target, then);
             }
+            if let Some(chunked) = &target.chunked {
+                self.check_chunked(&loc, target, chunked);
+            }
             for (pointer, fixed) in &target.fixed {
                 let here = format!("{loc}.fixed.{pointer}");
                 if let ParamValue::Context(name) = &fixed.value {
@@ -2170,6 +2192,200 @@ impl Checker<'_> {
                     format!("`{}` is not in the response of `{}`", unknown.at, wait.op),
                 );
             }
+        }
+    }
+
+    /// `chunked` ("A file sent in chunks" in `docs/13`): the five calls exist and are the right methods, every pointer the
+    /// definition names is in the spec's body or answer, and the target is one that sends a file in a form and waits.
+    fn check_chunked(&mut self, loc: &str, target: &TargetDef, chunked: &ChunkedDef) {
+        let here = format!("{loc}.chunked");
+        let bad = |checker: &mut Self, at: &str, message: String| {
+            checker.problem("bad-chunked", &format!("{here}.{at}"), message);
+        };
+        if loc == "remove" {
+            bad(
+                self,
+                "",
+                "`chunked` is only allowed on `create` and an update target".to_owned(),
+            );
+        }
+        if target.body != BodyKind::Multipart {
+            bad(
+                self,
+                "",
+                "`chunked` needs `body: multipart`: it sends the file the form would have carried"
+                    .to_owned(),
+            );
+        }
+        let Some(wait) = &target.wait else {
+            bad(
+                self,
+                "",
+                "`chunked` needs `wait`: the upload's last call answers with the operation to wait for".to_owned(),
+            );
+            return;
+        };
+        let name = loc.strip_prefix("update.").unwrap_or(loc);
+        let writes_file = self
+            .definition
+            .properties
+            .iter()
+            .any(|(_, p)| matches!(p.kind, PropertyKind::File { .. }) && writes_to(p, name));
+        if !writes_file {
+            bad(
+                self,
+                "",
+                format!("`chunked` sends a file, and no file property is written to `{name}`"),
+            );
+        }
+        let in_form = target
+            .fixed
+            .iter()
+            .map(|(pointer, _)| first_segment(pointer))
+            .chain(self.definition.properties.iter().flat_map(|(_, p)| {
+                p.write
+                    .iter()
+                    .filter(|r| r.target == name)
+                    .map(|r| first_segment(&r.pointer))
+            }))
+            .any(|field| field == chunked.start.form_field);
+        if !in_form {
+            bad(
+                self,
+                "start.form-field",
+                format!(
+                    "nothing is written to the form field `{}` of `{name}`, so there is no asset document for the start call to carry",
+                    chunked.start.form_field
+                ),
+            );
+        }
+
+        let start = &chunked.start;
+        let start_loc = format!("{here}.start");
+        self.check_op(&start.op, &start_loc);
+        self.check_params(&start.op, &start.params, &start_loc, false);
+        for (key, pointer) in [
+            ("asset", Some(&start.asset)),
+            ("content-type", Some(&start.content_type)),
+            ("size", Some(&start.size)),
+            ("md5", start.md5.as_ref().map(|(p, _)| p)),
+            ("chunk-plan", Some(&start.chunk_plan)),
+        ] {
+            if let Some(pointer) = pointer {
+                self.check_request_pointer(
+                    &start.op,
+                    BodyKind::Json,
+                    pointer,
+                    &format!("{start_loc}.{key}"),
+                    false,
+                );
+            }
+        }
+        self.check_pointer(
+            &start.op,
+            "",
+            &start.operation,
+            &format!("{start_loc}.operation"),
+            false,
+        );
+        self.check_pointer(
+            &start.op,
+            "",
+            &start.urls,
+            &format!("{start_loc}.urls"),
+            false,
+        );
+        if let Some(Some(kind)) = self.lookup(&start.op, "", &start.urls)
+            && !kind.is_empty()
+            && !kind.split(" | ").any(|k| k == "array" || k == "unknown")
+        {
+            self.problem(
+                "bad-chunked",
+                &format!("{start_loc}.urls"),
+                format!(
+                    "`{}` is {kind} in the response of `{}`: `urls` names a list of upload URLs",
+                    start.urls, start.op
+                ),
+            );
+        }
+        let element = format!("{}/[]", normalize_pointer(&start.urls));
+        let url = &chunked.url;
+        for (key, pointer) in [
+            ("verb", Some(&url.verb)),
+            ("url", Some(&url.url)),
+            ("chunk", Some(&url.chunk)),
+            ("offset", Some(&url.offset)),
+            ("length", Some(&url.length)),
+            ("expires", url.expires.as_ref()),
+        ] {
+            if let Some(pointer) = pointer {
+                self.check_pointer(
+                    &start.op,
+                    &element,
+                    pointer,
+                    &format!("{here}.url.{key}"),
+                    false,
+                );
+            }
+        }
+
+        let done_loc = format!("{here}.chunk-done");
+        let chunk_done = &chunked.chunk_done;
+        self.check_op(&chunk_done.op, &done_loc);
+        self.check_method(&chunk_done.op, Method::Post, &done_loc);
+        self.check_param_name(
+            &chunk_done.op,
+            &chunk_done.param,
+            &format!("{done_loc}.param"),
+        );
+        for (key, pointer) in [("chunk", &chunk_done.chunk), ("etag", &chunk_done.etag)] {
+            self.check_request_pointer(
+                &chunk_done.op,
+                BodyKind::Json,
+                pointer,
+                &format!("{done_loc}.{key}"),
+                false,
+            );
+        }
+
+        let complete_loc = format!("{here}.done");
+        self.check_op(&chunked.done.op, &complete_loc);
+        self.check_method(&chunked.done.op, Method::Post, &complete_loc);
+        self.check_param_name(
+            &chunked.done.op,
+            &chunked.done.param,
+            &format!("{complete_loc}.param"),
+        );
+        // The answer of the last call is what the target's `wait` reads, as the one call's answer is.
+        if self.lookup(&chunked.done.op, "", &wait.operation) == Some(None) {
+            self.problem(
+                "bad-chunked",
+                &format!("{complete_loc}.op"),
+                format!(
+                    "`{}` is not in the response of `{}`, which should name the operation the target's `wait` waits for",
+                    wait.operation, chunked.done.op
+                ),
+            );
+        }
+
+        let abort_loc = format!("{here}.abort");
+        self.check_op(&chunked.abort.op, &abort_loc);
+        self.check_method(&chunked.abort.op, Method::Delete, &abort_loc);
+        self.check_param_name(
+            &chunked.abort.op,
+            &chunked.abort.param,
+            &format!("{abort_loc}.param"),
+        );
+    }
+
+    /// The operation has the method the definition's use of it needs.
+    fn check_method(&mut self, op: &str, wanted: Method, location: &str) {
+        if self.info(op).is_some_and(|info| info.method != wanted) {
+            self.problem(
+                "bad-chunked",
+                &format!("{location}.op"),
+                format!("`{op}` must be a {}", wanted.as_str()),
+            );
         }
     }
 

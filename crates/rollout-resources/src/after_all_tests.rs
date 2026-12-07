@@ -210,6 +210,7 @@ fn the_contract_says_it_of_a_definition_built_another_way() {
         warn_when: None,
         only_when: Vec::new(),
         starts_as: Vec::new(),
+        chunked: None,
     });
     assert_eq!(
         contract(&d)

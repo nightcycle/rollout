@@ -3,7 +3,7 @@ resolver = "3"
 members = ["crates/*", "xtask"]
 
 [workspace.package]
-version = "0.9.0"
+version = "0.10.0"
 edition = "2024"
 rust-version = "1.90"
 license = "Apache-2.0"
@@ -27,9 +27,12 @@ thiserror = "2"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync"] }
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "gzip"] }
 percent-encoding = "2"
+url = "2"
 clap = { version = "4", features = ["derive"] }
 dotenvy = "0.15"
 sha2 = "0.10"
+# The MD5 checksum the chunked asset upload sends (docs/11). A checksum Roblox's call takes, not cryptography for secrecy.
+md-5 = "0.10"
 serde_yaml_ng = "0.10"
 crypto_box = { version = "0.9", features = ["seal"] }
 base64 = "0.22"

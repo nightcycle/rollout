@@ -78,10 +78,17 @@ pub struct HttpRequest {
     pub idempotent: bool,
     /// Requests sharing a key share a rate limit bucket. `None` means unlimited.
     pub rate_limit_key: Option<String>,
+    /// Follow no redirect for this request: a 3xx answer is returned as it is, whatever policy the transport was
+    /// built with. For a request that goes to a URL the caller does not control (a pre-signed upload URL).
+    pub no_redirects: bool,
+    /// The URL is not to be shown (a pre-signed upload URL carries a signature): a transport takes it out of the text
+    /// of any error it makes, so that no part of it is shown.
+    pub hide_url: bool,
 }
 
 impl HttpRequest {
-    /// Construct a request with no headers, no body, `idempotent = false`, and no rate limit key.
+    /// Construct a request with no headers, no body, `idempotent = false`, no rate limit key, and the transport's own
+    /// redirect policy.
     pub fn new(method: Method, url: impl Into<String>) -> Self {
         Self {
             method,
@@ -90,6 +97,8 @@ impl HttpRequest {
             body: None,
             idempotent: false,
             rate_limit_key: None,
+            no_redirects: false,
+            hide_url: false,
         }
     }
 

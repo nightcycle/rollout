@@ -771,6 +771,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4050469837a6ff301cd14c1f8f24f88549e6d548f24f64e2148eb0f72cebc51f"
 
 [[package]]
+name = "md-5"
+version = "0.10.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d89e7ee0cfbedfc4da3340218492196241d89eefb6dab27de5df917a6d2e78cf"
+dependencies = [
+ "cfg-if",
+ "digest",
+]
+
+[[package]]
 name = "memchr"
 version = "2.8.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1016,7 +1026,7 @@ dependencies = [
 
 [[package]]
 name = "rollout"
-version = "0.9.0"
+version = "0.10.0"
 dependencies = [
  "clap",
  "dotenvy",
@@ -1036,7 +1046,7 @@ dependencies = [
 
 [[package]]
 name = "rollout-client"
-version = "0.9.0"
+version = "0.10.0"
 dependencies = [
  "percent-encoding",
  "rollout-http",
@@ -1045,14 +1055,16 @@ dependencies = [
  "serde_json",
  "thiserror",
  "tokio",
+ "url",
 ]
 
 [[package]]
 name = "rollout-engine"
-version = "0.9.0"
+version = "0.10.0"
 dependencies = [
  "base64 0.22.1",
  "crypto_box",
+ "md-5",
  "rollout-client",
  "rollout-http",
  "rollout-lenient",
@@ -1069,7 +1081,7 @@ dependencies = [
 
 [[package]]
 name = "rollout-http"
-version = "0.9.0"
+version = "0.10.0"
 dependencies = [
  "reqwest",
  "serde_json",
@@ -1079,14 +1091,14 @@ dependencies = [
 
 [[package]]
 name = "rollout-lenient"
-version = "0.9.0"
+version = "0.10.0"
 dependencies = [
  "serde_json",
 ]
 
 [[package]]
 name = "rollout-overlay"
-version = "0.9.0"
+version = "0.10.0"
 dependencies = [
  "rollout-spec",
  "serde_json",
@@ -1096,7 +1108,7 @@ dependencies = [
 
 [[package]]
 name = "rollout-resources"
-version = "0.9.0"
+version = "0.10.0"
 dependencies = [
  "rollout-lenient",
  "rollout-spec",
@@ -1108,7 +1120,7 @@ dependencies = [
 
 [[package]]
 name = "rollout-spec"
-version = "0.9.0"
+version = "0.10.0"
 dependencies = [
  "serde_json",
  "thiserror",
@@ -1116,7 +1128,7 @@ dependencies = [
 
 [[package]]
 name = "rollout-state"
-version = "0.9.0"
+version = "0.10.0"
 dependencies = [
  "rollout-client",
  "rollout-http",
@@ -1807,7 +1819,7 @@ checksum = "3ad82d2a33cdc9674dc7465672f271e096168fcdbe0f799d9e6db8c5892679dc"
 
 [[package]]
 name = "xtask"
-version = "0.9.0"
+version = "0.10.0"
 dependencies = [
  "rollout-engine",
  "rollout-overlay",

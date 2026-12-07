@@ -540,12 +540,41 @@ pub fn spends_money(definition: &Definition, resource: &ResourcePlan) -> bool {
 
 /// Lower-case hex SHA-256 of a file's contents.
 pub fn file_sha256(path: &Path) -> Result<String, EngineError> {
-    let bytes = std::fs::read(path).map_err(|e| EngineError::File {
+    let failed = |e: std::io::Error| EngineError::File {
         path: path.display().to_string(),
         message: e.to_string(),
-    })?;
-    let digest = Sha256::digest(&bytes);
-    Ok(digest.iter().map(|b| format!("{b:02x}")).collect())
+    };
+    // Read a block at a time: the file is not held in memory, whatever its size.
+    let mut file = std::fs::File::open(path).map_err(failed)?;
+    let mut sha = Sha256::new();
+    read_blocks(&mut file, |block| sha.update(block)).map_err(failed)?;
+    Ok(sha.finalize().iter().map(|b| format!("{b:02x}")).collect())
+}
+
+/// The block a file is read in when it is hashed.
+const HASH_BLOCK: usize = 1 << 20;
+
+/// Read `reader` to its end a block at a time, and hand each block to `each`. A read that was interrupted is made
+/// again, as the standard library's own whole-file read does. Gives the number of bytes read.
+pub(crate) fn read_blocks(
+    reader: &mut impl std::io::Read,
+    mut each: impl FnMut(&[u8]),
+) -> std::io::Result<u64> {
+    let mut block = vec![0_u8; HASH_BLOCK];
+    let mut size: u64 = 0;
+    loop {
+        let read = match reader.read(&mut block) {
+            Ok(0) => break,
+            Ok(read) => read,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e),
+        };
+        if let Some(bytes) = block.get(..read) {
+            each(bytes);
+        }
+        size = size.saturating_add(u64::try_from(read).unwrap_or(0));
+    }
+    Ok(size)
 }
 
 fn edit_distance(a: &str, b: &str) -> usize {
@@ -1715,6 +1744,7 @@ async fn plan_existing<T: Transport, C: Clock>(
         );
     }
     note_missing_credentials(client, definition, &mut changes, replacing);
+    note_chunked(definition, input.project_dir, &mut changes, replacing);
     let action = if changes.is_empty() {
         Action::None
     } else if replacing {
@@ -2063,10 +2093,14 @@ pub(crate) fn update_targets_for(definition: &Definition, change: &PropertyChang
 }
 
 fn add_note(change: &mut PropertyChange, reason: &str) {
-    let skip = format!("apply will skip this: {reason}");
+    append_note(change, &format!("apply will skip this: {reason}"));
+}
+
+/// Adds a note to a change that apply still makes, after any note it has.
+fn append_note(change: &mut PropertyChange, text: &str) {
     change.note = Some(match change.note.take() {
-        Some(existing) => format!("{existing}; {skip}"),
-        None => skip,
+        Some(existing) => format!("{existing}; {text}"),
+        None => text.to_owned(),
     });
 }
 
@@ -2110,6 +2144,63 @@ fn note_missing_credentials<T: Transport, C: Clock>(
                 break;
             }
         }
+    }
+}
+
+/// Adds a note to each change of a file that apply will send in chunks, through Roblox's multipart upload ("A file sent in
+/// chunks" in `docs/13`): the file has more bytes than the `above` of the call that writes it. The upload is EXPERIMENTAL
+/// in Roblox's document, and the note says so. A file that cannot be measured is left alone: the plan has read it
+/// already, and says what is wrong with it elsewhere.
+fn note_chunked(
+    definition: &Definition,
+    project_dir: &Path,
+    changes: &mut [PropertyChange],
+    creating: bool,
+) {
+    for change in changes.iter_mut() {
+        let Some(property) = definition.property(&change.name) else {
+            continue;
+        };
+        let Value::String(path) = &change.to else {
+            continue;
+        };
+        if !is_file(property) {
+            continue;
+        }
+        let made_by_create = creating && property.write.iter().any(|r| r.target == "create");
+        let chunked = if made_by_create {
+            definition.create.as_ref().and_then(|c| c.chunked.as_ref())
+        } else {
+            update_targets_for(definition, change)
+                .into_iter()
+                .find_map(|target| {
+                    definition
+                        .update
+                        .iter()
+                        .find(|(name, _)| *name == target)
+                        .and_then(|(_, def)| def.chunked.as_ref())
+                })
+        };
+        let Some(chunked) = chunked else {
+            continue;
+        };
+        let Ok(size) = std::fs::metadata(project_dir.join(path)).map(|m| m.len()) else {
+            continue;
+        };
+        if size <= chunked.above {
+            continue;
+        }
+        let text = match rollout_resources::chunk_plan(size, chunked.chunk_size) {
+            Ok(plan) => format!(
+                "sent in {} {} of up to {} bytes (Roblox's multipart upload, EXPERIMENTAL)",
+                plan.len(),
+                if plan.len() == 1 { "chunk" } else { "chunks" },
+                chunked.chunk_size
+            ),
+            Err(reason) => format!("cannot be sent in chunks: {reason}"),
+        };
+        // Not a skip: apply sends the file, in chunks (or fails with the reason the plan gives).
+        append_note(change, &text);
     }
 }
 
@@ -2534,6 +2625,7 @@ fn plan_create<T: Transport, C: Clock>(
     let after = judge_after_create(definition, address, desired);
     changes.retain(|change| !after.leave_out.contains(&change.name));
     note_missing_credentials(client, definition, &mut changes, !carries_nothing);
+    note_chunked(definition, input.project_dir, &mut changes, true);
     Ok(ResourcePlan {
         address: address.to_owned(),
         kind: definition.kind.clone(),

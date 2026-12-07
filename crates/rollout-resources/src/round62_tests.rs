@@ -146,6 +146,7 @@ fn bare_call() -> WriteCall {
         judged_by_read: false,
         masked: false,
         content_types: Vec::new(),
+        chunked: None,
     }
 }
 

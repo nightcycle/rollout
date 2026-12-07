@@ -38,6 +38,8 @@ pub enum Redirects {
 #[derive(Debug, Clone)]
 pub struct ReqwestTransport {
     client: reqwest::Client,
+    /// The client for a request that asks to follow no redirect ([`HttpRequest::no_redirects`]).
+    unredirected: reqwest::Client,
     redirects: Redirects,
     timeout: Duration,
 }
@@ -54,18 +56,32 @@ impl ReqwestTransport {
         timeout: Duration,
         redirects: Redirects,
     ) -> Result<Self, TransportError> {
-        let client = reqwest::Client::builder()
-            .user_agent(user_agent)
-            .timeout(timeout)
-            .redirect(redirect_policy(redirects))
-            .build()
-            .map_err(|err| TransportError::Other(format!("failed to build HTTP client: {err}")))?;
+        let build = |policy: Policy| {
+            reqwest::Client::builder()
+                .user_agent(user_agent)
+                .timeout(timeout)
+                .redirect(policy)
+                .build()
+                .map_err(|err| TransportError::Other(format!("failed to build HTTP client: {err}")))
+        };
+        let client = build(redirect_policy(redirects))?;
+        let unredirected = build(Policy::none())?;
 
         Ok(Self {
             client,
+            unredirected,
             redirects,
             timeout,
         })
+    }
+
+    /// The client a request goes through: one that follows no redirect when the request asks for that.
+    fn client_for(&self, request: &HttpRequest) -> &reqwest::Client {
+        if request.no_redirects {
+            &self.unredirected
+        } else {
+            &self.client
+        }
     }
 
     /// Return the redirect policy this transport was built with.
@@ -118,7 +134,7 @@ impl Transport for ReqwestTransport {
             Method::Delete => reqwest::Method::DELETE,
         };
 
-        let mut builder = self.client.request(method, &request.url);
+        let mut builder = self.client_for(request).request(method, &request.url);
         let mut has_content_type = false;
 
         for (name, value) in &request.headers {
@@ -156,7 +172,11 @@ impl Transport for ReqwestTransport {
             }
         }
 
-        let response = builder.send().await.map_err(map_reqwest_error)?;
+        let hide_url = request.hide_url;
+        let response = builder
+            .send()
+            .await
+            .map_err(|err| map_reqwest_error(err, hide_url))?;
         let status = response.status().as_u16();
 
         let mut headers = Vec::with_capacity(response.headers().len());
@@ -168,7 +188,11 @@ impl Transport for ReqwestTransport {
             headers.push((name.as_str().to_owned(), value_str));
         }
 
-        let body = response.bytes().await.map_err(map_reqwest_error)?.to_vec();
+        let body = response
+            .bytes()
+            .await
+            .map_err(|err| map_reqwest_error(err, hide_url))?
+            .to_vec();
 
         Ok(HttpResponse {
             status,
@@ -178,12 +202,85 @@ impl Transport for ReqwestTransport {
     }
 }
 
-fn map_reqwest_error(err: reqwest::Error) -> TransportError {
+/// The error a request came to. With `hide_url`, the URL is taken off the error first, so its text holds no part of it.
+fn map_reqwest_error(err: reqwest::Error, hide_url: bool) -> TransportError {
+    let err = if hide_url { err.without_url() } else { err };
     if err.is_timeout() {
         TransportError::Timeout
     } else if err.is_connect() {
         TransportError::Connect(err.to_string())
     } else {
         TransportError::Other(err.to_string())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_request_that_asks_for_no_redirect_goes_through_the_client_that_follows_none() {
+        let transport = ReqwestTransport::with_redirects(
+            "rollout-test/0.1",
+            Duration::from_secs(5),
+            Redirects::SameHost,
+        )
+        .unwrap();
+        let mut request = HttpRequest::new(Method::Put, "https://example.test/chunk");
+        assert!(std::ptr::eq(
+            transport.client_for(&request),
+            &transport.client
+        ));
+        request.no_redirects = true;
+        assert!(std::ptr::eq(
+            transport.client_for(&request),
+            &transport.unredirected
+        ));
+    }
+
+    /// A closed port on the loopback address: the connection is refused and nothing else happens.
+    fn closed_port() -> u16 {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        drop(listener);
+        port
+    }
+
+    #[tokio::test]
+    async fn c56_a_secret_url_is_not_in_the_text_of_a_transport_error() {
+        // The HTTP library sends a request to a proxy named in the environment, the loopback address included, and
+        // this test is for a connection that is refused: with a proxy set it is not run.
+        if ["HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy"]
+            .iter()
+            .any(|name| std::env::var_os(name).is_some())
+        {
+            eprintln!("not run: a proxy is set in the environment");
+            return;
+        }
+        // The limit is long on purpose: a refused connection answers at once on Linux and macOS and after a second or
+        // so on Windows, and a timeout has no text to judge.
+        let transport = ReqwestTransport::with_redirects(
+            "rollout-test/0.1",
+            Duration::from_secs(30),
+            Redirects::SameHost,
+        )
+        .unwrap();
+        let url = format!(
+            "http://127.0.0.1:{}/up?X-Signature=SECRETSIG",
+            closed_port()
+        );
+        let mut request = HttpRequest::new(Method::Put, url);
+        request.hide_url = true;
+        let hidden = transport.send(&request).await.unwrap_err().to_string();
+        // It is the error that carries the library's own text, which is the text that could quote the URL.
+        assert!(hidden.starts_with("connection failed: "), "{hidden}");
+        assert!(!hidden.contains("SECRETSIG"), "{hidden}");
+        assert!(!hidden.contains("://"), "{hidden}");
+        assert!(!hidden.contains("X-Signature"), "{hidden}");
+
+        // Another request is as it was: the error quotes the URL.
+        request.hide_url = false;
+        let plain = transport.send(&request).await.unwrap_err().to_string();
+        assert!(plain.contains("://"), "{plain}");
     }
 }

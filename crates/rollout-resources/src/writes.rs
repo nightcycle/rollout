@@ -2,6 +2,7 @@
 
 use serde_json::Value;
 
+use crate::chunked::ChunkedDef;
 use crate::definition::{
     Expressions, Obj, ParamValue, Parsed, PropertyDef, WriteGuard, describe, invalid, join,
     parse_param_value_with, parse_params_with, parse_read_ref, pointer_problem,
@@ -118,6 +119,10 @@ pub struct TargetDef {
     /// calls the project's values make after the create. A value the project sets that is the one listed is no change;
     /// the guard of each such call is judged against them. Property and value, in file order.
     pub starts_as: Vec<(String, Value)>,
+    /// Set on `create` and an update target ("A file sent in chunks" in `docs/13`): a file larger than `above` bytes is sent
+    /// through the five calls of Roblox's multipart upload instead of this target's one call. Boxed: it is large, and few
+    /// targets have it.
+    pub chunked: Option<Box<ChunkedDef>>,
 }
 
 /// What `approved-when` says: where, in a row of the kind's list, the item's review status is, which value is
@@ -324,7 +329,7 @@ const PLAIN: Expressions = Expressions {
 };
 /// The calls a definition writes with: `$read` too, `$property.<name>` in their `params`, and `$id.<n>`,
 /// which the contract check allows in a call on an existing item alone (not in a create).
-const WRITE: Expressions = Expressions {
+pub(crate) const WRITE: Expressions = Expressions {
     response: false,
     read: true,
     idempotency: false,
@@ -669,6 +674,28 @@ fn parse_target(value: &Value, loc: &str, role: TargetRole) -> Parsed<TargetDef>
     }
     let then_loc = o.at("then");
     let then_value = o.raw("then");
+    let chunked_loc = o.at("chunked");
+    let chunked_value = o.raw("chunked");
+    if chunked_value.is_some() {
+        if role == TargetRole::Remove {
+            return invalid(
+                chunked_loc,
+                "`chunked` is only allowed on `create` and an update target",
+            );
+        }
+        if body != BodyKind::Multipart {
+            return invalid(
+                chunked_loc,
+                "`chunked` needs `body: multipart`: it sends the file the form would have carried",
+            );
+        }
+        if wait_value.is_none() {
+            return invalid(
+                chunked_loc,
+                "`chunked` needs `wait`: the upload's last call answers with the operation to wait for, as the one call does",
+            );
+        }
+    }
     o.finish()?;
     let fixed_allows = if role == TargetRole::Update {
         WRITE_FIXED_UPDATE
@@ -681,6 +708,9 @@ fn parse_target(value: &Value, loc: &str, role: TargetRole) -> Parsed<TargetDef>
         .transpose()?;
     let then = then_value
         .map(|v| parse_then(v, &then_loc).map(Box::new))
+        .transpose()?;
+    let chunked = chunked_value
+        .map(|v| crate::chunked::parse_chunked(v, &chunked_loc).map(Box::new))
         .transpose()?;
     Ok(TargetDef {
         op,
@@ -709,6 +739,7 @@ fn parse_target(value: &Value, loc: &str, role: TargetRole) -> Parsed<TargetDef>
         warn_when,
         only_when: Vec::new(),
         starts_as: Vec::new(),
+        chunked,
     })
 }
 
