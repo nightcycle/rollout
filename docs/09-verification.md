@@ -2260,6 +2260,17 @@ So no key can make this read, and the cookie can. Until now rollout sent only th
 - The schema URL that `rollout init` writes for 0.10.0 served the file (HTTP 200), identical to the tagged `schema/rollout.schema.json`.
 - **Rokit 1.0.0, in the second new user's project:** `rokit update nightcycle/rollout` changed `rokit.toml` from 0.9.0 to 0.10.0, `rokit install` installed it, and `rollout --version` printed `rollout 0.10.0`.
 
+**Round 77 on `dev`** (`9ca41c2`; 2026-12-07). A worker built it offline from 16:35 to 17:33, from the live run of `experience.visibility` above. The gate passed (5,101 tests, at 19:48).
+- **What it does.** `experience.visibility` is read-only in the built-in definition, with a sentence that says why. A project that sets it, also through an environment's `overrides`, is refused before anything is read; import writes no `visibility`; the plan offers no write of it; `rollout init`'s template no longer offers the line. `experience.active` has a doubt that quotes the 403.
+- **A breaking change:** a project file that `rollout import` wrote with an earlier version holds `visibility`, and is refused until the line is removed. The message says to remove it.
+- **The tests that moved.** About 330 lines of tests used `experience.visibility` as their example of a writable built-in property. They moved to `voiceChat`, and a few to `privateServers.price`, `archived`, `teamCreate` and `genre`. `voiceChat` has a caution, so expected plan text gained a line. The director counted tests and assertions in each changed file before and after: none went down.
+- **One thing the move lost, and the director put back:** the `rollout` crate's apply tests had the doubt in their expected plan, and `voiceChat` has none, so nothing asserted any longer that apply prints a doubt. `apply_shows_a_doubt_under_the_change_and_its_note_before_it_writes` does, through `experience.active`.
+- **New tests:** eight by the worker (the read-only definition, the refusal by plan and by apply, the override, a project without the line, the import, the doubt on `active` in the definition and in the plan), and the director's one.
+- **Both definition changes were broken at once** (`visibility` writable again, `active` without its doubt): eighteen tests failed, among them eight of the nine new tests and the tests of the checked-in schema, the README block and the reference page. The ninth new test, a project without the line, passes either way: a property the project does not set was never planned.
+- **The gate's first run was wrong, and the round was not at fault.** It failed with 19 tests. The 0.10.0 snapshot gate had used the same target folder as the main checkout, and cargo reused the snapshot's build of `rollout-resources`: it gives a workspace crate the same unit whatever folder the workspace is in, and it tracks a file outside the crate (`resources/experience.yml`, pulled in with `include_str!`) by the absolute path of the checkout that built it. The crate's own sources had not changed, so the library with the old definition counted as fresh. The ten workspace crates were cleaned out of the folder. A rerun was stopped at about 18:00, when the machine ran low on memory during the full rebuild; the run that passed built with eight parallel jobs.
+- **0.10.0 is not touched by this:** its snapshot gate followed the version bump, which changes every workspace unit, and CI and the release workflow built from nothing.
+- **From now on:** one target folder for one checkout.
+
 ## Tests
 
 ### Unit tests
