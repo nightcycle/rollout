@@ -712,8 +712,13 @@ fn parse_environment(name: String, value: YamlValue) -> Result<Environment, Proj
             "branches" => {
                 branches = parse_branches(field_val, &field_loc)?;
             }
+            // A key with nothing under it is no overrides, as when the key is left out: it is what is left
+            // when the one line under it is deleted, and nothing is taken away by it.
             "overrides" => {
-                overrides = Some(parse_overrides(field_val, &field_loc)?);
+                overrides = match field_val {
+                    YamlValue::Null => None,
+                    other => Some(parse_overrides(other, &field_loc)?),
+                };
             }
             INCLUDE_KEY => {
                 return Err(invalid(

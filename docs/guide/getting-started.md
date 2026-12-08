@@ -212,13 +212,23 @@ To keep state in the folder instead of a data store, run `rollout init`, change 
 rollout doctor --env production
 ```
 
-`rollout doctor` writes nothing. It makes one request with your API key to read the experience, with `state: datastore` one more with the key to read the state entry in the data store, and one with the cookie if you have set one. It then prints the API key scopes your project needs, the properties that need a cookie, and whether any of your patches are stale (see [When Roblox changes](when-roblox-changes.md)). Its last line is the result:
+`rollout doctor` writes nothing. It makes one request with your API key to read the experience, with `state: datastore` one more with the key to read the state entry in the data store, and one with the cookie if you have set one. It then prints the API key scopes your project needs, the properties that need a cookie, whether any of your patches are stale (see [When Roblox changes](when-roblox-changes.md)), and, for a project, `Project values`: whether `rollout plan` would refuse the project's values in any environment (see below). Its last line is the result:
 
 ```
 Result: ok
 ```
 
-Doctor exits 0 when the result is `ok` (or `ok, with 1 stale overlay`), and 1 for any other result: a credential Roblox refused, a cookie the project needs and does not have, `ROLLOUT_API_KEY` not set (`Result: ROLLOUT_API_KEY is not set, so nothing that needs it was checked against Roblox: set it, or pass --offline.`, so a CI job whose secret is missing fails), or nothing checked against Roblox because no experience was chosen. When both are true, one line says both. With `--offline` it makes no request, and its result is about the files alone.
+Doctor exits 0 when the result is `ok` (or `ok, with 1 stale overlay`), and 1 for any other result: a credential Roblox refused, a cookie the project needs and does not have, `ROLLOUT_API_KEY` not set (`Result: ROLLOUT_API_KEY is not set, so nothing that needs it was checked against Roblox: set it, or pass --offline.`, so a CI job whose secret is missing fails), or nothing checked against Roblox because no experience was chosen (when both of those are true, one line says both), or an environment whose values `rollout plan` would refuse. When more than one check failed, the result line names one of them and the sections above it show each. With `--offline` it makes no request, and its result is about the files alone.
+
+For a project, doctor also judges the values of every environment, not only the one it chose, with no request and so also with `--offline`: it resolves each environment's sections as `plan` does and runs the check `plan` runs of the values before its first read. It does not open a file a property names or the state: a missing icon file, or state that cannot be read, is found by `plan`. An environment that `plan` would refuse is a failed check, listed with the words `plan` prints, and doctor exits 1:
+
+```
+Project values
+  failed - 1 of 2 environments would be refused by `rollout plan`: staging
+    staging: experience.visibility (under environments.staging.overrides): rollout cannot write this property: it is read-only ...
+```
+
+A whole section that an environment's overrides take away is said as a `warning:` line under it; a warning does not change the exit code. A folder with no `rollout.yml` has no such section.
 
 With `state: local`, doctor prints no `state:` line under `Credentials` and no `state: data store` line under its heading, lists no data store scopes, and reads nothing from the data store.
 

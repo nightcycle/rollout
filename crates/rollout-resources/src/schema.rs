@@ -363,7 +363,7 @@ fn environments(definitions: &[Definition], cookies: &CookieFacts) -> Value {
                 },
                 "overrides": {
                     "description": "Values that replace the base project's for this environment, merged by address. null takes a value away.",
-                    "type": "object",
+                    "type": ["object", "null"],
                     "properties": overrides,
                     "additionalProperties": false,
                 },

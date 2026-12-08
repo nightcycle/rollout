@@ -1005,6 +1005,75 @@ fn an_empty_or_blank_label_is_an_error_with_its_location() {
 }
 
 #[test]
+fn an_overrides_key_with_nothing_under_it_is_no_overrides() {
+    for written in [
+        "overrides:
+",
+        "overrides: null
+",
+        "overrides: ~
+",
+    ] {
+        let text = format!(
+            "environments:
+  staging:
+    universe: 200
+    {written}  production:
+    universe: 100
+experience:
+  name: A
+"
+        );
+        let project =
+            Project::from_yaml_str(&text).unwrap_or_else(|error| panic!("{written:?}: {error}"));
+        let staging = project.environment("staging").unwrap();
+        assert_eq!(staging.overrides, None, "{written:?}");
+        // The same as when the key is left out.
+        let without = Project::from_yaml_str(
+            "environments:
+  staging:
+    universe: 200
+  production:
+    universe: 100
+experience:
+  name: A
+",
+        )
+        .unwrap();
+        assert_eq!(project, without, "{written:?}");
+        assert_eq!(
+            project.resolved_sections("staging"),
+            without.resolved_sections("staging"),
+            "{written:?}"
+        );
+    }
+}
+
+#[test]
+fn an_overrides_key_that_is_no_map_and_no_null_is_still_refused() {
+    for (written, found) in [("5", "number"), ("[]", "list"), ("hello", "string")] {
+        let text = format!(
+            "environments:
+  staging:
+    universe: 200
+    overrides: {written}
+"
+        );
+        match Project::from_yaml_str(&text).unwrap_err() {
+            ProjectError::Invalid { location, message } => {
+                assert_eq!(location, "environments.staging.overrides", "{written}");
+                assert_eq!(
+                    message,
+                    format!("expected a map, found {found}"),
+                    "{written}"
+                );
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+}
+
+#[test]
 fn an_empty_label_in_an_environments_overrides_is_an_error_too() {
     let text = "environments:\n  test:\n    universe: '100'\n    overrides:\n      passes:\n        '':\n          name: VIP\n";
     match Project::from_yaml_str(text).unwrap_err() {

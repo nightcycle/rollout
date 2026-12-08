@@ -2493,3 +2493,173 @@ fn a_change_to_active_says_it_is_in_doubt_in_the_text_and_in_json() {
     assert_eq!(value["resources"][0]["changes"][0]["name"], "active");
     assert_eq!(value["resources"][0]["changes"][0]["doubt"], ACTIVE_DOUBT);
 }
+
+// ------------------------------------- an empty `overrides:`, and the address of an error where a key has a dot (round 78)
+
+/// What a plan prints first on standard error for a project that keeps its state in its folder.
+fn state_line(project: &Project, environment: &str) -> String {
+    format!(
+        "state: local ({})\n",
+        project
+            .0
+            .join(".rollout")
+            .join("state")
+            .join(environment)
+            .display()
+    )
+}
+
+fn urls_of(result: &Outcome) -> Vec<String> {
+    result
+        .requests()
+        .iter()
+        .map(|r| format!("{:?} {}", r.method, r.url))
+        .collect()
+}
+
+#[test]
+fn an_overrides_key_with_nothing_under_it_plans_as_a_project_without_the_key() {
+    let shared = "experience:\n  voiceChat: false\n";
+    let without = Project::with_yml(&format!(
+        "environments:\n  production:\n    universe: 100\nstate: local\n{shared}"
+    ));
+    let transport = FakeTransport::new();
+    transport.push_json(200, cloud_body());
+    let plain = without.plan(&["--env", "production"], transport);
+    assert_eq!(plain.code, 0, "{}", plain.err);
+    assert_eq!(plain.err, state_line(&without, "production"));
+    assert_eq!(plain.requests().len(), 1);
+    for empty in ["overrides:", "overrides: null", "overrides: ~"] {
+        let project = Project::with_yml(&format!(
+            "environments:\n  production:\n    universe: 100\n    {empty}\nstate: local\n{shared}"
+        ));
+        let transport = FakeTransport::new();
+        transport.push_json(200, cloud_body());
+        let result = project.plan(&["--env", "production"], transport);
+        assert_eq!(result.code, plain.code, "{empty}");
+        assert_eq!(result.out, plain.out, "{empty}");
+        // The state line holds this project's own folder; nothing else is said, and no warning.
+        assert_eq!(result.err, state_line(&project, "production"), "{empty}");
+        assert_eq!(urls_of(&result), urls_of(&plain), "{empty}");
+    }
+}
+
+#[test]
+fn an_overrides_key_that_is_no_map_is_still_refused_with_its_words() {
+    for (written, kind) in [("5", "number"), ("[]", "list")] {
+        let project = Project::with_yml(&format!(
+            "environments:\n  production:\n    universe: 100\n    overrides: {written}\nstate: local\n"
+        ));
+        let result = project.plan(&["--env", "production"], FakeTransport::new());
+        assert_eq!(result.code, 1, "{written}");
+        assert!(result.out.is_empty(), "{written}");
+        assert_eq!(
+            result.err,
+            format!(
+                "error: {}: invalid project: environments.production.overrides: expected a map, found {kind}\n",
+                project.0.join("rollout.yml").display()
+            ),
+            "{written}"
+        );
+        assert!(result.requests().is_empty(), "{written}");
+    }
+}
+
+const PASS_LABELS: &str = "vip:\n  name: VIP\nvip.gold:\n  pric: 5\n";
+
+#[test]
+fn n15_a_null_on_the_way_does_not_make_the_overrides_the_cause_of_an_error_in_a_fragment() {
+    // The fragment holds the labels `vip` and `vip.gold`, and `vip.gold` has a misspelled property. The
+    // overrides take away `vip`, which is another label.
+    let project = Project::with_yml(
+        "environments:\n  production:\n    universe: 100\n    overrides:\n      passes:\n        vip:\nstate: local\npasses:\n  $include: shop.passes.yml\n",
+    );
+    project.write("shop.passes.yml", PASS_LABELS);
+    let result = project.plan(&["--env", "production"], FakeTransport::new());
+    assert_eq!(result.code, 1, "{}", result.out);
+    assert_eq!(
+        result.err,
+        format!(
+            "{}error: passes.vip.gold.pric (from shop.passes.yml): unknown property; did you mean `price`?\n",
+            state_line(&project, "production")
+        )
+    );
+    assert!(result.requests().is_empty());
+}
+
+#[test]
+fn n14_the_same_error_in_rollout_yml_is_bare() {
+    let project = Project::with_yml(
+        "environments:\n  production:\n    universe: 100\n    overrides:\n      passes:\n        vip:\nstate: local\npasses:\n  vip:\n    name: VIP\n  vip.gold:\n    pric: 5\n",
+    );
+    let result = project.plan(&["--env", "production"], FakeTransport::new());
+    assert_eq!(result.code, 1, "{}", result.out);
+    assert_eq!(
+        result.err,
+        format!(
+            "{}error: passes.vip.gold.pric: unknown property; did you mean `price`?\n",
+            state_line(&project, "production")
+        )
+    );
+    assert!(result.requests().is_empty());
+}
+
+#[test]
+fn a_dotted_key_at_the_top_of_the_overrides_is_read_as_the_overrides_own() {
+    let project = overridden(
+        "      experience.visibility: public\n",
+        "experience:\n  voiceChat: false\n",
+    );
+    let result = project.plan(&["--env", "production"], FakeTransport::new());
+    assert_eq!(result.code, 1, "{}", result.out);
+    let known = result
+        .err
+        .strip_prefix(&state_line(&project, "production"))
+        .unwrap()
+        .to_owned();
+    assert_eq!(
+        known,
+        "error: experience.visibility (under environments.production.overrides): unknown section; known sections: experience, places, passes, products, badges, secrets, notifications, events, playerAttributes, serverAttributes, scoringConfigurations, customSignals, analyticsAlerts, logAttributeRules, thumbnails, assets, assetVersions, configs, configRevisions, languages, translations, translators, translatorGroups, translatorGroupRoles, plugins, dashboards, icons, groupEvents, adCreatives, adCampaigns, homepageThumbnails, homepagePersonalizations, creatorStoreProducts, localizedThumbnails, localizationEntries, experiments, autoGeneratedLogRules, ignoredLogRules, videoThumbnails, assetQuotas
+"
+    );
+    assert!(result.requests().is_empty());
+}
+
+#[test]
+fn a_label_with_dots_that_the_overrides_add_names_the_overrides() {
+    let project = overridden(
+        "      passes:\n        v.i.p:\n          pric: 5\n",
+        "experience:\n  voiceChat: false\n",
+    );
+    let result = project.plan(&["--env", "production"], FakeTransport::new());
+    assert_eq!(result.code, 1, "{}", result.out);
+    assert_eq!(
+        result.err,
+        format!(
+            "{}error: passes.v.i.p.pric (under environments.production.overrides): unknown property; did you mean `price`?\n",
+            state_line(&project, "production")
+        )
+    );
+    assert!(result.requests().is_empty());
+}
+
+#[test]
+fn an_error_in_an_observe_list_the_overrides_set_names_the_overrides_as_one_at_observe_does() {
+    let project = overridden(
+        "      observe: [nonsense]\n",
+        "experience:\n  voiceChat: false\n",
+    );
+    let result = project.plan(&["--env", "production"], FakeTransport::new());
+    assert_eq!(result.code, 1, "{}", result.out);
+    let known = result
+        .err
+        .strip_prefix(&state_line(&project, "production"))
+        .unwrap()
+        .to_owned();
+    assert_eq!(
+        known,
+        "error: observe[0] (under environments.production.overrides): `nonsense` is not a section of any kind; the sections rollout can observe are: assetVersions, configRevisions, autoGeneratedLogRules, ignoredLogRules, videoThumbnails, assetQuotas
+"
+    );
+    assert!(result.requests().is_empty());
+}

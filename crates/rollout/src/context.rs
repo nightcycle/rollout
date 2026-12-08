@@ -309,24 +309,58 @@ pub(crate) fn name_the_overrides(
     })
 }
 
-/// Whether the overrides give the value at `location` themselves: they hold a value that is no map there, or on the
-/// way there. A map at the location is merged with the shared one, so what is wrong in it may be either's, and the
-/// overrides are not named for it.
+/// Whether the overrides give the value at `location` themselves.
+///
+/// The address is segments joined by dots, and a key of the overrides may itself hold dots (a label such as
+/// `vip.gold`), so at each map the next key is one segment or several joined: every way is tried, the longest first,
+/// and the overrides set the value if any way ends in "set". At the end of the address the value is set when it is no
+/// map (a `null` counts: it took the value away, and an error there is about that); a map is merged with the shared
+/// one, so what is wrong in it may be either's, and the overrides are not named for it. Before the end a map is walked
+/// into, a `null` is not followed (it removed what was there, so an error further down is about something else), and
+/// any other value replaced everything under it. A list index at the end of the address (`observe[0]`) is looked up
+/// without it: the overrides set the list.
 fn set_by_overrides(overrides: &Map<String, Value>, location: &str) -> bool {
-    let mut segments = location.split('.');
-    let Some(mut current) = segments.next().and_then(|first| overrides.get(first)) else {
-        return false;
-    };
-    for segment in segments {
-        match current {
-            Value::Object(map) => match map.get(segment) {
-                Some(next) => current = next,
-                None => return false,
-            },
-            _ => return true,
+    let segments: Vec<&str> = location.split('.').collect();
+    sets_in(overrides, &segments)
+}
+
+fn sets_in(map: &Map<String, Value>, segments: &[&str]) -> bool {
+    for taken in (1..=segments.len()).rev() {
+        let key = segments[..taken].join(".");
+        let rest = &segments[taken..];
+        let found = map.get(&key).or_else(|| {
+            // A list index is only ever the end of an address.
+            rest.is_empty()
+                .then(|| without_index(&key))
+                .flatten()
+                .and_then(|bare| map.get(bare))
+        });
+        let Some(value) = found else {
+            continue;
+        };
+        let set = if rest.is_empty() {
+            !value.is_object()
+        } else {
+            match value {
+                Value::Object(inner) => sets_in(inner, rest),
+                // It removed what was there: an error under it is about something else.
+                Value::Null => false,
+                _ => true,
+            }
+        };
+        if set {
+            return true;
         }
     }
-    !current.is_object()
+    false
+}
+
+/// The key without the `[n]` that ends it, when one does.
+fn without_index(key: &str) -> Option<&str> {
+    let open = key.rfind('[')?;
+    let digits = key[open + 1..].strip_suffix(']')?;
+    (open > 0 && !digits.is_empty() && digits.bytes().all(|byte| byte.is_ascii_digit()))
+        .then(|| &key[..open])
 }
 
 /// A warning for each whole section that the environment's overrides take away. A `null` there removes the section
@@ -539,9 +573,8 @@ mod tests {
             // A value that is no map on the way to the address: it replaced everything under it.
             "experience.genre.deeper",
             "experience.socialLinks.discord.title",
-            // A null, which took the address away.
+            // A null at the end, which took the address away.
             "passes.gone",
-            "passes.gone.name",
         ] {
             assert_eq!(
                 name_the_overrides(location, "why", &staging),
@@ -583,6 +616,88 @@ mod tests {
         let mut bare = staging;
         bare.overrides = None;
         assert_eq!(name_the_overrides("experience.genre", "why", &bare), None);
+    }
+
+    fn sets(overrides: Value, location: &str) -> bool {
+        set_by_overrides(overrides.as_object().unwrap(), location)
+    }
+
+    #[test]
+    fn a_null_on_the_way_is_not_followed_and_a_null_at_the_end_is_set() {
+        let overrides = json!({"passes": {"gone": null, "vip": {"price": 5}}, "experience": null});
+        // At the end: the null took the value away, and an error there is about that.
+        assert!(sets(overrides.clone(), "passes.gone"));
+        assert!(sets(overrides.clone(), "experience"));
+        // Before the end: it removed what was there, so an error further down is about something else.
+        assert!(!sets(overrides.clone(), "passes.gone.name"));
+        assert!(!sets(overrides.clone(), "experience.voiceChat"));
+        assert!(!sets(overrides, "passes.gone.deeper.still"));
+    }
+
+    #[test]
+    fn a_scalar_or_a_list_where_a_map_belongs_set_everything_under_it() {
+        let overrides = json!({"experience": {"genre": "x", "devices": ["desktop"]}, "passes": 5});
+        assert!(sets(overrides.clone(), "experience.genre.deeper"));
+        assert!(sets(overrides.clone(), "experience.devices.deeper"));
+        assert!(sets(overrides, "passes.vip.price"));
+    }
+
+    #[test]
+    fn a_map_at_the_end_is_merged_so_the_overrides_do_not_set_it() {
+        let overrides = json!({"experience": {"socialLinks": {"discord": {"title": "x"}}}});
+        assert!(!sets(overrides.clone(), "experience"));
+        assert!(!sets(overrides.clone(), "experience.socialLinks"));
+        assert!(!sets(overrides.clone(), "experience.socialLinks.discord"));
+        assert!(sets(overrides, "experience.socialLinks.discord.title"));
+    }
+
+    #[test]
+    fn a_key_with_dots_is_followed_whether_it_is_one_segment_or_several() {
+        // A dotted key at the top of the overrides.
+        assert!(sets(
+            json!({"experience.visibility": "public"}),
+            "experience.visibility"
+        ));
+        // A label with dots that the overrides add.
+        let added = json!({"passes": {"v.i.p": {"pric": 5}}});
+        assert!(sets(added.clone(), "passes.v.i.p.pric"));
+        assert!(!sets(added.clone(), "passes.v.i.p"));
+        assert!(!sets(added, "passes.v.i.p.name"));
+        // The labels `vip` and `vip.gold`: a null for `vip` is another label than `vip.gold`.
+        let nulled = json!({"passes": {"vip": null}});
+        assert!(!sets(nulled.clone(), "passes.vip.gold.pric"));
+        assert!(sets(nulled, "passes.vip"));
+        // Both labels in the overrides: every way is tried, and any that ends in "set" is enough.
+        let both = json!({"passes": {"vip": {"name": "x"}, "vip.gold": {"pric": 5}}});
+        assert!(sets(both.clone(), "passes.vip.gold.pric"));
+        assert!(!sets(both.clone(), "passes.vip.gold.name"));
+        assert!(sets(both, "passes.vip.name"));
+        // The longest key is tried first, and a shorter one that dead-ends does not hide it.
+        let shadowed = json!({"passes": {"vip": null, "vip.gold": {"price": 5}}});
+        assert!(sets(shadowed, "passes.vip.gold.price"));
+        // A longer key that is there and does not set the value does not hide a shorter one that does.
+        let hidden = json!({"passes": {"vip.gold": {"price": 5}, "vip": 5}});
+        assert!(sets(hidden, "passes.vip.gold.name"));
+        // A dotted key that holds a map is merged at the end.
+        assert!(!sets(json!({"passes.vip": {"price": 5}}), "passes.vip"));
+        assert!(sets(
+            json!({"passes.vip": {"price": 5}}),
+            "passes.vip.price"
+        ));
+    }
+
+    #[test]
+    fn a_list_index_at_the_end_is_looked_up_without_it() {
+        let overrides = json!({"observe": ["nonsense"], "experience": {"devices": ["x"]}});
+        assert!(sets(overrides.clone(), "observe[0]"));
+        assert!(sets(overrides.clone(), "observe"));
+        assert!(sets(overrides.clone(), "experience.devices[12]"));
+        assert!(!sets(overrides.clone(), "places[0]"));
+        // A key that is written with the index is found as it is.
+        assert!(sets(json!({"odd[0]": 1}), "odd[0]"));
+        // An index is no way in: nothing sits under a list item.
+        assert!(!sets(overrides.clone(), "observe[0].deeper"));
+        assert!(!sets(overrides, "[0]"));
     }
 
     #[test]

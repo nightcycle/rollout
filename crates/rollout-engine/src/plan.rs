@@ -4026,14 +4026,15 @@ pub(crate) fn canonical_state(definitions: &[Definition], state: &State) -> Opti
     changed
 }
 
-async fn plan_checked<T: Transport, C: Clock>(
-    client: &Client<T, C>,
-    input: &PlanInput<'_>,
-    sealing: &Sealing<'_>,
-    observing: bool,
-) -> Result<Plan, EngineError> {
-    let known: Vec<&str> = input
-        .definitions
+/// What `plan` judges of the project before it reads anything: the sections are known, each item's
+/// values parse for its kind, and the sections that are only observed are left out. Returns the
+/// sections `observe` asks to have read, and what each kind holds. `plan` runs it before its first
+/// read; [`check_sections`] runs it alone, for `rollout doctor`.
+fn check_project<'a>(
+    definitions: &'a [Definition],
+    sections: &'a Map<String, Value>,
+) -> Result<(std::collections::BTreeSet<String>, Vec<Checked<'a>>), EngineError> {
+    let known: Vec<&str> = definitions
         .iter()
         .map(|d| {
             if d.singleton {
@@ -4045,8 +4046,8 @@ async fn plan_checked<T: Transport, C: Clock>(
         .collect();
     // The sections the project asks to have read (`observe`), refused here when they are not kinds that are only
     // observed, before anything is read ("A kind that is only observed" in `docs/13`).
-    let asked = crate::observed::observe_requests(input.definitions, Some(input.sections))?;
-    for key in input.sections.keys() {
+    let asked = crate::observed::observe_requests(definitions, Some(sections))?;
+    for key in sections.keys() {
         if key != crate::project::OBSERVE_KEY && !known.contains(&key.as_str()) {
             return Err(EngineError::Invalid {
                 location: key.clone(),
@@ -4056,14 +4057,14 @@ async fn plan_checked<T: Transport, C: Clock>(
     }
 
     // First pass: read and check the whole project. No call is made until every section is valid.
-    let mut checked = Vec::with_capacity(input.definitions.len());
-    for definition in input.definitions {
+    let mut checked = Vec::with_capacity(definitions.len());
+    for definition in definitions {
         let section_key = if definition.singleton {
             definition.kind.as_str()
         } else {
             definition.section.as_deref().unwrap_or(&definition.kind)
         };
-        let section = input.sections.get(section_key).unwrap_or(&Value::Null);
+        let section = sections.get(section_key).unwrap_or(&Value::Null);
 
         if definition.singleton {
             let desired = parse_desired(definition, section_key, section)?;
@@ -4130,6 +4131,27 @@ async fn plan_checked<T: Transport, C: Clock>(
         }
         checked.push((definition, section_key, parsed));
     }
+
+    Ok((asked, checked))
+}
+
+/// Judges the project's values as `plan` does before its first read, and makes no request: an unknown
+/// section, a property that is unknown, read-only or of the wrong kind, a value outside its choices. The
+/// error is the one `plan` would give. `rollout doctor` calls this for each environment.
+pub fn check_sections(
+    definitions: &[Definition],
+    sections: &Map<String, Value>,
+) -> Result<(), EngineError> {
+    check_project(definitions, sections).map(|_| ())
+}
+
+async fn plan_checked<T: Transport, C: Clock>(
+    client: &Client<T, C>,
+    input: &PlanInput<'_>,
+    sealing: &Sealing<'_>,
+    observing: bool,
+) -> Result<Plan, EngineError> {
+    let (asked, checked) = check_project(input.definitions, input.sections)?;
 
     // `--rewrite` is checked against the project before anything is read.
     let seals = Seals {
