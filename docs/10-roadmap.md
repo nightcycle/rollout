@@ -145,7 +145,7 @@ Done when: every row in the README table has a resource definition or an entry i
 Tasks:
 
 - The nightly live test job and `live-desync` issues.
-- The optional AI drafting job for the watcher.
+- The optional AI drafting job for the watcher: **not built.** The owner dropped it on 2026-12-07 (decision 34 in `11-decisions.md`).
 - Release builds, including Linux aarch64, and installation through the Roblox toolchain managers.
 - User documentation: getting started, authentication, continuous deployment, migrating from Mantle.
 
@@ -155,4 +155,3 @@ Done when: a new user can install rollout, import an existing experience and run
 
 - **Cookie support** comes after the API key path works end to end, because the STABLE endpoints are all on the key path.
 - **The generated coverage table** waits until the definition format has settled.
-- **The AI drafting job** waits until there are definitions and contract tests for it to work against.
