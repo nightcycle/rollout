@@ -1,5 +1,33 @@
 # Changelog
 
+## 0.11.1 (2026-12-08)
+
+Update with `rokit update nightcycle/rollout`, then `rokit install`. State and project files are unchanged from 0.11.0.
+
+**If you come from 0.10.0 or earlier, read the notes of 0.11.0 first:** `experience.visibility` is read-only since then, and a project file that holds the line is refused. This release makes that upgrade easier to check: run `rollout doctor --offline` after it.
+
+**If a job of yours runs `rollout doctor`:** it now exits 1 when `rollout plan` would refuse the project's values in any environment, also one the job is not for.
+
+### Changed
+
+- **`rollout doctor` judges the project's values, for every environment.** With no request, it runs the check `rollout plan` makes of the project's values before it reads anything. An environment that `plan` would refuse is a failed check, listed under `Project values` with the words `plan` prints, and doctor exits 1, with and without `--offline`. `--json` gains `projectValues` and `warnings`, for a project only.
+- **doctor says when an override takes a whole section away,** as a `warning:` line under `Project values`, for every environment. It does not change the exit code.
+- **An `overrides:` with nothing under it is no overrides.** 0.11.0 refused it (`expected a map, found null`), and removing a `visibility` line and then the `experience:` above it could leave exactly that. It gets no warning: the environment takes the shared values. Any other value that is not a map is refused as before. The editor schema accepts it too.
+- **`rollout import` names the overrides in an error,** as `plan` does (an error about `observe`, for one).
+
+### Fixed
+
+- **An error named the overrides for a line that was elsewhere,** where one label is the start of another (`vip` and `vip.gold`) and the overrides removed the shorter one.
+- **An error did not name the overrides** for a key or a label with a dot in it that they set, or for an item of a list they set (`observe[0]`).
+
+### Known limits
+
+- **`rollout import` still does not judge the project's values.** It runs over a `visibility` line and leaves it there; doctor and plan refuse it.
+- **doctor judges values, not files or state.** A file that a property names and that is missing, and state that cannot be read, are found by `plan` with no request, and doctor passes them. The error of a missing file does not name the overrides.
+- **doctor's `Result:` line names one failed check.** When a credential is refused and an environment's values are too, the line says the first; `Project values` above it lists the second. The exit code is 1 either way.
+- **An error can still name the overrides wrongly in odd cases:** a label that ends like a list index (`vip[0]`) where the overrides remove the label without it (`vip`), and a top-level key with a dot in it.
+- **The warning of an emptied section is not in `plan --json`,** and a `null` for `observe` under `overrides` gets no warning.
+
 ## 0.11.0 (2026-12-08)
 
 Update with `rokit update nightcycle/rollout`, then `rokit install`. State files are unchanged from 0.10.0.
