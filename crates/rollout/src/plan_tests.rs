@@ -2351,12 +2351,18 @@ fn an_override_that_takes_no_whole_section_away_is_no_warning() {
         "      experience:\n        voiceChat:\n",
         "experience:\n  voiceChat: false\n  active: true\n",
     );
+    // A map with nothing in it is no null: it merges nothing in and takes nothing away.
+    let empty_map = overridden(
+        "      experience: {}\n",
+        "experience:\n  voiceChat: false\n",
+    );
     // What Roblox answers the one read each plan makes: `voiceChat` is read from the cloud API, and
     // `active`, which is all the third project has left, from the legacy one.
     for (name, project, body) in [
         ("merged", merged, cloud_body()),
         ("absent", absent, cloud_body()),
         ("one key", one_key, json!({"isActive": true})),
+        ("empty map", empty_map, cloud_body()),
     ] {
         let transport = FakeTransport::new();
         transport.push_json(200, body);

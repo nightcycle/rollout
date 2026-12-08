@@ -98,7 +98,9 @@ A `null` for a whole section takes the section out of that environment, as if th
 warning: environments.staging.overrides.experience is null or has nothing under it. That takes the whole `experience` section out of staging, as if the project had none. If that is not meant, remove the line.
 ```
 
-A `null` for one label or one property is what an override is for, and gets no warning.
+A `null` for one label or one property is what an override is for, and gets no warning. Neither does a `null` for `observe`, which is not a section.
+
+If removing the line leaves `overrides:` itself with nothing under it, remove `overrides:` too. An `overrides` key with nothing under it is not a map, and rollout refuses the file, for every environment: `environments.staging.overrides: expected a map, found null`.
 
 An error about a value that an override sets names the overrides after the address, since the address alone is the shared section's too:
 
@@ -200,7 +202,7 @@ experience:
 
 A property written in the tables as `socialLinks.discord.title` is nested maps in the file, as above.
 
-**Upgrading a project file.** `experience.visibility` is read-only: rollout reads it and cannot set it (Roblox's universe update accepts the field and does not apply it), so `plan` and `apply` refuse a project that sets it, before any resource is read. A `rollout.yml` that `rollout import` wrote before 0.11.0 holds `visibility` under `experience`, and may hold it under an environment's `overrides.experience`; the error says which (`experience.visibility (under environments.staging.overrides): ...`). Remove each such line. **If that leaves `experience:` with nothing under it in an environment's `overrides`, remove that line too.** A key with nothing under it is `null`, and a `null` there takes the whole experience out of that environment ([Overrides](#overrides)): rollout warns about it and goes on. `rollout doctor` and `rollout import` do not judge the project's values, so neither says anything about the line; `rollout plan` is the check. Whether an experience is public or private is set in Creator Hub.
+**Upgrading a project file.** `experience.visibility` is read-only: rollout reads it and cannot set it (Roblox's universe update accepts the field and does not apply it), so `plan` and `apply` refuse a project that sets it, before any resource is read. A `rollout.yml` that `rollout import` wrote before 0.11.0 holds `visibility` under `experience`, and may hold it under an environment's `overrides.experience`; the error says which (`experience.visibility (under environments.staging.overrides): ...`). Remove each such line. **If that leaves `experience:` with nothing under it in an environment's `overrides`, remove that line too, and `overrides:` itself if it then has nothing under it.** A key with nothing under it is `null`, and a `null` for `experience` there takes the whole experience out of that environment ([Overrides](#overrides)): rollout warns about it and goes on. An `overrides:` with nothing under it is not a map, and rollout refuses the file (`environments.staging.overrides: expected a map, found null`). The error names the line under the overrides of the environment a command runs for, so run `rollout plan` for each environment. `rollout doctor` and `rollout import` do not judge the project's values, so neither says anything about the line; `rollout plan` is the check. Whether an experience is public or private is set in Creator Hub.
 
 **Every other section** is a map from label to properties:
 
