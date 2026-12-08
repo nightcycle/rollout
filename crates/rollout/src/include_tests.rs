@@ -840,7 +840,7 @@ fn an_error_about_a_value_written_in_rollout_yml_names_no_fragment() {
 }
 
 #[test]
-fn an_error_about_a_value_an_override_set_names_no_fragment() {
+fn an_error_about_a_value_an_override_set_names_the_overrides_and_no_fragment() {
     let text = "\
 environments:
   production:
@@ -860,7 +860,9 @@ passes:
     let result = project.plan(&["--env", "production"], FakeTransport::new());
     assert_eq!(result.code, 1);
     assert!(
-        error_line(&result.err).starts_with("passes.vip.pric: unknown property"),
+        error_line(&result.err).starts_with(
+            "passes.vip.pric (under environments.production.overrides): unknown property"
+        ),
         "{}",
         result.err
     );

@@ -3008,7 +3008,7 @@ fn a_second_environment_writes_its_differences_into_its_own_overrides() {
     let production_before = plan_text(&dir, "production", &production_router());
     assert!(production_before.contains(NOTHING), "{production_before}");
 
-    // Staging: visible to everyone, a different price on `vip` (same icon), a pass production
+    // Staging: voice chat on, a different price on `vip` (same icon), a pass production
     // lacks, and none of production's `gold`.
     let staging = || {
         scenario_with(
@@ -5613,4 +5613,112 @@ fn a_first_import_writes_no_visibility_whether_the_experience_is_public_or_priva
         assert!(project.sections["experience"].get("visibility").is_none());
         assert_eq!(project.sections["experience"]["voiceChat"], json!(false));
     }
+}
+
+/// A second environment whose visibility is not the first's gets no override for it. Nothing else
+/// differs here, so the import adds nothing, and the plan of each environment has no changes.
+#[test]
+fn a_second_environment_that_differs_only_in_visibility_gets_no_override() {
+    // Production is private (`with_production`); staging is public.
+    let dir = with_production();
+    let staging = || {
+        scenario_live(
+            "200",
+            "PUBLIC",
+            false,
+            &[
+                pass(655, "VIP", 499, Some(123)),
+                pass(656, "Gold", 999, None),
+            ],
+        )
+    };
+    let result = dir.import(&["--env", "staging", "--universe", "200"], &staging());
+    ok(&result);
+    assert!(
+        result.out.contains(
+            "rollout.yml already describes staging; nothing added.\nWrote state for staging.\n"
+        ),
+        "{}",
+        result.out
+    );
+    let yml = dir.yml().unwrap();
+    assert!(!yml.contains("visibility"), "{yml}");
+    let project = project_of(&dir);
+    assert!(project.environment("staging").unwrap().overrides.is_none());
+    assert!(plan_text(&dir, "staging", &staging()).contains(NOTHING));
+    assert!(plan_text(&dir, "production", &production_router()).contains(NOTHING));
+}
+
+/// A project file that an earlier version of import wrote holds `visibility`. Import reads values
+/// and judges none of the project's, so it runs over such a file: it leaves the line where it is
+/// and writes no other, and the plan that follows is what refuses the line and says to remove it.
+#[test]
+fn an_import_over_a_project_that_holds_visibility_leaves_the_line_for_the_plan_to_refuse() {
+    let dir = with_production();
+    let yml = dir.yml().unwrap();
+    let held = yml.replacen(
+        "\nexperience:\n",
+        "\nexperience:\n  visibility: private\n",
+        1,
+    );
+    assert_ne!(held, yml);
+    dir.write_file("rollout.yml", &held);
+
+    let result = dir.import(&["--env", "production"], &production_router());
+    ok(&result);
+    let after = dir.yml().unwrap();
+    assert_eq!(after.matches("visibility").count(), 1, "{after}");
+    assert_eq!(
+        project_of(&dir).sections["experience"]["visibility"],
+        json!("private")
+    );
+
+    let plan = dir.run("plan", &["--env", "production"], &production_router());
+    assert_eq!(plan.code, 1, "{}", plan.out);
+    assert!(
+        plan.err.contains("error: experience.visibility: rollout cannot write this property: it is read-only (Roblox only reports it, or is known to refuse a write to it); remove it from the project. Roblox accepts a write of visibility and does not apply it"),
+        "{}",
+        plan.err
+    );
+}
+
+/// An environment whose overrides leave `experience:` with nothing under it has no experience in
+/// its project. Import warns about it as plan does, and then describes that environment's
+/// experience as it would any section the environment lacks: in its overrides, so the key is no
+/// longer empty and the next plan has nothing to warn about.
+#[test]
+fn an_import_warns_of_an_emptied_section_and_writes_the_environments_own_values_over_it() {
+    const WARNING: &str = "warning: environments.staging.overrides.experience is null or has nothing under it. That takes the whole `experience` section out of staging, as if the project had none. If that is not meant, remove the line.\n";
+    let dir = with_production();
+    let yml = dir.yml().unwrap();
+    let emptied = yml.replacen(
+        "environments:\n",
+        "environments:\n  staging:\n    universe: 200\n    overrides:\n      experience:\n",
+        1,
+    );
+    assert_ne!(emptied, yml);
+    dir.write_file("rollout.yml", &emptied);
+    assert_eq!(overrides_of(&dir, "staging"), json!({"experience": null}));
+    let staging = || {
+        scenario_with(
+            "200",
+            false,
+            &[
+                pass(655, "VIP", 499, Some(123)),
+                pass(656, "Gold", 999, None),
+            ],
+        )
+    };
+
+    let result = dir.import(&["--env", "staging"], &staging());
+    ok(&result);
+    assert_eq!(result.err.matches(WARNING).count(), 1, "{}", result.err);
+    let overrides = overrides_of(&dir, "staging");
+    assert_eq!(overrides["experience"]["voiceChat"], json!(false));
+    assert!(overrides["experience"].get("visibility").is_none());
+
+    let plan = dir.run("plan", &["--env", "staging"], &staging());
+    assert_eq!(plan.code, 0, "{}{}", plan.out, plan.err);
+    assert!(!plan.err.contains("warning: "), "{}", plan.err);
+    assert!(plan.out.contains(NOTHING), "{}", plan.out);
 }

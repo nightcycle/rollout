@@ -272,29 +272,30 @@ fn yes_applies_the_displayed_plan_once_and_reports_exactly() {
     assert!(runtime().block_on(p.store().read_lock()).unwrap().is_none());
 }
 
+const ACTIVE_READ: &str = "https://develop.roblox.com/v1/universes/100";
+const ACTIVATE_CALL: &str = "https://apis.roblox.com/legacy-develop/v1/universes/100/activate";
+const ACTIVE_DOUBT: &str = "On 2026-12-07 Roblox refused the activate call for a test experience with a 403 (\"You are not authorized to configure this universe.\"), though the API key had the scope and could manage the experience. Why is not known. Deactivate was not tried.";
+
 /// Apply shows a write in doubt as plan does: the doubt under the change and the note after the summary, both before
 /// anything is written. `experience.active` is a built-in property in doubt.
 #[test]
 fn apply_shows_a_doubt_under_the_change_and_its_note_before_it_writes() {
-    const PUBLIC: &str = "https://develop.roblox.com/v1/universes/100";
-    const ACTIVATE: &str = "https://apis.roblox.com/legacy-develop/v1/universes/100/activate";
-    const DOUBT: &str = "On 2026-12-07 Roblox refused the activate call for a test experience with a 403 (\"You are not authorized to configure this universe.\"), though the API key had the scope and could manage the experience. Why is not known. Deactivate was not tried.";
     let p = Project::with("experience:\n  active: true\n");
     let t = RoutedTransport::new();
-    t.route_json_times(Method::Get, PUBLIC, 200, json!({"isActive":false}), 1);
-    t.route_json(Method::Get, PUBLIC, 200, json!({"isActive":true}));
-    t.route_json(Method::Post, ACTIVATE, 200, json!({}));
+    t.route_json_times(Method::Get, ACTIVE_READ, 200, json!({"isActive":false}), 1);
+    t.route_json(Method::Get, ACTIVE_READ, 200, json!({"isActive":true}));
+    t.route_json(Method::Post, ACTIVATE_CALL, 200, json!({}));
     let result = p.apply(
         &["--env", "production", "--yes"],
         "",
         &t,
-        &[(Method::Post, ACTIVATE)],
+        &[(Method::Post, ACTIVATE_CALL)],
     );
     assert_eq!(result.code, 0, "{}", result.err);
     assert_eq!(
         result.out,
         format!(
-            "rollout plan: production (universe 100)\n\n~ experience\n    active: false \u{2192} true\n        in doubt: {DOUBT}\n\nPlan: 1 to update.\nSome of these writes are in doubt and have not been tried against Roblox; each says why.\nexperience: updated\n    wrote: active\nApply complete: 0 created, 0 replaced, 1 updated, 0 removed, 0 skipped, 0 failed.\n"
+            "rollout plan: production (universe 100)\n\n~ experience\n    active: false \u{2192} true\n        in doubt: {ACTIVE_DOUBT}\n\nPlan: 1 to update.\nSome of these writes are in doubt: Roblox may refuse them, or not do what they ask; each says why.\nexperience: updated\n    wrote: active\nApply complete: 0 created, 0 replaced, 1 updated, 0 removed, 0 skipped, 0 failed.\n"
         )
     );
     assert_eq!(
@@ -304,11 +305,76 @@ fn apply_shows_a_doubt_under_the_change_and_its_note_before_it_writes() {
             .map(|r| (r.method, r.url.as_str()))
             .collect::<Vec<_>>(),
         [
-            (Method::Get, PUBLIC),
-            (Method::Post, ACTIVATE),
-            (Method::Get, PUBLIC)
+            (Method::Get, ACTIVE_READ),
+            (Method::Post, ACTIVATE_CALL),
+            (Method::Get, ACTIVE_READ)
         ]
     );
+}
+
+/// With `--json`, apply's copy of the plan carries the doubt as plan's own JSON does, and the plan's text, which is
+/// then on standard error, has the doubt and the note.
+#[test]
+fn with_json_apply_carries_the_doubt_in_its_plan_and_prints_it_on_standard_error() {
+    let p = Project::with("experience:\n  active: true\n");
+    let t = RoutedTransport::new();
+    t.route_json_times(Method::Get, ACTIVE_READ, 200, json!({"isActive":false}), 1);
+    t.route_json(Method::Get, ACTIVE_READ, 200, json!({"isActive":true}));
+    t.route_json(Method::Post, ACTIVATE_CALL, 200, json!({}));
+    let result = p.apply(
+        &["--env", "production", "--yes", "--json"],
+        "",
+        &t,
+        &[(Method::Post, ACTIVATE_CALL)],
+    );
+    assert_eq!(result.code, 0, "{}", result.err);
+    let value: Value = serde_json::from_str(&result.out).unwrap();
+    let change = &value["plan"]["resources"][0]["changes"][0];
+    assert_eq!(change["name"], "active");
+    assert_eq!(change["doubt"], ACTIVE_DOUBT);
+    assert_eq!(value["apply"]["succeeded"], true);
+    assert!(
+        result.err.contains(&format!(
+            "    active: false \u{2192} true\n        in doubt: {ACTIVE_DOUBT}\n\nPlan: 1 to update.\nSome of these writes are in doubt: Roblox may refuse them, or not do what they ask; each says why.\n"
+        )),
+        "{}",
+        result.err
+    );
+}
+
+/// Apply says what plan says of a section that an environment's overrides take away, the key with nothing under it
+/// that is left when its one line is deleted: a warning on standard error, with and without `--json`.
+#[test]
+fn apply_warns_that_an_override_takes_a_whole_section_away() {
+    const WARNING: &str = "warning: environments.production.overrides.experience is null or has nothing under it. That takes the whole `experience` section out of production, as if the project had none. If that is not meant, remove the line.\n";
+    let p = Project::new();
+    p.write(
+        "rollout.yml",
+        "environments:\n  production:\n    universe: 100\n    overrides:\n      experience:\nstate: local\nexperience:\n  voiceChat: true\n",
+    );
+    let result = p.apply(&["--env", "production", "--yes"], "", &transport(), &[]);
+    assert_eq!(result.code, 0, "{}", result.err);
+    assert_eq!(
+        result.out,
+        "rollout plan: production (universe 100)\n\nPlan: no changes.\n"
+    );
+    assert_eq!(result.err.matches("warning: ").count(), 1, "{}", result.err);
+    assert!(result.err.contains(WARNING), "{}", result.err);
+    // The experience is no part of this environment's project: it is not read, and nothing is written.
+    assert!(result.requests.is_empty());
+
+    let result = p.apply(
+        &["--env", "production", "--yes", "--json"],
+        "",
+        &transport(),
+        &[],
+    );
+    assert_eq!(result.code, 0, "{}", result.err);
+    assert!(result.err.contains(WARNING), "{}", result.err);
+    let value: Value = serde_json::from_str(&result.out).unwrap();
+    assert!(value["plan"].get("notes").is_none(), "{value}");
+    assert!(value["apply"].is_null());
+    assert!(result.requests.is_empty());
 }
 
 #[test]
@@ -1620,7 +1686,7 @@ fn a_project_that_sets_the_experiences_visibility_is_refused_by_apply_before_ask
     assert_eq!(result.code, 1);
     assert!(
         result.err.contains(
-            "error: experience.visibility: rollout cannot write this property: it is read-only (Roblox only reports it, or is known to refuse a write to it); remove it from rollout.yml. Roblox accepts a write of visibility and does not apply it: its document says so, and a write on 2026-12-07 answered 200 and changed nothing. Whether an experience is public or private is set in Creator Hub.\n"
+            "error: experience.visibility: rollout cannot write this property: it is read-only (Roblox only reports it, or is known to refuse a write to it); remove it from the project. Roblox accepts a write of visibility and does not apply it: its document says so, and a write on 2026-12-07 answered 200 and changed nothing. Whether an experience is public or private is set in Creator Hub.\n"
         ),
         "{}",
         result.err

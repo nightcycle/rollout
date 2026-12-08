@@ -241,7 +241,7 @@ rollout plan: production (universe 100)
 - badges.oldBadge (remove)
 
 Plan: 1 to create, 2 to update, 1 to remove. 1 property skipped.
-Some of these writes are in doubt and have not been tried against Roblox; each says why.
+Some of these writes are in doubt: Roblox may refuse them, or not do what they ask; each says why.
 ";
 
 // ---------------------------------------------------------- errors
@@ -1035,7 +1035,7 @@ fn a_changed_property_in_doubt_says_so_in_the_text_and_in_json() {
             "        in doubt: Roblox may refuse this.\n",
             "        caution: Roblox's document says updating this value will not affect active servers.\n\n",
             "Plan: 1 to update.\n",
-            "Some of these writes are in doubt and have not been tried against Roblox; each says why.\n"
+            "Some of these writes are in doubt: Roblox may refuse them, or not do what they ask; each says why.\n"
         )
     );
 
@@ -2210,7 +2210,7 @@ fn a_project_with_no_config_bound_makes_no_call_for_revisions() {
 
 // ------------------------------------- the experience's visibility is read-only (round 77)
 
-const VISIBILITY_REFUSAL: &str = "rollout cannot write this property: it is read-only (Roblox only reports it, or is known to refuse a write to it); remove it from rollout.yml. Roblox accepts a write of visibility and does not apply it: its document says so, and a write on 2026-12-07 answered 200 and changed nothing. Whether an experience is public or private is set in Creator Hub.";
+const VISIBILITY_REFUSAL: &str = "rollout cannot write this property: it is read-only (Roblox only reports it, or is known to refuse a write to it); remove it from the project. Roblox accepts a write of visibility and does not apply it: its document says so, and a write on 2026-12-07 answered 200 and changed nothing. Whether an experience is public or private is set in Creator Hub.";
 
 const ACTIVE_DOUBT: &str = "On 2026-12-07 Roblox refused the activate call for a test experience with a 403 (\"You are not authorized to configure this universe.\"), though the API key had the scope and could manage the experience. Why is not known. Deactivate was not tried.";
 
@@ -2251,15 +2251,200 @@ experience:
     let project = Project::with_yml(text);
     let result = project.plan(&["--env", "production"], FakeTransport::new());
     assert_eq!(result.code, 1, "{}", result.out);
+    // The error says the line is under the overrides: the shared section has no such line to remove.
     assert!(
         result.err.ends_with(&format!(
-            "\nerror: experience.visibility: {VISIBILITY_REFUSAL}\n"
+            "\nerror: experience.visibility (under environments.production.overrides): {VISIBILITY_REFUSAL}\n"
         )),
         "{}",
         result.err
     );
     assert!(result.out.is_empty(), "{}", result.out);
     assert!(result.requests().is_empty());
+}
+
+// ------------------------------------- what an environment's overrides set or take away (round 77b)
+
+/// A project with one environment, `production`, whose overrides are `overrides` (indented for
+/// their place) and whose shared sections are `sections`.
+fn overridden(overrides: &str, sections: &str) -> Project {
+    Project::with_yml(&format!(
+        "environments:\n  production:\n    universe: 100\n    overrides:\n{overrides}state: local\n{sections}"
+    ))
+}
+
+/// What standard error says of a section that the overrides take away, as one line.
+fn emptied_warning(section: &str) -> String {
+    format!(
+        "warning: environments.production.overrides.{section} is null or has nothing under it. That takes the whole `{section}` section out of production, as if the project had none. If that is not meant, remove the line.\n"
+    )
+}
+
+#[test]
+fn an_override_that_leaves_a_section_with_nothing_under_it_is_a_warning_in_every_plan() {
+    // The first is what is left when the one line under `overrides.experience` is deleted; the
+    // others are the same value written out.
+    for empty in ["experience:", "experience: null", "experience: ~"] {
+        let project = overridden(
+            &format!("      {empty}\n"),
+            "experience:\n  voiceChat: false\n",
+        );
+        let warning = emptied_warning("experience");
+        for _ in 0..2 {
+            let result = project.plan(&["--env", "production"], FakeTransport::new());
+            assert_eq!(result.code, 0, "{empty}: {}", result.err);
+            // The plan itself is the plan of a project with no experience: nothing is read.
+            assert_eq!(
+                result.out, "rollout plan: production (universe 100)\n\nPlan: no changes.\n",
+                "{empty}"
+            );
+            assert!(result.requests().is_empty(), "{empty}");
+            assert_eq!(result.err.matches("warning: ").count(), 1, "{}", result.err);
+            assert!(result.err.contains(&warning), "{empty}: {}", result.err);
+        }
+
+        // With `--json` it is on standard error too. It is no note: a job stops on a plan that
+        // has `notes`, and a section may be left out of an environment on purpose.
+        let result = project.plan(
+            &["--env", "production", "--json", "--detailed-exitcode"],
+            FakeTransport::new(),
+        );
+        assert_eq!(result.code, 0, "{empty}: {}", result.err);
+        assert!(result.err.contains(&warning), "{empty}: {}", result.err);
+        let plan: Value = serde_json::from_str(&result.out).unwrap();
+        assert!(plan.get("notes").is_none(), "{empty}: {plan}");
+        assert_eq!(plan["warnings"], json!([]), "{empty}");
+    }
+}
+
+#[test]
+fn each_section_an_override_takes_away_has_its_own_warning() {
+    let project = overridden(
+        "      experience:\n      passes:\n",
+        "experience:\n  voiceChat: false\npasses:\n  vip:\n    name: VIP\n",
+    );
+    let result = project.plan(&["--env", "production"], FakeTransport::new());
+    assert_eq!(result.code, 0, "{}", result.err);
+    assert_eq!(result.err.matches("warning: ").count(), 2, "{}", result.err);
+    assert!(
+        result.err.contains(&format!(
+            "{}{}",
+            emptied_warning("experience"),
+            emptied_warning("passes")
+        )),
+        "{}",
+        result.err
+    );
+}
+
+#[test]
+fn an_override_that_takes_no_whole_section_away_is_no_warning() {
+    // A section with a value under it is merged, not removed.
+    let merged = overridden(
+        "      experience:\n        voiceChat: true\n",
+        "experience:\n  voiceChat: false\n",
+    );
+    // A null for a section the project does not have removes nothing.
+    let absent = overridden("      passes:\n", "experience:\n  voiceChat: false\n");
+    // A null under a section removes one key of it, which is what an override is for.
+    let one_key = overridden(
+        "      experience:\n        voiceChat:\n",
+        "experience:\n  voiceChat: false\n  active: true\n",
+    );
+    // What Roblox answers the one read each plan makes: `voiceChat` is read from the cloud API, and
+    // `active`, which is all the third project has left, from the legacy one.
+    for (name, project, body) in [
+        ("merged", merged, cloud_body()),
+        ("absent", absent, cloud_body()),
+        ("one key", one_key, json!({"isActive": true})),
+    ] {
+        let transport = FakeTransport::new();
+        transport.push_json(200, body);
+        let result = project.plan(&["--env", "production"], transport);
+        assert_eq!(result.code, 0, "{name}: {}", result.err);
+        assert!(!result.err.contains("warning: "), "{name}: {}", result.err);
+        assert!(!result.out.contains("note: "), "{name}: {}", result.out);
+        // The experience is still planned: it is read.
+        assert_eq!(result.requests().len(), 1, "{name}");
+    }
+}
+
+#[test]
+fn an_error_in_a_value_the_overrides_set_names_the_overrides() {
+    // An unknown property, as any other error at an address: the address alone is the shared
+    // section's too, where a person would find nothing wrong.
+    let project = overridden(
+        "      experience:\n        voiceChatt: true\n",
+        "experience:\n  voiceChat: false\n",
+    );
+    let result = project.plan(&["--env", "production"], FakeTransport::new());
+    assert_eq!(result.code, 1, "{}", result.out);
+    assert!(
+        result.err.ends_with(
+            "\nerror: experience.voiceChatt (under environments.production.overrides): unknown property; did you mean `voiceChat`?\n"
+        ),
+        "{}",
+        result.err
+    );
+    assert!(result.requests().is_empty());
+}
+
+#[test]
+fn an_error_in_a_shared_value_names_no_overrides_though_they_set_another_value_of_the_section() {
+    let project = overridden(
+        "      experience:\n        active: true\n",
+        "experience:\n  voiceChatt: false\n",
+    );
+    let result = project.plan(&["--env", "production"], FakeTransport::new());
+    assert_eq!(result.code, 1, "{}", result.out);
+    assert!(
+        result.err.ends_with(
+            "\nerror: experience.voiceChatt: unknown property; did you mean `voiceChat`?\n"
+        ),
+        "{}",
+        result.err
+    );
+}
+
+#[test]
+fn an_error_in_a_fragments_value_names_the_fragment_and_one_the_overrides_set_names_them() {
+    let text = "\
+environments:
+  production:
+    universe: 100
+  staging:
+    universe: 200
+    overrides:
+      experience:
+        visibility: public
+state: local
+experience:
+  $include: game.experience.yml
+";
+    let project = Project::with_yml(text);
+    project.write("game.experience.yml", "visibility: private\n");
+    // Production reads the fragment's line, and is told the file. The message does not send a
+    // person to `rollout.yml`, where the line is not.
+    let result = project.plan(&["--env", "production"], FakeTransport::new());
+    assert_eq!(result.code, 1, "{}", result.out);
+    assert!(
+        result.err.ends_with(&format!(
+            "\nerror: experience.visibility (from game.experience.yml): {VISIBILITY_REFUSAL}\n"
+        )),
+        "{}",
+        result.err
+    );
+    assert!(!VISIBILITY_REFUSAL.contains("rollout.yml"));
+    // Staging's override replaces it, and staging is told the overrides.
+    let result = project.plan(&["--env", "staging"], FakeTransport::new());
+    assert_eq!(result.code, 1, "{}", result.out);
+    assert!(
+        result.err.ends_with(&format!(
+            "\nerror: experience.visibility (under environments.staging.overrides): {VISIBILITY_REFUSAL}\n"
+        )),
+        "{}",
+        result.err
+    );
 }
 
 #[test]
@@ -2291,7 +2476,7 @@ fn a_change_to_active_says_it_is_in_doubt_in_the_text_and_in_json() {
     assert_eq!(
         result.out,
         format!(
-            "rollout plan: production (universe 100)\n\n~ experience\n    active: false \u{2192} true\n        in doubt: {ACTIVE_DOUBT}\n\nPlan: 1 to update.\nSome of these writes are in doubt and have not been tried against Roblox; each says why.\n"
+            "rollout plan: production (universe 100)\n\n~ experience\n    active: false \u{2192} true\n        in doubt: {ACTIVE_DOUBT}\n\nPlan: 1 to update.\nSome of these writes are in doubt: Roblox may refuse them, or not do what they ask; each says why.\n"
         )
     );
 

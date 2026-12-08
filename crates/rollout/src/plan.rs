@@ -199,9 +199,11 @@ pub(crate) fn error_code(error: &EngineError) -> i32 {
     }
 }
 
-/// What an engine error says. `Invalid` displays as `location: message`; when the location is in a
-/// resource that came from a fragment, the fragment is named after the location, unless an
-/// override of the environment set the value (see [`crate::context::name_the_fragment`]).
+/// What an engine error says. `Invalid` displays as `location: message`. When an override of the
+/// environment set the value, the overrides are named after the location (see
+/// [`crate::context::name_the_overrides`]); when the location is in a resource that came from a
+/// fragment and no override set the value, the fragment is (see
+/// [`crate::context::name_the_fragment`]).
 pub(crate) fn engine_message(
     error: &EngineError,
     origins: &rollout_engine::Origins,
@@ -210,7 +212,10 @@ pub(crate) fn engine_message(
 ) -> String {
     let text = match error {
         EngineError::Invalid { location, message } => {
-            crate::context::name_the_fragment(location, message, origins, environment)
+            crate::context::name_the_overrides(location, message, environment)
+                .or_else(|| {
+                    crate::context::name_the_fragment(location, message, origins, environment)
+                })
                 .unwrap_or_else(|| error.to_string())
         }
         other => other.to_string(),
@@ -672,8 +677,7 @@ fn money_line(plan: &Plan, definitions: &[Definition]) -> Option<String> {
 const OBSERVED_HEADING: &str = "Observed (rollout reads these and never writes them):";
 const UNSETTLED_HEADING: &str = "Creates an earlier run started and never recorded:";
 
-const DOUBT_NOTE: &str =
-    "Some of these writes are in doubt and have not been tried against Roblox; each says why.";
+const DOUBT_NOTE: &str = "Some of these writes are in doubt: Roblox may refuse them, or not do what they ask; each says why.";
 
 const UNDOCUMENTED_NOTE: &str = "Some of these properties use fields or operations Roblox does not document. They may change without notice.";
 
@@ -1447,7 +1451,7 @@ mod doubt_tests {
         );
         assert_eq!(
             DOUBT_NOTE,
-            "Some of these writes are in doubt and have not been tried against Roblox; each says why."
+            "Some of these writes are in doubt: Roblox may refuse them, or not do what they ask; each says why."
         );
     }
 
@@ -1882,7 +1886,7 @@ mod sent_with_tests {
         assert_eq!(
             shown,
             format!(
-                "rollout plan: production (universe 100)\n\n~ scoringConfigurations.casual\n    weights.latency: 2 \u{2192} 3\n        sent with it:\n            name: \"Casual Play\"\n            weights.occupancy: 1  (from Roblox)\n            customSignalWeights: {{}}  (from Roblox)\n                in doubt: {CUSTOM_DOUBT}\n\nPlan: 1 to update.\nSome of these writes are in doubt and have not been tried against Roblox; each says why.\n"
+                "rollout plan: production (universe 100)\n\n~ scoringConfigurations.casual\n    weights.latency: 2 \u{2192} 3\n        sent with it:\n            name: \"Casual Play\"\n            weights.occupancy: 1  (from Roblox)\n            customSignalWeights: {{}}  (from Roblox)\n                in doubt: {CUSTOM_DOUBT}\n\nPlan: 1 to update.\nSome of these writes are in doubt: Roblox may refuse them, or not do what they ask; each says why.\n"
             )
         );
     }
