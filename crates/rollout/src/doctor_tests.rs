@@ -1882,6 +1882,37 @@ fn every_refused_environment_is_listed_with_its_own_reason() {
 }
 
 #[test]
+fn a_project_with_one_environment_is_counted_in_the_singular() {
+    let one = |sections: &str| {
+        Project::with_yml(&format!(
+            "environments:\n  production:\n    universe: 100\n    branches: [doctor-test-branch]\nstate: local\n{sections}"
+        ))
+    };
+    let result = one("experience:\n  voiceChat: false\n").doctor(
+        &["--env", "production", "--offline"],
+        FakeTransport::new(),
+        &no_credentials,
+    );
+    assert_eq!(result.code, 0, "{}", result.err);
+    assert_eq!(
+        values_block(&result.out),
+        "\nProject values\n  ok - 1 environment passes the checks `rollout plan` makes of the project's values\n\nResult: ok\n"
+    );
+    let result = one("experience:\n  visibility: public\n").doctor(
+        &["--env", "production", "--offline"],
+        FakeTransport::new(),
+        &no_credentials,
+    );
+    assert_eq!(result.code, 1, "{}", result.err);
+    assert_eq!(
+        values_block(&result.out),
+        format!(
+            "\nProject values\n  failed - 1 of 1 environment would be refused by `rollout plan`: production\n    production: experience.visibility: {VISIBILITY_REFUSAL}\n\nResult: 1 of 1 environment would be refused by `rollout plan`: production. See Project values.\n"
+        )
+    );
+}
+
+#[test]
 fn a_sound_project_passes_the_values_check_and_the_other_checks_are_as_they_were() {
     let project = Project::with_sections("experience:\n  voiceChat: false\n");
     let result = project.doctor(
@@ -1893,7 +1924,7 @@ fn a_sound_project_passes_the_values_check_and_the_other_checks_are_as_they_were
     assert!(result.err.is_empty());
     assert_eq!(
         values_block(&result.out),
-        "\nProject values\n  ok - 2 environments pass the checks `rollout plan` makes before it reads anything\n\nResult: ok\n"
+        "\nProject values\n  ok - 2 environments pass the checks `rollout plan` makes of the project's values\n\nResult: ok\n"
     );
     // Everything above the new section is what doctor printed before it.
     let before_values = &result.out[..result.out.find("\nProject values\n").unwrap()];
@@ -1915,7 +1946,7 @@ fn an_emptied_section_is_a_warning_of_doctor_and_changes_no_exit_code() {
     assert!(result.err.is_empty());
     assert_eq!(
         values_block(&result.out),
-        "\nProject values\n  ok - 2 environments pass the checks `rollout plan` makes before it reads anything\n  warning: environments.staging.overrides.experience is null or has nothing under it. That takes the whole `experience` section out of staging, as if the project had none. If that is not meant, remove the line.\n\nResult: ok\n"
+        "\nProject values\n  ok - 2 environments pass the checks `rollout plan` makes of the project's values\n  warning: environments.staging.overrides.experience is null or has nothing under it. That takes the whole `experience` section out of staging, as if the project had none. If that is not meant, remove the line.\n\nResult: ok\n"
     );
 }
 
@@ -1934,7 +1965,7 @@ fn an_overrides_key_with_nothing_under_it_is_no_warning_and_no_refusal() {
     assert_eq!(result.code, 0, "{}", result.err);
     assert_eq!(
         values_block(&result.out),
-        "\nProject values\n  ok - 2 environments pass the checks `rollout plan` makes before it reads anything\n\nResult: ok\n"
+        "\nProject values\n  ok - 2 environments pass the checks `rollout plan` makes of the project's values\n\nResult: ok\n"
     );
 }
 
@@ -1977,7 +2008,7 @@ fn json_carries_the_values_check_and_the_warnings() {
         value["projectValues"],
         json!({
             "status": "ok",
-            "message": "2 environments pass the checks `rollout plan` makes before it reads anything",
+            "message": "2 environments pass the checks `rollout plan` makes of the project's values",
             "refused": [],
         })
     );

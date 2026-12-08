@@ -100,6 +100,7 @@ struct Report {
 }
 
 /// The project's values, judged for every environment as `plan` judges them before it reads anything.
+/// The values only: a file a property names and the state are not opened here.
 struct ProjectValues {
     /// How many environments the project has.
     environments: usize,
@@ -118,13 +119,18 @@ impl ProjectValues {
                 "environments pass"
             };
             Check::Ok(format!(
-                "{} {noun} the checks `rollout plan` makes before it reads anything",
+                "{} {noun} the checks `rollout plan` makes of the project's values",
                 self.environments
             ))
         } else {
             let names: Vec<&str> = self.refused.iter().map(|(name, _)| name.as_str()).collect();
+            let noun = if self.environments == 1 {
+                "environment"
+            } else {
+                "environments"
+            };
             Check::Failed(format!(
-                "{} of {} environments would be refused by `rollout plan`: {}",
+                "{} of {} {noun} would be refused by `rollout plan`: {}",
                 names.len(),
                 self.environments,
                 names.join(", ")

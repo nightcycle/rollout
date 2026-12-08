@@ -2328,6 +2328,24 @@ So no key can make this read, and the cookie can. Until now rollout sent only th
 - **Seventeen mutants, sixteen caught.** A null on the way followed; one segment only; the first key found deciding; no index taken off; a map at the end counting; the null refused again; the null as an empty map; the schema's type; the engine's check passing everything; doctor healthy whatever is refused; no warning collected; the first environment only; the bare error; the shared sections judged for every environment; each of import's two paths bare again. The one that survives tries the shortest key first: every way is tried and any that sets counts, so the order cannot change the answer.
 - **Not run against Roblox:** nothing in the round makes or changes a request.
 
+**The fifty-eighth reading** (2026-12-08, of round 78, `5e8618b`; the reviewer, offline, on snapshots of `6be2e84` and `5e8618b`). **Nothing blocks 0.11.1.** The owner asked that this be the last reading, so what does not block is recorded here and left.
+- **`plan` does what it did.** The first pass moved verbatim; no line differs between the two builds in the earlier readings' sweeps and probe modules, but for what round 78 meant (doctor's section and codes, the schema, the empty `overrides:`, the named cases) and one contrived message (3 below). No error changed order.
+- **doctor's check, both ways.** 137 projects, 271 environments: doctor refuses alone 0; `plan` refuses alone before any request 6; both refuse with identical words 145; neither 120. Refused environments are listed once, in the file's order. Standard error is empty and `--json` is one value in 134 runs.
+- **The empty `overrides:`** is none in every command (28 outcomes each for `overrides:`, a comment after it, `null`, `~` and `{}`), import writes a right file into each, and `5`, `[]`, `false`, `''` and an empty `staging:` are refused as on 0.11.0.
+- **`set_by_overrides`:** of its 36 cases six changed as meant. The director's surviving mutant is equivalent: 400,000 random overrides and addresses against a shortest-first copy differ in none. Its own 13 mutants: 11 caught; the survivors were that one and the noun for one environment.
+- **The gate** on untouched `5e8618b` with git hidden passed (5,143 tests).
+- **Findings, none blocking:**
+  1. doctor's exit code depends on every environment, so a job for production stops for a value in staging's overrides; with no environment chosen `plan` exits 0 and doctor exits 1; every environment is judged with this run's variables. By design; **now said** in the changelog and the CI guide.
+  2. doctor's line said "the checks `rollout plan` makes before it reads anything", and `plan` refuses with no request for a missing file and for local state that is not JSON (and, by reading, `--rewrite` refusals and a missing state key), which doctor passes. **The line now says "the checks `rollout plan` makes of the project's values",** and four guide pages say what is not checked.
+  3. A regression of words, contrived: a shared label `vip[0]` and an override `passes: {vip: null}` name the overrides for the shared line, because the index is taken off. **Left;** a known limit in the changelog.
+  4. Naming that 0.11.0 has too: a shared label `vip.gold` with a typo and an override `passes: {vip: 5}` name the overrides; a top-level key `passes.vip` names them or stays bare for `unknown section`; by reading, import's `{kind}.list` error could be given a fragment's or the overrides' name. **Left.**
+  5. doctor's `Result:` line names one failed check (unknown operation, credential, state store, values, nothing checked or no key, cookie, in that order). **Left;** the guide's sentence is corrected and the changelog lists it.
+  6. `rollout doctor --offline` exits 1 for a sound project that sets a cookie property when no cookie is set, as on 0.11.0. **Left;** the CI guide says it.
+  7. An empty `overrides:` gets no warning, so a block emptied by a bad merge applies the shared values where 0.11.0 refused. As decided; the changelog says it.
+  8. Wording: the changelog's "or the included file" for import (taken out); `check_sections` "called by both" in `docs/07` and `docs/11` (`plan` calls `check_project`, which `check_sections` wraps; corrected); "refused with that message" in the project-file page (corrected); `1 of 1 environments` (**now `1 of 1 environment`**).
+- **The director's fixes** are words only: the two strings in `doctor.rs`, one new test of a project with one environment (both lines), four test strings, six doc pages. doctor's `Result:` order, the index rule and import are untouched.
+- **Not run by the reading:** the binary and anything live; `s56_pairs` and `r43_p4`; refused projects across the git-state matrix; the variable case of finding 1 and the `{kind}.list` case of finding 4 (by reading only); the release workflow and a Rokit install.
+
 ## Tests
 
 ### Unit tests

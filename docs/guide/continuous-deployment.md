@@ -34,7 +34,7 @@ Read both `Scopes the API key needs (N)` and `Scopes the API key needs to apply 
 rollout doctor --env staging --offline
 ```
 
-Doctor also judges the project's values for every environment, with or without `--offline`, as `rollout plan` does before it reads anything. A project that `plan` would refuse in any environment (a read-only property, an unknown property, a wrong value) fails the job with exit code 1 and the words `plan` prints, each environment named, so `rollout doctor --offline` is a cheap first step of a job and needs no key.
+Doctor also judges the project's values for every environment, with or without `--offline`, as `rollout plan` does before its first read. A project that `plan` would refuse in any environment (a read-only property, an unknown property, a wrong value) fails the job with exit code 1 and the words `plan` prints, each environment named, so `rollout doctor --offline` is a cheap first step of a job and needs no key. Three things to know before you add it: a job for one environment stops for a value in another environment's overrides; doctor judges the values and does not open the files they name or the state, so `plan` can still refuse a project doctor passed; and a project that sets a property that needs a cookie fails doctor when the cookie is not set, with `--offline` too.
 
 **A cookie, only where needed.** Doctor's `Needs a cookie` and `Needs a cookie to write` sections name the properties your project sets that need one. If required, pass a separate secret through `ROBLOSECURITY`. Prefer the key, use `auth: key-only` when the project needs no cookie, and keep this full account login out of shared CI settings unless you must; see [Authentication](authentication.md#the-cookie-is-a-full-login).
 

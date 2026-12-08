@@ -218,9 +218,9 @@ rollout doctor --env production
 Result: ok
 ```
 
-Doctor exits 0 when the result is `ok` (or `ok, with 1 stale overlay`), and 1 for any other result: a credential Roblox refused, a cookie the project needs and does not have, `ROLLOUT_API_KEY` not set (`Result: ROLLOUT_API_KEY is not set, so nothing that needs it was checked against Roblox: set it, or pass --offline.`, so a CI job whose secret is missing fails), or nothing checked against Roblox because no experience was chosen, or an environment whose values `rollout plan` would refuse. When both are true, one line says both. With `--offline` it makes no request, and its result is about the files alone.
+Doctor exits 0 when the result is `ok` (or `ok, with 1 stale overlay`), and 1 for any other result: a credential Roblox refused, a cookie the project needs and does not have, `ROLLOUT_API_KEY` not set (`Result: ROLLOUT_API_KEY is not set, so nothing that needs it was checked against Roblox: set it, or pass --offline.`, so a CI job whose secret is missing fails), or nothing checked against Roblox because no experience was chosen (when both of those are true, one line says both), or an environment whose values `rollout plan` would refuse. When more than one check failed, the result line names one of them and the sections above it show each. With `--offline` it makes no request, and its result is about the files alone.
 
-For a project, doctor also judges the values of every environment, not only the one it chose, with no request and so also with `--offline`: it resolves each environment's sections as `plan` does and runs the check `plan` runs before it reads anything. An environment that `plan` would refuse is a failed check, listed with the words `plan` prints, and doctor exits 1:
+For a project, doctor also judges the values of every environment, not only the one it chose, with no request and so also with `--offline`: it resolves each environment's sections as `plan` does and runs the check `plan` runs of the values before its first read. It does not open a file a property names or the state: a missing icon file, or state that cannot be read, is found by `plan`. An environment that `plan` would refuse is a failed check, listed with the words `plan` prints, and doctor exits 1:
 
 ```
 Project values
