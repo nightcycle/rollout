@@ -96,7 +96,7 @@ Output:
 ```
 rollout import: production (universe 5678901234)
 
-experience: 4 properties
+experience: 3 properties
 places: 1 (start)
 passes: 1 (vip)
 products: 1 (fiftyCoins)
@@ -131,7 +131,7 @@ Files: 2 downloaded
   places.start.file -> assets/places/start/file.rbxl
   passes.vip.icon -> assets/passes/vip/icon.png
 
-Wrote rollout.yml (14 values added) and state for production.
+Wrote rollout.yml (13 values added) and state for production.
 ```
 
 Each line is a kind of resource and what was found. `skipped` in place of `none` means rollout could not list that kind, usually because the key lacks a scope; a `Skipped:` block after the files says why. The rest of the import still goes ahead, and the exit code is 0 even when kinds or properties were skipped. An import exits 1, and writes nothing, when it cannot read or lock state: with data store state, a wrong universe ID or a key without access stops it there. Any other read that fails prints a warning, and the import still exits 0, even when every read fails. That includes a first import with `state: local`, which then writes only state, so read its warnings.
@@ -151,7 +151,6 @@ environments:
   production:
     universe: 5678901234
 experience:
-  visibility: public
   active: true
   devices:
   - desktop
@@ -296,7 +295,7 @@ A property is skipped when:
 
 Skips do not fail the plan, and everything else is still compared. The last line counts them: `Plan: no changes. 1 property skipped.`
 
-A change may carry a line that begins `in doubt:`. It marks a write that Roblox's document or live calls give a reason to think will be refused. Some remain untried. A write Roblox was seen to refuse is not offered at all (the source-language icon and thumbnail calls, refused live on 2026-12-01), so a line like this is about a write that may be refused, not one known to be. The README's table lists every such property.
+A change may carry a line that begins `in doubt:`. It marks a write that Roblox's document or live calls give a reason to think will be refused, or will not do what it asks, and the line says the reason. Some remain untried. One was refused when it was tried, for a reason that is not known: the call that activates an experience, for a test experience on 2026-12-07, so a change to `experience.active` carries the line. A write that Roblox is known to refuse, or to accept and not apply, is not offered at all (the source-language icon and thumbnail calls, refused live on 2026-12-01; the experience's `visibility`, accepted and not applied on 2026-12-07). The README's table lists every property in doubt.
 
 A change may also carry a line that begins `caution:`. It is a sentence from Roblox's document about what else the change does: changing a private server price cancels every subscription, deleting a secret is permanent. Nothing is in doubt there; rollout tells you before you apply.
 

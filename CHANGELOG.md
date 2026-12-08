@@ -1,5 +1,31 @@
 # Changelog
 
+## 0.11.0 (2026-12-08)
+
+Update with `rokit update nightcycle/rollout`, then `rokit install`. State files are unchanged from 0.10.0.
+
+**Breaking: remove the `visibility` line from `experience` in your project file.** Every earlier version of `rollout import` wrote that line. `rollout plan` and `rollout apply` now refuse a project that holds it, under `experience` or under the `overrides.experience` of the environment they run for, before they read any resource. The error says where the line is. It names one place at a time, so run `rollout plan` for each environment until none is refused.
+
+**If that leaves `experience:` with nothing under it in an environment's `overrides`, remove that line too, and `overrides:` itself if it then has nothing under it.** A key with nothing under it is a `null`. A `null` for `experience` there takes the whole experience out of that environment: rollout reads and changes nothing of the experience there. That is what is left of the overrides an earlier import wrote for a second environment that differed only in visibility. `plan`, `apply` and `import` now warn about it each time they run for that environment. An `overrides:` with nothing under it is not a map, and rollout refuses the file: `environments.staging.overrides: expected a map, found null`.
+
+**Why:** Roblox accepts a write of an experience's visibility and does not apply it. On 2026-12-07 the write answered success on a test experience and changed nothing, as Roblox's own document says it would. Until now a project that set `visibility: public` on a private experience got the same change in every plan and an apply that ended ok, and the experience stayed private. Whether an experience is public or private is set in Creator Hub.
+
+### Changed
+
+- **`experience.visibility` is read-only.** rollout still reads it. It no longer writes it, `rollout import` no longer puts it in the project file, and `rollout init`'s template no longer offers it. The reference page and the editor schema say so.
+- **`experience.active` is marked as in doubt.** On 2026-12-07 Roblox refused the activate call for a test experience with a 403 (`You are not authorized to configure this universe.`), though the API key had the scope and could manage the experience. Why is not known, and deactivating was not tried. The plan prints this beside a change to `active`, either way.
+- **An override that takes a whole section away is said.** When an environment's `overrides` set a section the project has to `null`, or leave its key with nothing under it, `plan`, `apply` and `import` for that environment print a `warning:` line on standard error. Nothing else changes: the section is still left out of that environment, and the exit code is the same.
+- **An error about a value set under `overrides` says so:** `experience.genre (under environments.staging.overrides): ...`, where it gave the address alone.
+- **The refusal of a read-only property says `remove it from the project`.** It said `rollout.yml` also when the line was in an included file.
+- **The line under a plan that has a write in doubt** reads `Some of these writes are in doubt: Roblox may refuse them, or not do what they ask; each says why.` It said the writes had not been tried against Roblox, which was untrue of some.
+
+### Known limits
+
+- **`rollout doctor` and `rollout import` do not look at the line.** doctor says `ok` for a project that plan refuses, and import runs over the line and leaves it there. Run `rollout plan` for each environment after you upgrade.
+- **The warning is on standard error only.** `plan --json` does not carry it, `rollout doctor` does not say it, and a run for another environment does not say it. A `null` for `observe` under `overrides` gets no warning.
+- **An error can name the overrides wrongly where one label is the start of another.** With labels `vip` and `vip.gold`, and an override that removes `vip`, an error under `vip.gold` says `(under environments.<env>.overrides)` though the line is elsewhere. Only the message is wrong.
+- **The other direction was not tried.** The write that changed nothing was private to public. The test experience could not be made public, so a write of public to private has not been run against Roblox; Roblox's document says neither is applied.
+
 ## 0.10.0 (2026-12-07)
 
 Update with `rokit update nightcycle/rollout`, then `rokit install`. State and project files are unchanged from 0.9.0.

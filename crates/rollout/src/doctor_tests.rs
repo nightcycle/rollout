@@ -298,7 +298,7 @@ fn no_project_with_a_universe_checks_each_available_credential_once() {
 #[test]
 fn cloud_properties_do_not_require_a_cookie_but_all_scopes_are_reported() {
     let project = Project::with_sections(
-        "experience:\n  visibility: private\n  devices: [desktop]\nplaces:\n  start:\n    maxPlayers: 20\n",
+        "experience:\n  voiceChat: false\n  devices: [desktop]\nplaces:\n  start:\n    maxPlayers: 20\n",
     );
     let result = project.doctor(&["--env", "production"], success(false), &key_only);
     assert_eq!(result.code, 0, "{}", result.out);
@@ -451,7 +451,7 @@ fn failed_key_checks_report_the_message_before_cookie_requirements() {
 
 #[test]
 fn failed_cookie_is_unhealthy_and_never_exposes_its_response_body() {
-    let project = Project::with_sections("experience:\n  visibility: public\n");
+    let project = Project::with_sections("experience:\n  voiceChat: true\n");
     for status in [401, 403, 418, 500] {
         for json_output in [false, true] {
             let transport = success(false);
@@ -516,7 +516,7 @@ const STALE: &str = "rollout-patch: {reason: Already public}\noperations:\n  'GE
 
 #[test]
 fn stale_overlays_are_listed_as_warnings_with_a_success_exit() {
-    let project = Project::with_sections("experience:\n  visibility: public\n");
+    let project = Project::with_sections("experience:\n  voiceChat: true\n");
     project.write("patches/stale.yml", STALE);
     project.write("unrelated-patches/broken.yml", "[");
     let result = project.doctor(
@@ -619,7 +619,7 @@ fn no_matching_environment_uses_base_sections_and_no_universe() {
 #[test]
 fn branch_selection_overrides_and_universe_precedence_match_the_project() {
     let project = Project::with_yml(
-        "environments:\n  production:\n    universe: 100\n    branches: [doctor-test-branch]\n    overrides:\n      experience:\n        genre: adventure\nstate: local\nexperience:\n  visibility: public\n",
+        "environments:\n  production:\n    universe: 100\n    branches: [doctor-test-branch]\n    overrides:\n      experience:\n        genre: adventure\nstate: local\nexperience:\n  voiceChat: true\n",
     );
     let init = std::process::Command::new("git")
         .args(["init", "--quiet", "--initial-branch=doctor-test-branch"])
@@ -780,7 +780,7 @@ fn absent_key_skips_only_the_key_check_when_a_cookie_is_available() {
 
 #[test]
 fn doctor_does_not_read_or_write_state() {
-    let project = Project::with_sections("experience:\n  visibility: public\n");
+    let project = Project::with_sections("experience:\n  voiceChat: true\n");
     project.write(".rollout/state/production/state.json", "invalid state");
     let result = project.doctor(&["--env", "production"], success(false), &key_only);
     assert_eq!(result.code, 0, "{}", result.err);
@@ -840,7 +840,7 @@ fn credential_transport_rejects_non_get_without_forwarding() {
     assert!(transport.requests().is_empty());
 }
 
-const WRITE_SECTIONS: &str = "experience:\n  visibility: private\n  genre: adventure\n";
+const WRITE_SECTIONS: &str = "experience:\n  voiceChat: false\n  genre: adventure\n";
 const GENRE_WRITE: &str = "PATCH develop/v2/universes/{universeId}/configuration";
 
 fn offline_json(project: &Project, lookup: &dyn Fn(&str) -> Option<String>) -> Value {
@@ -905,7 +905,7 @@ fn apply_sections_list_extra_scopes_and_cookie_only_writes_for_a_project() {
             .out
             .contains(&format!("  experience.genre - {GENRE_WRITE}\n"))
     );
-    assert!(!result.out.contains("experience.visibility -"));
+    assert!(!result.out.contains("experience.voiceChat -"));
     assert!(
         result.out.find("Needs a cookie to write").unwrap()
             > result.out.find("Needs a cookie (").unwrap()
@@ -1188,7 +1188,7 @@ fn stale_by_patch_check(project: &Project) -> Vec<String> {
 
 #[test]
 fn a_definition_patch_that_changes_nothing_is_stale_in_doctor_as_in_patch_check() {
-    let project = Project::with_sections("experience:\n  visibility: public\n");
+    let project = Project::with_sections("experience:\n  voiceChat: true\n");
     project.write("patches/restates.yml", RESTATES_A_READ);
     project.write("patches/moves.yml", MOVES_A_READ);
     let result = project.doctor(
@@ -1637,7 +1637,7 @@ fn outside_git_the_env_flag_or_the_universe_flag_lets_doctor_run() {
 
 #[test]
 fn on_a_detached_head_without_env_or_universe_doctor_stops_with_the_error_plan_gives() {
-    let project = Project::with_sections("experience:\n  visibility: public\n");
+    let project = Project::with_sections("experience:\n  voiceChat: true\n");
     git_detached(&project.0);
     for args in [&[][..], &["--offline"]] {
         let result = project.doctor(args, success(true), &both_credentials);
@@ -1654,7 +1654,7 @@ fn on_a_detached_head_without_env_or_universe_doctor_stops_with_the_error_plan_g
 
 #[test]
 fn a_branch_no_environment_names_checks_nothing_so_doctor_is_not_ok() {
-    let project = Project::with_sections("experience:\n  visibility: public\n");
+    let project = Project::with_sections("experience:\n  voiceChat: true\n");
     git_on_branch(&project.0, "no-environment-here");
     git(
         &project.0,
@@ -1687,7 +1687,7 @@ fn cookie_only(name: &str) -> Option<String> {
 
 #[test]
 fn without_the_api_key_doctor_is_not_ok_unless_offline() {
-    let project = Project::with_sections("experience:\n  visibility: public\n");
+    let project = Project::with_sections("experience:\n  voiceChat: true\n");
     for lookup in [
         &no_credentials as &dyn Fn(&str) -> Option<String>,
         &cookie_only,
@@ -1732,7 +1732,7 @@ fn without_the_api_key_doctor_is_not_ok_unless_offline() {
 
 #[test]
 fn with_no_key_and_no_universe_one_line_says_both() {
-    let project = Project::with_sections("experience:\n  visibility: public\n");
+    let project = Project::with_sections("experience:\n  voiceChat: true\n");
     git_on_branch(&project.0, "no-environment-here");
     let result = project.doctor(&[], FakeTransport::new(), &no_credentials);
     assert_eq!(result.code, 1, "{}", result.err);
@@ -1773,7 +1773,7 @@ fn env_with_no_project_is_the_error_check_gives_and_exits_1() {
 
 #[test]
 fn a_matching_branch_still_picks_its_environment_without_flags() {
-    let project = Project::with_sections("experience:\n  visibility: public\n");
+    let project = Project::with_sections("experience:\n  voiceChat: true\n");
     git_on_branch(&project.0, "doctor-test-branch");
     let result = project.doctor(&["--json"], success(false), &key_only);
     assert_eq!(result.code, 0, "{}", result.err);

@@ -72,11 +72,11 @@ fn a_doubt_on_a_property_with_no_write_is_rejected_at_its_location() {
 #[test]
 fn a_patch_can_add_a_doubt_and_a_null_removes_it() {
     let sentence = "Roblox's document says this is refused.";
-    let add = json!({"properties": {"visibility": {"doubt": sentence}}});
+    let add = json!({"properties": {"teamCreate": {"doubt": sentence}}});
     let definitions = builtin_with_patches(&[("experience", &add)]).unwrap();
     let experience = definitions.iter().find(|d| d.kind == "experience").unwrap();
     assert_eq!(
-        experience.property("visibility").unwrap().doubt.as_deref(),
+        experience.property("teamCreate").unwrap().doubt.as_deref(),
         Some(sentence)
     );
 
@@ -221,6 +221,6 @@ fn unresolved_built_in_doubts_carry_their_sentences_after_the_live_writes() {
         .flat_map(|d| &d.properties)
         .filter(|(_, p)| p.doubt.is_some())
         .count();
-    // And one more: the visibility of an experience, which the universe update does not apply.
+    // And one more: the activation of an experience, which Roblox refused with a 403 on 2026-12-07.
     assert_eq!(count, 31);
 }

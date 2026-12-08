@@ -765,7 +765,7 @@ pub(crate) fn parse_desired(
             });
         };
         if property.read_only {
-            let mut message = "rollout cannot write this property: it is read-only (Roblox only reports it, or is known to refuse a write to it); remove it from rollout.yml".to_owned();
+            let mut message = "rollout cannot write this property: it is read-only (Roblox only reports it, or is known to refuse a write to it); remove it from the project".to_owned();
             // A property that is set somewhere else says where, in the definition's own words
             // ("Properties" in `docs/13`).
             if let Some(note) = &property.read_only_note {

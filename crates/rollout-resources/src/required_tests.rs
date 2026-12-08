@@ -503,7 +503,7 @@ fn a_masked_update_is_not_asked_for_what_only_a_create_needs() {
     // The Cloud update of an experience marks `templateRootPlace` required, and its mask names
     // what changes.
     let definition = kind("experience");
-    let changed = [("visibility".to_owned(), json!("public"))];
+    let changed = [("voiceChat".to_owned(), json!(true))];
     let call = plan_update_target(
         &definition,
         &changed,

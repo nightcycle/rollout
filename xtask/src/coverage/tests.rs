@@ -502,7 +502,7 @@ fn the_built_in_readme_block_lists_the_remaining_doubts_in_table_order() {
     assert_eq!(
         names,
         [
-            "experience.visibility",
+            "experience.active",
             "places.scoringConfiguration",
             "scoringConfigurations.customSignalWeights",
             "customSignals.type",

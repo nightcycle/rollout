@@ -26,7 +26,6 @@ state: datastore
 # auth: key-only # Reject properties that require a .ROBLOSECURITY cookie.
 
 experience: {} # Remove {} when uncommenting settings below.
-  # visibility: private # Allowed: public, private.
   # devices: [desktop, mobile, tablet] # Allowed: desktop, mobile, tablet, console, vr.
   # voiceChat: false # Allowed: true, false.
 

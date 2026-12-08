@@ -159,6 +159,11 @@ pub(crate) async fn build_context<T: Transport, C: Clock>(
         .environment(&environment.name)
         .cloned()
         .unwrap_or(environment);
+    // A warning and not one of `notes`: a job stops on a plan that has a note, and a person who means to leave a
+    // section out of an environment must be able to.
+    for warning in emptied_sections(&resolved, &environment) {
+        let _ = writeln!(err, "warning: {warning}");
+    }
     let sections = resolved.resolved_sections(&environment.name);
     let other_tables = others.tables;
     let unknown_tables = others.unknown;
@@ -285,6 +290,63 @@ pub(crate) fn name_the_fragment(
         rollout_engine::get_path(&Value::Object(overrides.clone()), location).is_some()
     });
     (!overridden).then(|| format!("{location} (from {path}): {message}"))
+}
+
+/// What the plan says of a value that is an error when the environment's overrides set it: the address, then the
+/// overrides, then the reason (`experience.genre (under environments.staging.overrides): unknown value; ...`). The
+/// address alone is the one the shared section has too, and a person who looks there finds nothing wrong.
+pub(crate) fn name_the_overrides(
+    location: &str,
+    message: &str,
+    environment: &Environment,
+) -> Option<String> {
+    let overrides = environment.overrides.as_ref()?;
+    set_by_overrides(overrides, location).then(|| {
+        format!(
+            "{location} (under environments.{}.overrides): {message}",
+            environment.name
+        )
+    })
+}
+
+/// Whether the overrides give the value at `location` themselves: they hold a value that is no map there, or on the
+/// way there. A map at the location is merged with the shared one, so what is wrong in it may be either's, and the
+/// overrides are not named for it.
+fn set_by_overrides(overrides: &Map<String, Value>, location: &str) -> bool {
+    let mut segments = location.split('.');
+    let Some(mut current) = segments.next().and_then(|first| overrides.get(first)) else {
+        return false;
+    };
+    for segment in segments {
+        match current {
+            Value::Object(map) => match map.get(segment) {
+                Some(next) => current = next,
+                None => return false,
+            },
+            _ => return true,
+        }
+    }
+    !current.is_object()
+}
+
+/// A warning for each whole section that the environment's overrides take away. A `null` there removes the section
+/// from that environment, and a key with nothing under it is a `null` too: what is left when the one line under
+/// `overrides.experience` is deleted. Nothing else would say so: the plan of an experience that is left out this way
+/// is "no changes". `plan`, `apply` and `import` print each on standard error.
+pub(crate) fn emptied_sections(project: &Project, environment: &Environment) -> Vec<String> {
+    let Some(overrides) = &environment.overrides else {
+        return Vec::new();
+    };
+    let name = &environment.name;
+    overrides
+        .iter()
+        .filter(|(section, value)| value.is_null() && project.sections.contains_key(*section))
+        .map(|(section, _)| {
+            format!(
+                "environments.{name}.overrides.{section} is null or has nothing under it. That takes the whole `{section}` section out of {name}, as if the project had none. If that is not meant, remove the line."
+            )
+        })
+        .collect()
 }
 
 /// The built-in definitions with every overlay's resource patches applied.
@@ -444,4 +506,109 @@ pub(crate) fn no_environment_message(branch: &str, environments: &[String]) -> S
         "No environment deploys from branch `{branch}` (environments: {}). Nothing to do. Pass --env to choose one.",
         environments.join(", ")
     )
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+    use serde_json::json;
+
+    use super::*;
+
+    fn environment(overrides: Value) -> Environment {
+        Environment {
+            name: "staging".to_owned(),
+            universe: "200".to_owned(),
+            branches: Vec::new(),
+            overrides: overrides.as_object().cloned(),
+        }
+    }
+
+    #[test]
+    fn the_overrides_are_named_for_a_value_they_give_themselves() {
+        let staging = environment(json!({
+            "experience": {"genre": "invalid", "devices": ["desktop"], "socialLinks": {"discord": "x"}},
+            "passes": {"vip": {"price": 5}, "gone": null},
+        }));
+        for location in [
+            // A value that is no map, at the address.
+            "experience.genre",
+            "experience.devices",
+            "passes.vip.price",
+            // A value that is no map on the way to the address: it replaced everything under it.
+            "experience.genre.deeper",
+            "experience.socialLinks.discord.title",
+            // A null, which took the address away.
+            "passes.gone",
+            "passes.gone.name",
+        ] {
+            assert_eq!(
+                name_the_overrides(location, "why", &staging),
+                Some(format!(
+                    "{location} (under environments.staging.overrides): why"
+                )),
+                "{location}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_overrides_are_not_named_for_a_value_that_may_be_the_shared_sections() {
+        let staging = environment(json!({
+            "experience": {"genre": "invalid", "socialLinks": {"discord": {"title": "x"}}},
+            "passes": {"vip": {"price": 5}},
+        }));
+        for location in [
+            // Not in the overrides at all.
+            "experience.voiceChat",
+            "places.start.name",
+            "passes.gold.price",
+            // A map there is merged with the shared one, so what is wrong may be either's.
+            "experience",
+            "experience.socialLinks",
+            "experience.socialLinks.discord",
+            "passes.vip",
+            // A sibling of what the overrides set.
+            "passes.vip.name",
+            "",
+        ] {
+            assert_eq!(
+                name_the_overrides(location, "why", &staging),
+                None,
+                "{location}"
+            );
+        }
+        // An environment with no overrides names none.
+        let mut bare = staging;
+        bare.overrides = None;
+        assert_eq!(name_the_overrides("experience.genre", "why", &bare), None);
+    }
+
+    #[test]
+    fn a_warning_is_made_for_each_section_the_overrides_take_away_and_for_nothing_else() {
+        let project = Project::from_yaml_str(
+            "environments:\n  staging:\n    universe: 200\n    overrides:\n      experience:\n      passes: null\n      badges:\n      places:\n        start:\n      products:\n        coins:\n          price: 5\nexperience:\n  voiceChat: false\npasses:\n  vip:\n    name: VIP\nplaces:\n  start:\n    name: Start\nproducts:\n  coins:\n    name: Coins\n",
+        )
+        .unwrap();
+        let staging = project.environment("staging").unwrap();
+        // `badges` is no section of the project, so its null removes nothing. `places.start` is one label, and a
+        // null for a label is what an override is for. `products` is merged.
+        assert_eq!(
+            emptied_sections(&project, staging),
+            [
+                "environments.staging.overrides.experience is null or has nothing under it. That takes the whole `experience` section out of staging, as if the project had none. If that is not meant, remove the line.",
+                "environments.staging.overrides.passes is null or has nothing under it. That takes the whole `passes` section out of staging, as if the project had none. If that is not meant, remove the line.",
+            ]
+        );
+        // What the warning says is what the project does: the sections are gone from the environment.
+        let sections = project.resolved_sections("staging");
+        assert!(!sections.contains_key("experience"));
+        assert!(!sections.contains_key("passes"));
+        assert!(sections.contains_key("places"));
+
+        let mut bare = staging.clone();
+        bare.overrides = None;
+        assert!(emptied_sections(&project, &bare).is_empty());
+    }
 }

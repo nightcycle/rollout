@@ -63,8 +63,8 @@ Can be updated. rollout cannot list this kind. rollout cannot create one. Removi
 |---|---|---|---|---|---|
 | `name` | string | ❌ | ✅ | ❌ | probed |
 | `description` | string | ❌ | ✅ | ❌ | probed |
-| `visibility` | enum | ✅ | ✅ | ✅ | probed, in doubt |
-| `active` | boolean | ✅ | ✅ | ✅ | probed |
+| `visibility` | enum | ❌ | ✅ | ❌ | probed |
+| `active` | boolean | ✅ | ✅ | ✅ | probed, in doubt |
 | `devices` | flags | ✅ | ✅ | ✅ | verified |
 | `voiceChat` | boolean | ✅ | ✅ | ✅ | probed |
 | `privateServers.price` | integer | ✅ | ✅ | ✅ | documented |
@@ -674,7 +674,7 @@ Can be listed. Reported only, and read only when asked for: rollout reads these 
 
 **In doubt.**
 
-- `experience.visibility`: Roblox's document lists the fields the universe update applies, and visibility is not among them: "Other Universe fields are accepted but not applied." It also marks the field read-only.
+- `experience.active`: On 2026-12-07 Roblox refused the activate call for a test experience with a 403 ("You are not authorized to configure this universe."), though the API key had the scope and could manage the experience. Why is not known. Deactivate was not tried.
 - `places.scoringConfiguration`: Roblox's document gives the assign call a summary and no list of errors, marks the configuration's ID nullable without saying what null does, and does not say whether it replaces a configuration the place already has; rollout takes a configuration away with the unassign call, and never sends null.
 - `scoringConfigurations.customSignalWeights`: Seen live on 2026-12-02: the update sets the weight of each signal the map names, and a signal the map leaves out keeps the weight it had (a map of no entries, sent for a signal at weight 1, left it at 1; a map naming only a, sent to a configuration with signals a and b, left b's weight as it was), so rollout compares the map as a merge and sends the entries that differ; not tried: an entry for a signal that does not exist yet.
 - `customSignals.type`: Roblox's document gives these calls a summary and no description, lists no error for them, lists Invalid among the types, and does not say what an update does to a field it leaves out, whether a type can be changed, or whether the configuration of another type than the signal's may be sent; seen live on 2026-12-02 only for a player-numerical signal, whose update took the whole signal, so a change of type and the fields of the other types have not been written, and neither has an update that leaves out a weight the scoring configuration set (rollout never sends the weight).
@@ -738,7 +738,7 @@ Legacy: `GET develop/v1/universes/{id}/configuration`, `PATCH develop/v1/univers
 |---|---|---|---|---|---|
 | Name | `displayName` | ✅ | ✅ | ✅ | Read-only on the experience. Written through the start place's name. |
 | Description | `description` | ✅ | ✅ | ✅ | Read-only on the experience. Written through the start place's description. |
-| Visibility (public or private) | `visibility` | ✅ | ✅ | ✅ | |
+| Visibility (public or private) | `visibility` | ✅ | ✅ | ❌ | Roblox's universe update accepts the field and does not apply it (its document says so; seen live on 2026-12-07). Set in Creator Hub. |
 | Friends-only access | `isFriendsOnly` | 🍪 | 🍪 | 🍪 | Legacy. |
 | Active | `isActive` | ✅ | ✅ | ✅ | Read from `GET develop/v1/universes/{id}`. Written with activate and deactivate. |
 | Playable devices | `desktopEnabled`, `mobileEnabled`, `tabletEnabled`, `consoleEnabled`, `vrEnabled` | ✅ | ✅ | ✅ | |

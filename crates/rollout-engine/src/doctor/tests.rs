@@ -427,7 +427,7 @@ fn properties_set_singleton_labelled_nested_and_ignored() {
     let definitions = vec![definition("experience"), definition("pass")];
     let project_sections = sections(json!({
         "experience": {
-            "visibility": "public",
+            "voiceChat": true,
             "socialLinks": {
                 "discord": {
                     "title": "Join us",
@@ -459,7 +459,7 @@ fn properties_set_singleton_labelled_nested_and_ignored() {
     assert_eq!(
         found,
         vec![
-            ("experience".to_owned(), "visibility".to_owned()),
+            ("experience".to_owned(), "voiceChat".to_owned()),
             (
                 "experience".to_owned(),
                 "socialLinks.discord.title".to_owned()
@@ -1357,7 +1357,7 @@ fn write_operations_and_cookie_writes_on_builtin_definitions() {
     assert!(
         !cookies
             .iter()
-            .any(|w| w.kind == "experience" && w.property == "visibility")
+            .any(|w| w.kind == "experience" && w.property == "voiceChat")
     );
     assert!(
         !cookies
@@ -1367,7 +1367,7 @@ fn write_operations_and_cookie_writes_on_builtin_definitions() {
 
     let project_sections = sections(json!({
         "experience": {
-            "visibility": "public"
+            "voiceChat": true
         },
         "passes": {
             "vip": {

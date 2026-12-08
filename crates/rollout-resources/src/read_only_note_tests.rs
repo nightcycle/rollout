@@ -89,14 +89,14 @@ fn the_custom_signals_weight_says_where_it_is_set() {
     let weight = signals.property("weight").unwrap();
     assert!(weight.read_only);
     assert_eq!(weight.read_only_note.as_deref(), Some(SENTENCE));
-    // No other built-in property says it: the rest are plain `true`, or not read-only.
+    // Only one more built-in property says it: the visibility of an experience. The rest are plain `true`, or not read-only.
     let with_a_sentence = crate::builtin()
         .unwrap()
         .iter()
         .flat_map(|d| &d.properties)
         .filter(|(_, p)| p.read_only_note.is_some())
         .count();
-    assert_eq!(with_a_sentence, 1);
+    assert_eq!(with_a_sentence, 2);
 }
 
 #[test]

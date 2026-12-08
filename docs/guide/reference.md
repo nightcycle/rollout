@@ -22,7 +22,6 @@ It needs the experience's source language; with an API key this needs the `unive
 
 ```yaml
 experience:
-  visibility: public
   active: true
   devices: [desktop]
   voiceChat: true
@@ -74,8 +73,8 @@ experience:
 |---|---|---|---|---|
 | `name` | string |  |  | read-only |
 | `description` | string |  |  | read-only |
-| `visibility` | enum | `public`, `private` |  | in doubt: Roblox's document lists the fields the universe update applies, and visibility is not among them: "Other Universe fields are accepted but not applied." It also marks the field read-only. |
-| `active` | boolean |  |  |  |
+| `visibility` | enum | `public`, `private` |  | read-only: Roblox accepts a write of visibility and does not apply it: its document says so, and a write on 2026-12-07 answered 200 and changed nothing. Whether an experience is public or private is set in Creator Hub. |
+| `active` | boolean |  |  | in doubt: On 2026-12-07 Roblox refused the activate call for a test experience with a 403 ("You are not authorized to configure this universe."), though the API key had the scope and could manage the experience. Why is not known. Deactivate was not tried. |
 | `devices` | flags | `desktop`, `mobile`, `tablet`, `console`, `vr` |  |  |
 | `voiceChat` | boolean |  |  | caution: Roblox's document says updating this value will not affect active servers. |
 | `privateServers.price` | integer |  |  | Roblox leaves it out while unset; caution: Roblox's document says changing the price cancels all private server subscriptions, and unsetting it disables all active private servers. |

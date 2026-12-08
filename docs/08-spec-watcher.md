@@ -79,14 +79,11 @@ The "likely rename" hint is a simple heuristic: a field removed and a field of t
 
 ## AI drafting
 
-**Proposed, and optional.** After a breaking or opportunity issue is opened, a second job can ask an AI coding agent to draft the fix: an edit to a resource definition, or a new overlay. It opens a draft pull request linked to the issue.
+**Decided on 2026-12-07: not built** (decision 34 in [11-decisions.md](11-decisions.md)). The owner dropped it.
 
-Rules for that job:
+It was proposed as an optional second job: after a breaking or opportunity issue was opened, an AI coding agent would have drafted the fix, an edit to a resource definition or a new overlay, as a draft pull request linked to the issue. It would have spent money on each run and needed a model API key as a repository secret.
 
-- It only edits data files under `resources/` and `patches/`, never Rust code.
-- Its pull request is always a draft and always needs human review.
-- It runs the contract tests from [09-verification.md](09-verification.md) and reports the result in the pull request.
-- It is off unless the repository has the secret it needs.
+The watcher stops at the issue, and at the pull request that updates the snapshot when nothing is breaking. A person writes the fix; [the guide](guide/when-roblox-changes.md) says how.
 
 ## The other desync: the document against reality
 

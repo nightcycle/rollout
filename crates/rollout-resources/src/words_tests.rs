@@ -207,15 +207,11 @@ fn a_remove_call_takes_a_caution_and_the_other_calls_do_not() {
 #[test]
 fn a_patch_can_add_and_remove_a_caution_on_a_property_and_a_remove_call() {
     let sentence = "Roblox's document says this does more.";
-    let add = json!({"properties": {"visibility": {"caution": sentence}}});
+    let add = json!({"properties": {"archived": {"caution": sentence}}});
     let definitions = builtin_with_patches(&[("experience", &add)]).unwrap();
     let experience = definitions.iter().find(|d| d.kind == "experience").unwrap();
     assert_eq!(
-        experience
-            .property("visibility")
-            .unwrap()
-            .caution
-            .as_deref(),
+        experience.property("archived").unwrap().caution.as_deref(),
         Some(sentence)
     );
     let remove = json!({"properties": {"voiceChat": {"caution": null}}});
@@ -515,11 +511,14 @@ fn a_property_with_no_write_listed_shares_no_target() {
 
 #[test]
 fn a_patch_can_add_and_remove_a_sent_with() {
-    let add = json!({"properties": {"visibility": {"sent-with": ["voiceChat"]}}});
+    let add = json!({"properties": {"privateServers.price": {"sent-with": ["voiceChat"]}}});
     let definitions = builtin_with_patches(&[("experience", &add)]).unwrap();
     let experience = definitions.iter().find(|d| d.kind == "experience").unwrap();
     assert_eq!(
-        experience.property("visibility").unwrap().sent_with,
+        experience
+            .property("privateServers.price")
+            .unwrap()
+            .sent_with,
         ["voiceChat"]
     );
     let remove = json!({"properties": {"paidAccess.enabled": {"sent-with": null}}});
@@ -533,7 +532,7 @@ fn a_patch_can_add_and_remove_a_sent_with() {
             .is_empty()
     );
     // A name that is not a property is refused.
-    let bad = json!({"properties": {"visibility": {"sent-with": ["nope"]}}});
+    let bad = json!({"properties": {"privateServers.price": {"sent-with": ["nope"]}}});
     assert!(builtin_with_patches(&[("experience", &bad)]).is_err());
 }
 

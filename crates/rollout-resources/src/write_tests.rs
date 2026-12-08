@@ -1164,7 +1164,7 @@ fn every_builtin_social_link_title_goes_with_its_address() {
         assert_eq!(written_together(&experience, &title), [uri.as_str()]);
         assert_eq!(written_together(&experience, &uri), [title.as_str()]);
     }
-    assert!(written_together(&experience, "visibility").is_empty());
+    assert!(written_together(&experience, "voiceChat").is_empty());
     assert!(written_together(&experience, "devices").is_empty());
     assert!(written_together(&experience, "genre").is_empty());
 }
