@@ -29,13 +29,12 @@ environments:
     branches: [main]
     overrides:
       experience:
-        visibility: public
+        voiceChat: true
 
 auth: key-only            # or: allow-cookie
 state: datastore          # the default; or: local
 
 experience:
-  visibility: private
   devices: [desktop, mobile, tablet]
   voiceChat: false
   privateServers:

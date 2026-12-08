@@ -236,7 +236,7 @@ fn icon_bytes(icon: u64) -> Vec<u8> {
 fn scenario(universe: &str, pass_name: &str) -> Router {
     scenario_with(
         universe,
-        "PRIVATE",
+        false,
         &[PassSpec {
             id: 555,
             name: pass_name.to_owned(),
@@ -246,8 +246,18 @@ fn scenario(universe: &str, pass_name: &str) -> Router {
     )
 }
 
-/// An experience for `universe` with these passes and this visibility.
-fn scenario_with(universe: &str, visibility: &str, passes: &[PassSpec]) -> Router {
+/// An experience for `universe` with these passes and this voiceChat setting. Its visibility is private.
+fn scenario_with(universe: &str, voice_chat: bool, passes: &[PassSpec]) -> Router {
+    scenario_live(universe, "PRIVATE", voice_chat, passes)
+}
+
+/// The same, with the visibility Roblox reports (`PUBLIC` or `PRIVATE`).
+fn scenario_live(
+    universe: &str,
+    visibility: &str,
+    voice_chat: bool,
+    passes: &[PassSpec],
+) -> Router {
     let router = Router::default();
     let listed: Vec<Value> = passes
         .iter()
@@ -313,7 +323,7 @@ fn scenario_with(universe: &str, visibility: &str, passes: &[PassSpec]) -> Route
                 "tabletEnabled": false,
                 "consoleEnabled": false,
                 "vrEnabled": false,
-                "voiceChatEnabled": false
+                "voiceChatEnabled": voice_chat
             }),
         )
         // The cookie-only settings, as a project with a cookie sees them while nothing is set. They
@@ -586,7 +596,7 @@ fn new_report() -> String {
         "\
 rollout import: production (universe 100)
 
-experience: 5 properties
+experience: 4 properties
 places: none
 passes: 1 (vip)
 products: none
@@ -595,7 +605,7 @@ badges: none
 Files: 1 downloaded
   passes.vip.icon -> assets/passes/vip/icon.png
 
-Wrote rollout.yml (9 values added) and state for production.
+Wrote rollout.yml (8 values added) and state for production.
 "
     )
 }
@@ -621,7 +631,6 @@ fn a_first_import_writes_sections_state_and_assets() {
         Value::Object(project.sections),
         json!({
             "experience": {
-                "visibility": "private",
                 "active": true,
                 "devices": ["desktop", "mobile"],
                 "voiceChat": false,
@@ -2336,7 +2345,7 @@ fn c2_a_new_pass_beside_a_settled_entry_is_imported_under_a_label_of_its_own() {
 #[test]
 fn existing_values_win_and_missing_ones_are_added() {
     let dir = Dir::with_yml(&format!(
-        "{BASE}experience:\n  visibility: public\npasses:\n  vip:\n    price: 599\n"
+        "{BASE}experience:\n  voiceChat: true\npasses:\n  vip:\n    price: 599\n"
     ));
     // The universe comes from the file.
     let result = dir.import(&["--env", "production"], &scenario("100", "VIP"));
@@ -2344,7 +2353,7 @@ fn existing_values_win_and_missing_ones_are_added() {
     let project = rollout_engine::Project::from_yaml_str(&dir.yml().unwrap()).unwrap();
     assert_eq!(project.environments[0].branches, vec!["main"]);
     let sections = Value::Object(project.sections);
-    assert_eq!(sections["experience"]["visibility"], json!("public"));
+    assert_eq!(sections["experience"]["voiceChat"], json!(true));
     assert_eq!(sections["experience"]["active"], json!(true));
     assert_eq!(sections["passes"]["vip"]["price"], json!(599));
     assert_eq!(sections["passes"]["vip"]["name"], json!("VIP"));
@@ -2356,7 +2365,7 @@ fn existing_values_win_and_missing_ones_are_added() {
         result.out
     );
     assert!(
-        result.out.contains("Wrote rollout.yml (7 values added)"),
+        result.out.contains("Wrote rollout.yml (6 values added)"),
         "{}",
         result.out
     );
@@ -2474,7 +2483,7 @@ fn the_entries_of_a_table_the_project_names_are_written_into_the_project_and_sta
 
 #[test]
 fn a_new_environment_is_added_and_the_rest_is_untouched() {
-    let existing = format!("{BASE}experience:\n  visibility: public\n");
+    let existing = format!("{BASE}experience:\n  voiceChat: true\n");
     let dir = Dir::with_yml(&existing);
     let router = scenario("200", "VIP");
     let result = dir.import(&["--env", "staging", "--universe", "200"], &router);
@@ -2506,9 +2515,9 @@ fn a_new_environment_is_added_and_the_rest_is_untouched() {
     // and the shared sections are left as they were.
     let overrides = Value::Object(project.environments[1].overrides.clone().unwrap());
     let sections = Value::Object(project.sections);
-    assert_eq!(sections["experience"]["visibility"], json!("public"));
+    assert_eq!(sections["experience"]["voiceChat"], json!(true));
     assert!(sections.get("passes").is_none());
-    assert_eq!(overrides["experience"]["visibility"], json!("private"));
+    assert_eq!(overrides["experience"]["voiceChat"], json!(false));
     assert_eq!(overrides["passes"]["vip"]["price"], json!(499));
     assert!(dir.state("staging").is_some());
     assert!(dir.state("production").is_none());
@@ -2940,11 +2949,11 @@ fn pass(id: u64, name: &str, price: u64, icon: Option<u64>) -> PassSpec {
     }
 }
 
-/// Production: the passes `vip` (icon 123) and `gold`, visibility private.
+/// Production: the passes `vip` (icon 123) and `gold`, voiceChat false.
 fn production_router() -> Router {
     scenario_with(
         "100",
-        "PRIVATE",
+        false,
         &[
             pass(555, "VIP", 499, Some(123)),
             pass(556, "Gold", 999, None),
@@ -3004,7 +3013,7 @@ fn a_second_environment_writes_its_differences_into_its_own_overrides() {
     let staging = || {
         scenario_with(
             "200",
-            "PUBLIC",
+            true,
             &[
                 pass(655, "VIP", 599, Some(123)),
                 pass(657, "Beta", 299, None),
@@ -3023,7 +3032,7 @@ fn a_second_environment_writes_its_differences_into_its_own_overrides() {
     assert!(production.overrides.is_none());
 
     let overrides = overrides_of(&dir, "staging");
-    assert_eq!(overrides["experience"], json!({"visibility": "public"}));
+    assert_eq!(overrides["experience"], json!({"voiceChat": true}));
     assert_eq!(overrides["passes"]["vip"], json!({"price": 599}));
     assert_eq!(overrides["passes"]["beta"]["name"], json!("Beta"));
     assert_eq!(overrides["passes"]["beta"]["price"], json!(299));
@@ -3074,7 +3083,7 @@ fn a_second_environment_that_matches_adds_nothing() {
     let before_shared = shared_text(&dir);
     let router = scenario_with(
         "200",
-        "PRIVATE",
+        false,
         &[
             pass(655, "VIP", 499, Some(123)),
             pass(656, "Gold", 999, None),
@@ -3094,7 +3103,7 @@ fn a_second_environment_that_matches_adds_nothing() {
     let again = || {
         scenario_with(
             "200",
-            "PRIVATE",
+            false,
             &[
                 pass(655, "VIP", 499, Some(123)),
                 pass(656, "Gold", 999, None),
@@ -3115,7 +3124,7 @@ fn a_value_that_differs_only_in_form_is_not_an_override() {
     std::fs::write(dir.path("rollout.yml"), text).unwrap();
     let router = scenario_with(
         "200",
-        "PRIVATE",
+        false,
         &[
             pass(655, "VIP", 499, Some(123)),
             pass(656, "Gold", 999, None),
@@ -3133,7 +3142,7 @@ fn importing_again_after_the_overrides_exist_adds_nothing() {
     let staging = || {
         scenario_with(
             "200",
-            "PUBLIC",
+            true,
             &[
                 pass(655, "VIP", 599, Some(123)),
                 pass(657, "Beta", 299, None),
@@ -3160,7 +3169,7 @@ fn an_override_that_no_longer_matches_live_is_replaced() {
     let staging = |price| {
         scenario_with(
             "200",
-            "PRIVATE",
+            false,
             &[
                 pass(655, "VIP", price, Some(123)),
                 pass(656, "Gold", 999, None),
@@ -3195,7 +3204,7 @@ fn a_different_file_goes_under_the_environments_own_folder() {
     let staging = || {
         scenario_with(
             "200",
-            "PRIVATE",
+            false,
             &[
                 pass(655, "VIP", 499, Some(124)),
                 pass(656, "Gold", 999, None),
@@ -3246,7 +3255,7 @@ fn an_identical_file_under_another_id_is_not_kept_twice() {
     let dir = with_production();
     let router = scenario_with(
         "200",
-        "PRIVATE",
+        false,
         &[
             pass(655, "VIP", 499, Some(125)),
             pass(656, "Gold", 999, None),
@@ -3269,7 +3278,7 @@ fn a_file_already_at_the_new_path_is_not_replaced_without_overwrite_files() {
     let staging = || {
         scenario_with(
             "200",
-            "PRIVATE",
+            false,
             &[
                 pass(655, "VIP", 499, Some(124)),
                 pass(656, "Gold", 999, None),
@@ -3693,7 +3702,7 @@ fn import_adds_a_new_label_beside_the_include_and_the_project_still_plans_clean(
     let router = || {
         scenario_with(
             "100",
-            "PRIVATE",
+            false,
             &[
                 pass(555, "VIP", 499, Some(123)),
                 pass(556, "Gold", 999, None),
@@ -3753,16 +3762,13 @@ fn import_leaves_a_label_and_the_experience_that_come_from_files_as_they_are() {
     );
     dir.write_file("rollout.yml", &project.to_yaml_string().unwrap());
     dir.write_file("vip.pass.yml", "name: VIP\n");
-    dir.write_file("game.experience.yml", "visibility: private\n");
+    dir.write_file("game.experience.yml", "voiceChat: false\n");
     let yml_before = dir.yml().unwrap();
     let result = dir.import(&["--env", "production"], &production_router());
     ok(&result);
     assert_eq!(dir.yml().unwrap(), yml_before);
     assert_eq!(dir.read_bytes("vip.pass.yml"), b"name: VIP\n");
-    assert_eq!(
-        dir.read_bytes("game.experience.yml"),
-        b"visibility: private\n"
-    );
+    assert_eq!(dir.read_bytes("game.experience.yml"), b"voiceChat: false\n");
     // Said once for each, in the order of their addresses.
     assert!(
         result.out.contains(
@@ -3791,7 +3797,7 @@ fn a_second_environments_differences_go_into_rollout_ymls_overrides_for_a_resour
     let staging = || {
         scenario_with(
             "200",
-            "PUBLIC",
+            true,
             &[
                 pass(655, "VIP", 599, Some(123)),
                 pass(656, "Gold", 999, None),
@@ -3810,7 +3816,7 @@ fn a_second_environments_differences_go_into_rollout_ymls_overrides_for_a_resour
     );
     let overrides = overrides_of(&dir, "staging");
     assert_eq!(overrides["passes"]["vip"], json!({"price": 599}));
-    assert_eq!(overrides["experience"], json!({"visibility": "public"}));
+    assert_eq!(overrides["experience"], json!({"voiceChat": true}));
     assert!(
         project
             .environment("production")
@@ -3839,8 +3845,7 @@ fn a_second_environments_differences_go_into_rollout_ymls_overrides_for_a_resour
 fn a_project_with_no_include_is_imported_as_before_whatever_files_lie_around_it() {
     // Files named like fragments are nothing to a project that includes none, even when they could
     // not be read as one: nothing is looked for, and nothing is said.
-    let text =
-        format!("{BASE}experience:\n  visibility: public\npasses:\n  vip:\n    price: 599\n");
+    let text = format!("{BASE}experience:\n  voiceChat: true\npasses:\n  vip:\n    price: 599\n");
     let plain = Dir::with_yml(&text);
     let expected = plain.import(&["--env", "production"], &scenario("100", "VIP"));
     ok(&expected);
@@ -4032,7 +4037,7 @@ fn a_label_import_adds_beside_an_include_that_found_files_is_warned_of_when_its_
     let dir = with_gold_in_a_seasonal_fragment();
     let router = scenario_with(
         "100",
-        "PRIVATE",
+        false,
         &[
             pass(555, "VIP", 499, Some(123)),
             pass(556, "Gold", 999, None),
@@ -4071,7 +4076,7 @@ fn a_label_import_adds_beside_an_include_that_names_no_variable_and_found_files_
     dir.write_file("rollout.yml", &project.to_yaml_string().unwrap());
     let router = scenario_with(
         "100",
-        "PRIVATE",
+        false,
         &[
             pass(555, "VIP", 499, Some(123)),
             pass(556, "Gold", 999, None),
@@ -4140,7 +4145,7 @@ fn an_additional_import_without_the_variable_warns_of_each_label_it_writes_whole
     let staging = || {
         scenario_with(
             "200",
-            "PRIVATE",
+            false,
             &[
                 pass(655, "VIP", 499, Some(123)),
                 pass(656, "Gold", 999, None),
@@ -4250,7 +4255,7 @@ fn an_additional_import_with_another_value_warns_of_a_label_it_writes_whole_into
     let staging = || {
         scenario_with(
             "200",
-            "PRIVATE",
+            false,
             &[
                 pass(655, "VIP", 499, Some(123)),
                 pass(656, "Gold", 999, None),
@@ -4292,7 +4297,7 @@ fn an_additional_import_with_another_value_warns_of_a_label_it_writes_whole_into
 fn staging_router() -> Router {
     scenario_with(
         "200",
-        "PRIVATE",
+        false,
         &[
             pass(655, "VIP", 499, Some(123)),
             pass(656, "Gold", 999, None),
@@ -4593,13 +4598,13 @@ fn an_override_for_the_experience_whose_file_a_variable_chose_is_warned_of_too()
     ));
     let mut project = project_of(&dir);
     let experience = project.sections["experience"].clone();
-    assert_eq!(experience["visibility"], json!("private"));
+    assert_eq!(experience["voiceChat"], json!(false));
     dir.write_file(
         "game/gold.experience.yml",
         &serde_yaml_ng::to_string(&experience).unwrap(),
     );
     let mut open = experience.clone();
-    open["visibility"] = json!("public");
+    open["voiceChat"] = json!(true);
     dir.write_file(
         "game/silver.experience.yml",
         &serde_yaml_ng::to_string(&open).unwrap(),
@@ -4617,8 +4622,8 @@ fn an_override_for_the_experience_whose_file_a_variable_chose_is_warned_of_too()
     );
     ok(&result);
     assert_eq!(
-        overrides_of(&dir, "staging")["experience"]["visibility"],
-        json!("private")
+        overrides_of(&dir, "staging")["experience"]["voiceChat"],
+        json!(false)
     );
     assert!(
         result.err.contains(
@@ -4627,7 +4632,7 @@ fn an_override_for_the_experience_whose_file_a_variable_chose_is_warned_of_too()
         "{}",
         result.err
     );
-    assert!(result.err.contains("`visibility`"), "{}", result.err);
+    assert!(result.err.contains("`voiceChat`"), "{}", result.err);
     assert!(
         result
             .err
@@ -5011,7 +5016,7 @@ fn a_warning_for_an_override_comes_once_for_each_resource_in_the_order_given_and
                 "game/silver.experience.yml",
                 &["TIER"],
             ),
-            &["experience.visibility"],
+            &["experience.voiceChat"],
         ),
         chosen(
             ("passes.gold", "seasonal/summer/gold.pass.yml"),
@@ -5585,4 +5590,27 @@ fn an_asset_that_was_bound_then_imported_plans_no_change_through_the_cli() {
     let plan = dir.run("plan", &["--env", "production"], &router);
     assert_eq!(plan.code, 0, "{}{}", plan.out, plan.err);
     assert!(plan.out.contains("no changes"), "{}", plan.out);
+}
+
+/// The experience's visibility is read-only: import reads it, and writes it into neither the
+/// project file nor the overrides, whichever way Roblox reports it.
+#[test]
+fn a_first_import_writes_no_visibility_whether_the_experience_is_public_or_private() {
+    for live in ["PUBLIC", "PRIVATE"] {
+        let dir = Dir::local();
+        let pass = PassSpec {
+            id: 555,
+            name: "VIP".to_owned(),
+            price: 499,
+            icon: Some(123),
+        };
+        let router = scenario_live("100", live, false, &[pass]);
+        let result = dir.import(&["--env", "production", "--universe", "100"], &router);
+        ok(&result);
+        let yml = dir.yml().unwrap();
+        assert!(!yml.contains("visibility"), "{live}: {yml}");
+        let project = rollout_engine::Project::from_yaml_str(&yml).unwrap();
+        assert!(project.sections["experience"].get("visibility").is_none());
+        assert_eq!(project.sections["experience"]["voiceChat"], json!(false));
+    }
 }

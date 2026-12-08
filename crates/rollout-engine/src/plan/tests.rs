@@ -97,13 +97,13 @@ async fn experience_with_nothing_set_makes_no_calls() {
 }
 
 #[tokio::test]
-async fn experience_visibility_equal_and_different() {
+async fn experience_voice_chat_equal_and_different() {
     let (client, transport) = client();
     transport.push_json(200, cloud_body());
     let same = run(
         &client,
         &["experience"],
-        json!({"experience": {"visibility": "private"}}),
+        json!({"experience": {"voiceChat": false}}),
         &State::new(),
     )
     .await
@@ -114,7 +114,7 @@ async fn experience_visibility_equal_and_different() {
     let different = run(
         &client,
         &["experience"],
-        json!({"experience": {"visibility": "public"}}),
+        json!({"experience": {"voiceChat": true}}),
         &State::new(),
     )
     .await
@@ -122,9 +122,9 @@ async fn experience_visibility_equal_and_different() {
     let r = &different.resources[0];
     assert_eq!(r.action, Action::Update);
     assert_eq!(r.changes.len(), 1);
-    assert_eq!(r.changes[0].name, "visibility");
-    assert_eq!(r.changes[0].from, Some(json!("private")));
-    assert_eq!(r.changes[0].to, json!("public"));
+    assert_eq!(r.changes[0].name, "voiceChat");
+    assert_eq!(r.changes[0].from, Some(json!(false)));
+    assert_eq!(r.changes[0].to, json!(true));
     assert!(different.has_changes());
 }
 
@@ -277,7 +277,7 @@ async fn extra_is_reported_with_the_other_project_errors_before_any_call() {
     let err = run(
         &client,
         &["experience", "pass"],
-        json!({"experience": {"visibility": "public"}, "passes": {"vip": {"extra": 1}}}),
+        json!({"experience": {"voiceChat": true}, "passes": {"vip": {"extra": 1}}}),
         &bound("passes.vip", "555"),
     )
     .await
@@ -653,7 +653,7 @@ async fn failed_source_skips_its_properties_and_the_plan_completes() {
         &client,
         &["experience", "pass"],
         json!({
-            "experience": {"visibility": "public", "active": true},
+            "experience": {"voiceChat": true, "active": true},
             "passes": {"vip": {"price": 300}}
         }),
         &bound("passes.vip", "555"),
@@ -662,7 +662,7 @@ async fn failed_source_skips_its_properties_and_the_plan_completes() {
     .unwrap();
     let experience = find(&plan, "experience");
     assert_eq!(experience.skipped.len(), 1);
-    assert_eq!(experience.skipped[0].name, "visibility");
+    assert_eq!(experience.skipped[0].name, "voiceChat");
     assert!(experience.skipped[0].reason.starts_with("HTTP 403: "));
     assert_eq!(experience.changes.len(), 1);
     assert_eq!(experience.changes[0].name, "active");
@@ -940,7 +940,7 @@ async fn an_invalid_later_section_is_reported_before_any_call() {
         &client,
         &["experience", "pass"],
         json!({
-            "experience": {"visibility": "public"},
+            "experience": {"voiceChat": true},
             "passes": {"vip": {"price": "a lot"}}
         }),
         &bound("passes.vip", "555"),

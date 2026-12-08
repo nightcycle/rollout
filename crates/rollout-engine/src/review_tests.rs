@@ -802,7 +802,7 @@ async fn a_property_sent_with_another_brings_its_own_companions() {
     let mut d = definition("experience");
     d.properties
         .iter_mut()
-        .find(|(n, _)| n == "visibility")
+        .find(|(n, _)| n == "voiceChat")
         .unwrap()
         .1
         .sent_with
@@ -811,16 +811,16 @@ async fn a_property_sent_with_another_brings_its_own_companions() {
         Method::Get,
         "cloud/v2/universes/100",
         200,
-        json!({"visibility":"PRIVATE","twitchSocialLink":{"title":"T","uri":"https://example.com"}}),
+        json!({"voiceChatEnabled":false,"twitchSocialLink":{"title":"T","uri":"https://example.com"}}),
     );
     env.route(Method::Patch, "cloud/v2/universes/100", 200, json!({}));
-    let project = json!({"experience":{"visibility":"public","socialLinks":{"twitch":{"title":"T","uri":"https://example.com"}}}});
+    let project = json!({"experience":{"voiceChat":true,"socialLinks":{"twitch":{"title":"T","uri":"https://example.com"}}}});
     let report = env.apply(&[d], project, &mut State::new()).await;
     let writes = env.writes();
     assert_eq!(writes.len(), 1, "{report:?}");
     assert_eq!(
         body(&writes[0]),
-        json!({"visibility":"PUBLIC","twitchSocialLink":{"title":"T","uri":"https://example.com"}})
+        json!({"voiceChatEnabled":true,"twitchSocialLink":{"title":"T","uri":"https://example.com"}})
     );
     assert!(
         report.resources[0]
@@ -3662,7 +3662,7 @@ fn settings_live(env: &Env) {
         Method::Get,
         "cloud/v2/universes/100",
         200,
-        json!({"visibility":"PRIVATE","voiceChatEnabled":false}),
+        json!({"privateServerPriceRobux":10,"voiceChatEnabled":false}),
     );
     env.route(Method::Patch, "cloud/v2/universes/100", 200, json!({}));
 }
@@ -3672,8 +3672,8 @@ async fn a_settings_only_apply_leaves_another_jobs_older_plan_stale() {
     let env = Env::new("stale-settings-plan");
     let defs = [definition("experience")];
     settings_live(&env);
-    let a = json!({"experience":{"visibility":"public","voiceChat":false}});
-    let b = json!({"experience":{"visibility":"private","voiceChat":true}});
+    let a = json!({"experience":{"privateServers":{"price":20},"voiceChat":false}});
+    let b = json!({"experience":{"privateServers":{"price":10},"voiceChat":true}});
     let (mut state_a, mut state_b) = (State::new(), State::new());
     let plan_a = env.plan(&defs, a.clone(), &state_a).await;
     let plan_b = env.plan(&defs, b.clone(), &state_b).await;
@@ -3713,7 +3713,7 @@ async fn a_settings_only_apply_saves_once_before_its_first_write() {
     let env = Env::new("settings-save-first");
     let defs = [definition("experience")];
     settings_live(&env);
-    let project = json!({"experience":{"visibility":"public","voiceChat":false}});
+    let project = json!({"experience":{"privateServers":{"price":20},"voiceChat":false}});
     let mut state = State::new();
     let planned = env.plan(&defs, project.clone(), &state).await;
     let store = SaveLog::new(&env);
@@ -3738,7 +3738,7 @@ async fn an_apply_with_nothing_to_write_saves_nothing() {
     let env = Env::new("nothing-saves-nothing");
     let defs = [definition("experience")];
     settings_live(&env);
-    let project = json!({"experience":{"visibility":"private","voiceChat":false}});
+    let project = json!({"experience":{"privateServers":{"price":10},"voiceChat":false}});
     let mut state = State::new();
     let planned = env.plan(&defs, project.clone(), &state).await;
     let store = SaveLog::new(&env);

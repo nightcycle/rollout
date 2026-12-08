@@ -169,7 +169,6 @@ async fn experience_values_at_nested_paths() {
     assert_eq!(
         section(&result, "experience"),
         &json!({
-            "visibility": "private",
             "active": true,
             "devices": ["desktop", "mobile"],
             "voiceChat": false,
@@ -229,7 +228,7 @@ async fn experience_unknown_value_is_skipped_and_the_rest_written() {
     .await
     .unwrap();
     let written = section(&result, "experience");
-    assert_eq!(written["visibility"], json!("private"));
+    assert_eq!(written["voiceChat"], json!(false));
     assert!(written.get("active").is_none());
     // Of the properties bound to the cloud and public sources, only `active` (public) was skipped.
     let definition = definition("experience");
@@ -1070,12 +1069,12 @@ environments:
 fn a_first_import_is_not_additional() {
     let only = project_text(&format!(
         "environments:\n  production: {{ universe: 100 }}\n{}",
-        "experience:\n  visibility: public\n"
+        "experience:\n  voiceChat: true\n"
     ));
     assert!(!is_additional_import(&only, "production"));
     // Another environment, but nothing described yet.
     assert!(!is_additional_import(&project_text(TWO), "staging"));
-    let described = project_text(&format!("{TWO}experience:\n  visibility: public\n"));
+    let described = project_text(&format!("{TWO}experience:\n  voiceChat: true\n"));
     assert!(is_additional_import(&described, "staging"));
     assert!(is_additional_import(&described, "production"));
     // Empty sections are not content.
@@ -1086,24 +1085,21 @@ fn a_first_import_is_not_additional() {
 #[test]
 fn a_singleton_difference_goes_into_overrides_and_an_equal_value_does_not() {
     let project = project_text(&format!(
-        "{TWO}experience:\n  visibility: private\n  active: true\n"
+        "{TWO}experience:\n  voiceChat: false\n  active: true\n"
     ));
     let (update, resolved) = overrides_for(
         &project,
         &["experience"],
-        json!({"experience": {"visibility": "public", "active": true}}),
+        json!({"experience": {"voiceChat": true, "active": true}}),
     );
-    assert_eq!(update.written, vec!["experience.visibility"]);
+    assert_eq!(update.written, vec!["experience.voiceChat"]);
     assert_eq!(
         Value::Object(update.overrides),
-        json!({"experience": {"visibility": "public"}})
+        json!({"experience": {"voiceChat": true}})
     );
-    assert_eq!(resolved["experience"]["visibility"], json!("public"));
+    assert_eq!(resolved["experience"]["voiceChat"], json!(true));
     // The project itself is not touched: the function only reads it.
-    assert_eq!(
-        project.sections["experience"]["visibility"],
-        json!("private")
-    );
+    assert_eq!(project.sections["experience"]["voiceChat"], json!(false));
 }
 
 #[test]
@@ -1279,7 +1275,7 @@ fn a_property_roblox_leaves_unset_removes_what_the_project_sets() {
 #[test]
 fn what_import_could_not_read_or_list_is_left_alone() {
     let project = project_text(&format!(
-        "{TWO}passes:\n  vip:\n    name: VIP\n    price: 499\n  gold:\n    name: Gold\nexperience:\n  visibility: private\n"
+        "{TWO}passes:\n  vip:\n    name: VIP\n    price: 499\n  gold:\n    name: Gold\nexperience:\n  voiceChat: false\n"
     ));
     let mut result = result_of(json!({"passes": {"vip": {"name": "VIP"}}}));
     // The price could not be read; the experience was not listed at all.

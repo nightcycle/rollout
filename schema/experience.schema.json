@@ -16,22 +16,8 @@
       "not": {}
     },
     "visibility": {
-      "description": "enum: public, private.",
-      "anyOf": [
-        {
-          "enum": [
-            "public",
-            "private"
-          ]
-        },
-        {
-          "type": "string",
-          "pattern": "^[pP][uU][bB][lL][iI][cC]$|^[pP][rR][iI][vV][aA][tT][eE]$"
-        },
-        {
-          "type": "null"
-        }
-      ]
+      "description": "enum: public, private. Read-only: rollout cannot write it; leave it out. Roblox accepts a write of visibility and does not apply it: its document says so, and a write on 2026-12-07 answered 200 and changed nothing. Whether an experience is public or private is set in Creator Hub.",
+      "not": {}
     },
     "active": {
       "description": "boolean.",

@@ -262,7 +262,7 @@ badges:
   $include: badges/*/*.badge.yml
 ",
     );
-    project.write("game.experience.yml", "visibility: private\n");
+    project.write("game.experience.yml", "voiceChat: false\n");
     project.write("maps/forest/map.place.yml", "name: Forest\n");
     project.write("shop.passes.yml", "vip:\n  name: VIP\n  price: 499\n");
     project.write("badges/a/first.badge.yml", "name: First\n");
@@ -302,7 +302,7 @@ badges:
 
 #[test]
 fn a_project_with_no_include_prints_what_it_always_did_and_reads_no_fragment_looking_file() {
-    let project = Project::with("experience:\n  visibility: private\n");
+    let project = Project::with("experience:\n  voiceChat: false\n");
     // Files named like fragments are nothing to a project that includes none.
     project.write("badges/a/first.badge.yml", "this: [is not\n");
     project.write("shop.passes.yml", "vip: 5\n");
@@ -634,8 +634,8 @@ fn a_variable_with_a_trailing_line_break_stops_the_plan_and_names_the_variable_n
 fn a_variable_from_the_environment_picks_the_file_and_a_default_is_used_when_it_is_not_set() {
     let project =
         Project::with("experience:\n  $include: maps/${MAP:-forest}/game.experience.yml\n");
-    project.write("maps/forest/game.experience.yml", "visibility: private\n");
-    project.write("maps/desert/game.experience.yml", "visibility: public\n");
+    project.write("maps/forest/game.experience.yml", "voiceChat: false\n");
+    project.write("maps/desert/game.experience.yml", "voiceChat: true\n");
     let plan = |variables: &[(&str, &str)]| {
         let transport = FakeTransport::new();
         transport.push_json(200, cloud_body());
@@ -649,11 +649,11 @@ fn a_variable_from_the_environment_picks_the_file_and_a_default_is_used_when_it_
         "{}",
         result.out
     );
-    // The environment: desert, which changes the visibility.
+    // The environment: desert, which changes the voiceChat setting.
     let result = plan(&[("MAP", "desert")]);
     assert_eq!(result.code, 0, "{}", result.err);
     assert!(
-        result.out.contains("visibility: private \u{2192} public"),
+        result.out.contains("voiceChat: false \u{2192} true"),
         "{}",
         result.out
     );
@@ -726,7 +726,7 @@ environments:
     universe: 100
     overrides:
       experience:
-        visibility: private
+        voiceChat: false
   staging:
     universe: 200
 state: local
@@ -735,7 +735,7 @@ experience:
 ";
     let project = Project::new();
     project.write("rollout.yml", text);
-    project.write("game.experience.yml", "visibility: public\n");
+    project.write("game.experience.yml", "voiceChat: true\n");
     // Production's override puts it back to what Roblox has: nothing to change.
     let transport = FakeTransport::new();
     transport.push_json(200, cloud_body());
@@ -752,7 +752,7 @@ experience:
     let staging = project.plan(&["--env", "staging", "--detailed-exitcode"], transport);
     assert_eq!(staging.code, 2, "{}", staging.err);
     assert!(
-        staging.out.contains("visibility: private \u{2192} public"),
+        staging.out.contains("voiceChat: false \u{2192} true"),
         "{}",
         staging.out
     );
@@ -1263,9 +1263,9 @@ fn doctor_reads_the_project_with_its_fragments_in_and_says_what_an_inline_projec
     let split = Project::with("experience:\n  $include: game.experience.yml\n");
     split.write(
         "game.experience.yml",
-        "visibility: private\ngenre: adventure\n",
+        "voiceChat: false\ngenre: adventure\n",
     );
-    let inline = Project::with("experience:\n  visibility: private\n  genre: adventure\n");
+    let inline = Project::with("experience:\n  voiceChat: false\n  genre: adventure\n");
     let args = ["doctor", "--env", "production", "--offline", "--json"];
     let from_fragment = split.run(&args, FakeTransport::new(), &[]);
     let from_rollout_yml = inline.run(&args, FakeTransport::new(), &[]);

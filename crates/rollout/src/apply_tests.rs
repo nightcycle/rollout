@@ -16,14 +16,14 @@ const KEY: &str = "fake-apply-key-never-real";
 const COOKIE: &str = "fake-apply-cookie-never-real";
 pub(crate) const BASE: &str = "environments:\n  production:\n    universe: 100\n    branches: [no-such-branch-apply]\n  staging:\n    universe: 200\n    branches: [no-such-branch-outputs]\n";
 const UNIVERSE: &str = "https://apis.roblox.com/cloud/v2/universes/100";
-const PATCH: &str = "https://apis.roblox.com/cloud/v2/universes/100?updateMask=visibility";
+const PATCH: &str = "https://apis.roblox.com/cloud/v2/universes/100?updateMask=voiceChatEnabled";
 const UPLOAD: &str =
     "https://apis.roblox.com/universes/v1/100/places/5/versions?versionType=Published";
 const NOW: u64 = 1_800_000_000;
 const QUESTION: &str =
     "Apply these changes to production (universe 100)? Type \"yes\" to continue: ";
-const PLAN: &str = "rollout plan: production (universe 100)\n\n~ experience\n    visibility: private → public\n        in doubt: Roblox's document lists the fields the universe update applies, and visibility is not among them: \"Other Universe fields are accepted but not applied.\" It also marks the field read-only.\n\nPlan: 1 to update.\nSome of these writes are in doubt and have not been tried against Roblox; each says why.\n";
-const REPORT: &str = "experience: updated\n    wrote: visibility\nApply complete: 0 created, 0 replaced, 1 updated, 0 removed, 0 skipped, 0 failed.\n";
+const PLAN: &str = "rollout plan: production (universe 100)\n\n~ experience\n    voiceChat: false → true\n        caution: Roblox's document says updating this value will not affect active servers.\n\nPlan: 1 to update.\n";
+const REPORT: &str = "experience: updated\n    wrote: voiceChat\nApply complete: 0 created, 0 replaced, 1 updated, 0 removed, 0 skipped, 0 failed.\n";
 const CAUTION: &str = "Some changes may have been made before this error. Run rollout plan to see where things stand.\n";
 
 pub(crate) struct Project(pub(crate) PathBuf);
@@ -228,17 +228,17 @@ fn transport() -> RoutedTransport {
         Method::Get,
         UNIVERSE,
         200,
-        json!({"visibility":"PRIVATE"}),
+        json!({"voiceChatEnabled":false}),
         1,
     );
-    t.route_json(Method::Get, UNIVERSE, 200, json!({"visibility":"PUBLIC"}));
-    t.route_json(Method::Patch, PATCH, 200, json!({"visibility":"PUBLIC"}));
+    t.route_json(Method::Get, UNIVERSE, 200, json!({"voiceChatEnabled":true}));
+    t.route_json(Method::Patch, PATCH, 200, json!({"voiceChatEnabled":true}));
     t
 }
 
 #[test]
 fn no_changes_never_asks_or_takes_the_lock() {
-    let p = Project::with("experience:\n  visibility: private\n");
+    let p = Project::with("experience:\n  voiceChat: false\n");
     let result = p.apply(&["--env", "production"], "", &transport(), &[]);
     assert_eq!(result.code, 0, "{}", result.err);
     assert_eq!(
@@ -251,7 +251,7 @@ fn no_changes_never_asks_or_takes_the_lock() {
 
 #[test]
 fn yes_applies_the_displayed_plan_once_and_reports_exactly() {
-    let p = Project::with("experience:\n  visibility: public\n");
+    let p = Project::with("experience:\n  voiceChat: true\n");
     let result = p.apply(
         &["--env", "production", "--yes"],
         "",
@@ -267,14 +267,53 @@ fn yes_applies_the_displayed_plan_once_and_reports_exactly() {
     assert_eq!(result.requests[0].url, UNIVERSE);
     assert_eq!(
         result.requests[1].body,
-        Some(Body::Json(json!({"visibility":"PUBLIC"})))
+        Some(Body::Json(json!({"voiceChatEnabled":true})))
     );
     assert!(runtime().block_on(p.store().read_lock()).unwrap().is_none());
 }
 
+/// Apply shows a write in doubt as plan does: the doubt under the change and the note after the summary, both before
+/// anything is written. `experience.active` is a built-in property in doubt.
+#[test]
+fn apply_shows_a_doubt_under_the_change_and_its_note_before_it_writes() {
+    const PUBLIC: &str = "https://develop.roblox.com/v1/universes/100";
+    const ACTIVATE: &str = "https://apis.roblox.com/legacy-develop/v1/universes/100/activate";
+    const DOUBT: &str = "On 2026-12-07 Roblox refused the activate call for a test experience with a 403 (\"You are not authorized to configure this universe.\"), though the API key had the scope and could manage the experience. Why is not known. Deactivate was not tried.";
+    let p = Project::with("experience:\n  active: true\n");
+    let t = RoutedTransport::new();
+    t.route_json_times(Method::Get, PUBLIC, 200, json!({"isActive":false}), 1);
+    t.route_json(Method::Get, PUBLIC, 200, json!({"isActive":true}));
+    t.route_json(Method::Post, ACTIVATE, 200, json!({}));
+    let result = p.apply(
+        &["--env", "production", "--yes"],
+        "",
+        &t,
+        &[(Method::Post, ACTIVATE)],
+    );
+    assert_eq!(result.code, 0, "{}", result.err);
+    assert_eq!(
+        result.out,
+        format!(
+            "rollout plan: production (universe 100)\n\n~ experience\n    active: false \u{2192} true\n        in doubt: {DOUBT}\n\nPlan: 1 to update.\nSome of these writes are in doubt and have not been tried against Roblox; each says why.\nexperience: updated\n    wrote: active\nApply complete: 0 created, 0 replaced, 1 updated, 0 removed, 0 skipped, 0 failed.\n"
+        )
+    );
+    assert_eq!(
+        result
+            .requests
+            .iter()
+            .map(|r| (r.method, r.url.as_str()))
+            .collect::<Vec<_>>(),
+        [
+            (Method::Get, PUBLIC),
+            (Method::Post, ACTIVATE),
+            (Method::Get, PUBLIC)
+        ]
+    );
+}
+
 #[test]
 fn confirmation_is_flushed_before_reading_and_before_any_write() {
-    let p = Project::with("experience:\n  visibility: public\n");
+    let p = Project::with("experience:\n  voiceChat: true\n");
     let t = transport();
     let out = Output::default();
     let checked = Cell::new(false);
@@ -303,7 +342,7 @@ fn confirmation_is_flushed_before_reading_and_before_any_write() {
 #[test]
 fn only_lowercase_yes_confirms() {
     for answer in ["no\n", "\n", "YES\n", ""] {
-        let p = Project::with("experience:\n  visibility: public\n");
+        let p = Project::with("experience:\n  voiceChat: true\n");
         let result = p.apply(&["--env", "production"], answer, &transport(), &[]);
         assert_eq!(result.code, 1);
         assert_eq!(
@@ -317,9 +356,14 @@ fn only_lowercase_yes_confirms() {
 
 #[test]
 fn write_failure_reports_one_failure_without_leaking_credentials() {
-    let p = Project::with("experience:\n  visibility: public\n");
+    let p = Project::with("experience:\n  voiceChat: true\n");
     let t = RoutedTransport::new();
-    t.route_json(Method::Get, UNIVERSE, 200, json!({"visibility":"PRIVATE"}));
+    t.route_json(
+        Method::Get,
+        UNIVERSE,
+        200,
+        json!({"voiceChatEnabled":false}),
+    );
     t.route_json(
         Method::Patch,
         PATCH,
@@ -348,7 +392,7 @@ fn write_failure_reports_one_failure_without_leaking_credentials() {
 
 #[test]
 fn json_is_one_object_and_reuses_the_plan_json_shape() {
-    let p = Project::with("experience:\n  visibility: public\n");
+    let p = Project::with("experience:\n  voiceChat: true\n");
     let result = p.apply(
         &["--env", "production", "--json", "--yes"],
         "",
@@ -366,7 +410,7 @@ fn json_is_one_object_and_reuses_the_plan_json_shape() {
     assert_eq!(value["apply"]["succeeded"], true);
     assert_eq!(
         value["apply"]["resources"][0]["written"],
-        json!(["visibility"])
+        json!(["voiceChat"])
     );
     assert!(result.err.contains(PLAN));
     assert!(result.err.contains(REPORT));
@@ -384,7 +428,7 @@ fn json_requires_yes_even_if_the_project_does_not_exist() {
 
 #[test]
 fn json_no_changes_has_null_apply() {
-    let p = Project::with("experience:\n  visibility: private\n");
+    let p = Project::with("experience:\n  voiceChat: false\n");
     let result = p.apply(
         &["--env", "production", "--json", "--yes"],
         "",
@@ -403,7 +447,7 @@ fn json_no_changes_has_null_apply() {
 fn a_lock_held_by_another_run_stops_apply_before_roblox_is_read() {
     let p = Project::with(
         "experience:
-  visibility: public
+  voiceChat: true
 ",
     );
     runtime()
@@ -438,7 +482,7 @@ fn a_lock_that_ran_out_a_moment_ago_still_stops_apply_and_says_when_it_can_be_ta
     // behind this one's and still be sending, so it is held for a grace of 60 seconds more.
     let p = Project::with(
         "experience:
-  visibility: public
+  voiceChat: true
 ",
     );
     runtime()
@@ -469,7 +513,7 @@ fn a_lock_that_ran_out_a_moment_ago_still_stops_apply_and_says_when_it_can_be_ta
 fn a_lock_that_ran_out_a_minute_ago_is_taken_over() {
     let p = Project::with(
         "experience:
-  visibility: public
+  voiceChat: true
 ",
     );
     runtime()
@@ -488,7 +532,7 @@ fn a_lock_that_ran_out_a_minute_ago_is_taken_over() {
 fn a_lock_that_has_expired_does_not_refuse_apply() {
     let p = Project::with(
         "experience:
-  visibility: public
+  voiceChat: true
 ",
     );
     runtime()
@@ -568,7 +612,7 @@ fn apply_while_another_run_takes_the_lock(p: &Project, flags: &[&str]) -> (i32, 
 fn a_lock_taken_after_the_plan_is_refused_with_the_force_hint_and_no_changes_line() {
     let p = Project::with(
         "experience:
-  visibility: public
+  voiceChat: true
 ",
     );
     let (code, _, err) = apply_while_another_run_takes_the_lock(&p, &["--env", "production"]);
@@ -793,7 +837,7 @@ fn with_json_succeeded_is_false_whenever_the_run_exits_1_for_a_create_that_needs
     // Round 13, the eleventh review's minor point. The experience is updated, as asked, and a
     // started create waits: the run exits 1, and `apply.succeeded` said true beside it. It means
     // what the exit code means.
-    let p = with_a_started_create("experience:\n  visibility: public\n");
+    let p = with_a_started_create("experience:\n  voiceChat: true\n");
     let result = p.apply(
         &["--env", "production", "--yes", "--json"],
         "",
@@ -817,7 +861,7 @@ fn with_json_succeeded_is_false_whenever_the_run_exits_1_for_a_create_that_needs
 
 #[test]
 fn with_json_succeeded_is_still_true_when_the_run_exits_0() {
-    let p = Project::with("experience:\n  visibility: public\n");
+    let p = Project::with("experience:\n  voiceChat: true\n");
     let result = p.apply(
         &["--env", "production", "--yes", "--json"],
         "",
@@ -832,7 +876,7 @@ fn with_json_succeeded_is_still_true_when_the_run_exits_0() {
 #[test]
 fn an_apply_that_does_its_changes_and_leaves_a_started_create_exits_1_with_the_line_last() {
     // The experience is updated, as asked. The pass is held back, and the run does not end green.
-    let p = with_a_started_create("experience:\n  visibility: public\n");
+    let p = with_a_started_create("experience:\n  voiceChat: true\n");
     let result = p.apply(
         &["--env", "production", "--yes"],
         "",
@@ -843,7 +887,7 @@ fn an_apply_that_does_its_changes_and_leaves_a_started_create_exits_1_with_the_l
     assert!(
         result
             .out
-            .contains("experience: updated\n    wrote: visibility\n"),
+            .contains("experience: updated\n    wrote: voiceChat\n"),
         "{}",
         result.out
     );
@@ -891,7 +935,7 @@ fn with_json_the_settling_line_is_on_standard_error_and_standard_output_stays_on
 fn with_json_and_nothing_to_change_and_no_create_waiting_apply_is_still_null_at_exit_0() {
     // The other side of it: nothing was applied and nothing waits, the run exits 0, and there is no
     // report to speak of.
-    let p = Project::with("experience:\n  visibility: private\n");
+    let p = Project::with("experience:\n  voiceChat: false\n");
     let result = p.apply(
         &["--env", "production", "--yes", "--json"],
         "",
@@ -1550,7 +1594,7 @@ fn allow_purchases_controls_builtin_badge_creation() {
 
 #[test]
 fn invalid_project_value_fails_before_asking_or_reading() {
-    let p = Project::with("experience:\n  visibility: invalid\n");
+    let p = Project::with("experience:\n  genre: invalid\n");
     let result = p.apply(
         &["--env", "production"],
         "yes\n",
@@ -1558,7 +1602,29 @@ fn invalid_project_value_fails_before_asking_or_reading() {
         &[],
     );
     assert_eq!(result.code, 1);
-    assert!(result.err.contains("error: experience.visibility:"));
+    assert!(result.err.contains("error: experience.genre:"));
+    assert!(!result.err.contains(CAUTION));
+    assert!(result.out.is_empty());
+    assert!(result.requests.is_empty());
+}
+
+#[test]
+fn a_project_that_sets_the_experiences_visibility_is_refused_by_apply_before_asking_or_reading() {
+    let p = Project::with("experience:\n  visibility: public\n");
+    let result = p.apply(
+        &["--env", "production"],
+        "yes\n",
+        &RoutedTransport::new(),
+        &[],
+    );
+    assert_eq!(result.code, 1);
+    assert!(
+        result.err.contains(
+            "error: experience.visibility: rollout cannot write this property: it is read-only (Roblox only reports it, or is known to refuse a write to it); remove it from rollout.yml. Roblox accepts a write of visibility and does not apply it: its document says so, and a write on 2026-12-07 answered 200 and changed nothing. Whether an experience is public or private is set in Creator Hub.\n"
+        ),
+        "{}",
+        result.err
+    );
     assert!(!result.err.contains(CAUTION));
     assert!(result.out.is_empty());
     assert!(result.requests.is_empty());
@@ -1569,7 +1635,7 @@ fn a_damaged_lock_record_stops_apply_before_roblox_is_read_and_says_what_to_do()
     for content in ["not json", "", "{\"owner\": \"x\", \"acquiredAt\": 1"] {
         let p = Project::with(
             "experience:
-  visibility: public
+  voiceChat: true
 ",
         );
         p.write(".rollout/state/production/lock.json", content);
@@ -1592,9 +1658,14 @@ fn a_damaged_lock_record_stops_apply_before_roblox_is_read_and_says_what_to_do()
 
 #[test]
 fn unconfirmed_values_are_reported_and_still_succeed() {
-    let p = Project::with("experience:\n  visibility: public\n");
+    let p = Project::with("experience:\n  voiceChat: true\n");
     let t = RoutedTransport::new();
-    t.route_json(Method::Get, UNIVERSE, 200, json!({"visibility":"PRIVATE"}));
+    t.route_json(
+        Method::Get,
+        UNIVERSE,
+        200,
+        json!({"voiceChatEnabled":false}),
+    );
     t.route_json(Method::Patch, PATCH, 200, json!({}));
     let result = p.apply(
         &["--env", "production", "--yes"],
@@ -1606,7 +1677,7 @@ fn unconfirmed_values_are_reported_and_still_succeed() {
     assert_eq!(
         result.out,
         format!(
-            "{PLAN}experience: updated\n    wrote: visibility\n    unconfirmed: visibility - written, but the live value did not change\nApply complete: 0 created, 0 replaced, 1 updated, 0 removed, 0 skipped, 0 failed.\nSome values could not be confirmed. Run rollout plan to see what differs.\n"
+            "{PLAN}experience: updated\n    wrote: voiceChat\n    unconfirmed: voiceChat - written, but the live value did not change\nApply complete: 0 created, 0 replaced, 1 updated, 0 removed, 0 skipped, 0 failed.\nSome values could not be confirmed. Run rollout plan to see what differs.\n"
         )
     );
 }
@@ -1764,7 +1835,7 @@ fn confirmation_read_errors_do_not_write() {
         }
         fn consume(&mut self, _: usize) {}
     }
-    let p = Project::with("experience:\n  visibility: public\n");
+    let p = Project::with("experience:\n  voiceChat: true\n");
     let result = p.apply_with_reader(
         &["--env", "production"],
         &mut BrokenReader,
@@ -1784,7 +1855,7 @@ fn confirmation_read_errors_do_not_write() {
 #[test]
 fn apply_honors_environment_overrides() {
     let p = Project::new();
-    p.write("rollout.yml", "environments:\n  production:\n    universe: 100\n    overrides:\n      experience:\n        visibility: private\nstate: local\nexperience:\n  visibility: public\n");
+    p.write("rollout.yml", "environments:\n  production:\n    universe: 100\n    overrides:\n      experience:\n        voiceChat: false\nstate: local\nexperience:\n  voiceChat: true\n");
     let result = p.apply(&["--env", "production"], "", &transport(), &[]);
     assert_eq!(result.code, 0);
     assert_eq!(
@@ -1795,7 +1866,7 @@ fn apply_honors_environment_overrides() {
 
 #[test]
 fn universe_is_an_assertion_and_mismatches_fail_before_any_request() {
-    let p = Project::with("experience:\n  visibility: public\n");
+    let p = Project::with("experience:\n  voiceChat: true\n");
     let result = p.apply(
         &["--env", "production", "--universe", "100", "--yes"],
         "",
@@ -1823,7 +1894,7 @@ fn universe_is_an_assertion_and_mismatches_fail_before_any_request() {
 fn post_confirmation_errors_keep_json_stdout_machine_readable() {
     let p = Project::with(
         "experience:
-  visibility: public
+  voiceChat: true
 ",
     );
     let (code, out, err) =
@@ -1893,7 +1964,7 @@ const NO_MATCH: &str = "No environment deploys from branch `scratch-branch` (env
 
 #[test]
 fn a_known_branch_that_matches_no_environment_says_which_branch_and_which_environments() {
-    let p = Project::with("experience:\n  visibility: public\n");
+    let p = Project::with("experience:\n  voiceChat: true\n");
     git_on_branch(&p.0, "scratch-branch");
     let result = p.apply(&[], "yes\n", &RoutedTransport::new(), &[]);
     assert_eq!(result.code, 0, "{}", result.err);
@@ -1914,7 +1985,7 @@ fn outside_a_git_repository_apply_without_env_is_an_error_that_asks_for_env() {
     let p = Project(dir.clone());
     p.write(
         "rollout.yml",
-        &format!("{BASE}experience:\n  visibility: public\n"),
+        &format!("{BASE}experience:\n  voiceChat: true\n"),
     );
     let result = p.apply(&[], "yes\n", &RoutedTransport::new(), &[]);
     assert_eq!(result.code, 1);
@@ -1932,7 +2003,7 @@ fn outside_a_git_repository_apply_without_env_is_an_error_that_asks_for_env() {
 
 #[test]
 fn on_a_detached_head_apply_without_env_is_an_error_that_asks_for_env() {
-    let p = Project::with("experience:\n  visibility: public\n");
+    let p = Project::with("experience:\n  voiceChat: true\n");
     git_detached(&p.0);
     let result = p.apply(&[], "yes\n", &RoutedTransport::new(), &[]);
     assert_eq!(result.code, 1);
@@ -2081,7 +2152,7 @@ fn apply_without_a_terminal(p: &Project, flags: &[&str], t: &RoutedTransport) ->
 
 #[test]
 fn without_a_terminal_apply_prints_the_plan_and_says_why_it_does_not_ask() {
-    let p = Project::with("experience:\n  visibility: public\n");
+    let p = Project::with("experience:\n  voiceChat: true\n");
     let t = transport();
     let (result, read) = apply_without_a_terminal(&p, &["--env", "production"], &t);
     assert_eq!(result.code, 1, "{}", result.err);
@@ -2102,7 +2173,7 @@ fn without_a_terminal_apply_prints_the_plan_and_says_why_it_does_not_ask() {
 
 #[test]
 fn without_a_terminal_yes_still_applies() {
-    let p = Project::with("experience:\n  visibility: public\n");
+    let p = Project::with("experience:\n  voiceChat: true\n");
     let t = transport();
     let (result, read) = apply_without_a_terminal(&p, &["--env", "production", "--yes"], &t);
     assert_eq!(result.code, 0, "{}", result.err);
@@ -2120,7 +2191,7 @@ fn without_a_terminal_yes_still_applies() {
 
 #[test]
 fn without_a_terminal_and_nothing_to_change_apply_says_nothing_extra() {
-    let p = Project::with("experience:\n  visibility: private\n");
+    let p = Project::with("experience:\n  voiceChat: false\n");
     let t = transport();
     let (result, read) = apply_without_a_terminal(&p, &["--env", "production"], &t);
     assert_eq!(result.code, 0, "{}", result.err);
@@ -2207,7 +2278,7 @@ fn a_lock_held_under_the_name_an_older_run_would_have_had_is_not_taken() {
     // Two CI containers started in the same second with the same process ID used to share the
     // owner `rollout-<pid>-<second>`, and a matching owner replaced a live lock. This lock is the
     // other container's, under exactly that name.
-    let p = Project::with("experience:\n  visibility: public\n");
+    let p = Project::with("experience:\n  voiceChat: true\n");
     let other = format!("rollout-{}-{NOW}", std::process::id());
     runtime()
         .block_on(acquire_lock(&p.store(), &other, NOW, 600, None))
@@ -2353,7 +2424,7 @@ fn allow_purchases_does_not_stand_for_allow_spending() {
 
 #[test]
 fn allow_spending_is_a_flag_of_apply_and_not_of_plan() {
-    let p = Project::with("experience:\n  visibility: private\n");
+    let p = Project::with("experience:\n  voiceChat: false\n");
     let result = p.apply(
         &["--env", "production", "--allow-spending"],
         "",
@@ -2986,10 +3057,10 @@ fn a_pause_that_can_be_read_is_sent_and_the_run_passes_as_before() {
 #[test]
 fn a_campaign_that_cannot_be_judged_fails_the_run_though_another_resource_is_applied() {
     // The experience has a change to apply, so the plan has changes and the run goes on: the
-    // visibility is written, and the campaign, whose read fails, is reported as failed with the
+    // voiceChat is written, and the campaign, whose read fails, is reported as failed with the
     // reason, so that the run exits 1 all the same.
     let p = Project::with(&format!(
-        "experience:\n  visibility: public\n{SUMMER}    status: paused\n"
+        "experience:\n  voiceChat: true\n{SUMMER}    status: paused\n"
     ));
     p.bind(&[("adCampaigns.summer", "555")]);
     let t = transport();
@@ -3010,7 +3081,7 @@ fn a_campaign_that_cannot_be_judged_fails_the_run_though_another_resource_is_app
     assert!(
         result
             .out
-            .contains("experience: updated\n    wrote: visibility\n"),
+            .contains("experience: updated\n    wrote: voiceChat\n"),
         "{}",
         result.out
     );

@@ -151,7 +151,6 @@ environments:
   production:
     universe: 5678901234
 experience:
-  visibility: public
   active: true
   devices:
   - desktop

@@ -173,7 +173,7 @@ A successful property update ends like this:
 
 ```
 experience: updated
-    wrote: visibility
+    wrote: voiceChat
 Apply complete: 0 created, 0 replaced, 1 updated, 0 removed, 0 skipped, 0 failed.
 ```
 

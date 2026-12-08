@@ -104,12 +104,12 @@ impl Env {
             clock,
             dir: dir(name),
         };
-        // The experience's settings: visibility is PRIVATE, and a change of it is a PATCH.
+        // The experience's settings: voice chat is off, and a change of it is a PATCH.
         env.transport.inner.route_json(
             Method::Get,
             "cloud/v2/universes/100",
             200,
-            json!({"visibility": "PRIVATE", "voiceChatEnabled": false}),
+            json!({"voiceChatEnabled": false}),
         );
         env.transport
             .inner
@@ -132,7 +132,7 @@ impl Env {
 }
 
 fn project() -> Value {
-    json!({"experience": {"visibility": "public"}})
+    json!({"experience": {"voiceChat": true}})
 }
 
 fn options(now: u64, lock_seconds: u64) -> ApplyOptions<'static> {

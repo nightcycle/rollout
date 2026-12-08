@@ -337,8 +337,8 @@ fn accepts_every_generated_example_of_the_reference() {
 #[test]
 fn accepts_each_value_form_of_a_property() {
     // An enum, in the case the definition gives and in another; a flags list; a whole number; a number.
-    accepts(&format!("{ENV}experience:\n  visibility: public\n"));
-    accepts(&format!("{ENV}experience:\n  visibility: Public\n"));
+    accepts(&format!("{ENV}experience:\n  genre: adventure\n"));
+    accepts(&format!("{ENV}experience:\n  genre: Adventure\n"));
     accepts(&format!(
         "{ENV}experience:\n  devices: [desktop, mobile]\n  voiceChat: false\n"
     ));
@@ -366,7 +366,7 @@ fn accepts_each_value_form_of_a_property() {
 #[test]
 fn accepts_an_environment_with_overrides_branches_and_a_string_universe() {
     accepts(
-        "environments:\n  staging:\n    universe: \"6789012345\"\n    branches: [dev, dev/*]\n  production:\n    universe: 5678901234\n    branches: [main]\n    overrides:\n      experience:\n        visibility: public\n        socialLinks:\n          discord: null\n      passes:\n        vip:\n          price: 999\n        gold:\n          name: Gold\n      places: null\n      observe: [videoThumbnails]\nexperience:\n  visibility: private\n",
+        "environments:\n  staging:\n    universe: \"6789012345\"\n    branches: [dev, dev/*]\n  production:\n    universe: 5678901234\n    branches: [main]\n    overrides:\n      experience:\n        genre: adventure\n        socialLinks:\n          discord: null\n      passes:\n        vip:\n          price: 999\n        gold:\n          name: Gold\n      places: null\n      observe: [videoThumbnails]\nexperience:\n  genre: horror\n",
     );
     accepts(
         "environments:\n  a:\n    universe: 1\n    overrides:\n      observe: []\n      experience:\n        icon: null\n        name: null\n",
@@ -487,8 +487,8 @@ fn refuses_a_value_of_the_wrong_type() {
 #[test]
 fn refuses_a_value_outside_an_enum() {
     refuses(
-        &format!("{ENV}experience:\n  visibility: secret\n"),
-        "$.experience.visibility",
+        &format!("{ENV}experience:\n  genre: secret\n"),
+        "$.experience.genre",
     );
     refuses(
         &format!("{ENV}experience:\n  devices: [desktop, toaster]\n"),
@@ -570,8 +570,8 @@ fn a_fragment_of_one_resource_is_checked_as_a_resource() {
     assert!(!validate(&pass, &yaml("price: abc\n")).is_empty());
     assert!(!validate(&pass, &yaml("$include: a.pass.yml\n")).is_empty());
     let experience = fragment("experience.schema.json");
-    assert!(validate(&experience, &yaml("visibility: public\n")).is_empty());
-    assert!(!validate(&experience, &yaml("visibility: nowhere\n")).is_empty());
+    assert!(validate(&experience, &yaml("genre: adventure\n")).is_empty());
+    assert!(!validate(&experience, &yaml("genre: nowhere\n")).is_empty());
 }
 
 #[test]
@@ -643,7 +643,7 @@ fn a_property_of_another_type_refuses_a_map_with_json() {
         "dashboards:\n  overview:\n    name: { $json: a.json }\n",
         "passes:\n  vip:\n    price: { $json: a.json }\n",
         "experience:\n  voiceChat: { $json: a.json }\n",
-        "experience:\n  visibility: { $json: a.json }\n",
+        "experience:\n  genre: { $json: a.json }\n",
         "experience:\n  devices: { $json: a.json }\n",
         "passes:\n  vip:\n    icon: { $json: a.json }\n",
         "secrets:\n  HOOK:\n    value: { $json: a.json }\n",

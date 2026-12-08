@@ -1330,13 +1330,13 @@ fn icon_part(field: &str) -> FilePart {
 }
 
 #[test]
-fn experience_groups_visibility_and_all_device_flags_with_a_mask() {
-    for (visibility, wire) in [("public", "PUBLIC"), ("private", "PRIVATE")] {
+fn experience_groups_voice_chat_and_all_device_flags_with_a_mask() {
+    for voice_chat in [true, false] {
         let calls = update_calls(
             "experience",
             &[
                 ("devices", json!(["desktop", "tablet", "vr"])),
-                ("visibility", json!(visibility)),
+                ("voiceChat", json!(voice_chat)),
             ],
         );
         assert_eq!(calls.len(), 1);
@@ -1345,16 +1345,17 @@ fn experience_groups_visibility_and_all_device_flags_with_a_mask() {
         assert_eq!(call.op, "PATCH apis/cloud/v2/universes/{universeId}");
         assert_eq!(call.params, json!({
             "universeId": "42",
-            "updateMask": "visibility,desktopEnabled,mobileEnabled,tabletEnabled,consoleEnabled,vrEnabled"
+            "updateMask": "desktopEnabled,mobileEnabled,tabletEnabled,consoleEnabled,vrEnabled,voiceChatEnabled"
         }).as_object().unwrap().clone());
         assert_eq!(
             call.body,
             WriteBody::Json(json!({
-                "visibility": wire, "desktopEnabled": true, "mobileEnabled": false,
+                "desktopEnabled": true, "mobileEnabled": false,
                 "tabletEnabled": true, "consoleEnabled": false, "vrEnabled": true,
+                "voiceChatEnabled": voice_chat,
             }))
         );
-        assert_eq!(call.properties, ["visibility", "devices"]);
+        assert_eq!(call.properties, ["devices", "voiceChat"]);
         assert!(!call.costs_robux);
     }
 }
@@ -1818,4 +1819,45 @@ fn experience_reads_a_missing_visibility_as_unknown() {
     let warning = warnings.iter().next().unwrap();
     assert_eq!(warning.pointer, "/visibility");
     assert_eq!(warning.found, "no such field");
+}
+
+const VISIBILITY_SENTENCE: &str = "Roblox accepts a write of visibility and does not apply it: its document says so, and a write on 2026-12-07 answered 200 and changed nothing. Whether an experience is public or private is set in Creator Hub.";
+
+#[test]
+fn the_experiences_visibility_is_read_only_with_its_sentence_and_no_write() {
+    let experience = get("experience");
+    let visibility = experience.property("visibility").unwrap();
+    assert!(visibility.read_only);
+    assert_eq!(
+        visibility.read_only_note.as_deref(),
+        Some(VISIBILITY_SENTENCE)
+    );
+    // It is still read, as an enum, and it keeps its mark; the write and the doubt are gone.
+    assert!(!visibility.read.is_empty());
+    assert!(visibility.write.is_empty());
+    assert!(visibility.write_when.is_empty());
+    assert_eq!(visibility.doubt, None);
+    assert_eq!(visibility.verified, Verified::Probed);
+    assert!(matches!(visibility.kind, PropertyKind::Enum { .. }));
+    // No target of the update writes it: the universe update's mask can never name it.
+    let calls = update_calls("experience", &[("voiceChat", json!(true))]);
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].properties, ["voiceChat"]);
+    assert_eq!(
+        calls[0].params.get("updateMask"),
+        Some(&json!("voiceChatEnabled"))
+    );
+}
+
+#[test]
+fn the_experiences_active_carries_the_doubt_of_the_refused_activation() {
+    let experience = get("experience");
+    let active = experience.property("active").unwrap();
+    assert_eq!(
+        active.doubt.as_deref(),
+        Some(
+            "On 2026-12-07 Roblox refused the activate call for a test experience with a 403 (\"You are not authorized to configure this universe.\"), though the API key had the scope and could manage the experience. Why is not known. Deactivate was not tried."
+        )
+    );
+    assert!(!active.read_only);
 }

@@ -427,29 +427,33 @@ async fn a_masked_update_is_unaffected_by_what_the_document_marks_required() {
         Method::Get,
         "cloud/v2/universes/100",
         200,
-        json!({"visibility": "PRIVATE"}),
+        json!({"voiceChatEnabled": false}),
         1,
     );
     env.transport.route_json(
         Method::Get,
         "cloud/v2/universes/100",
         200,
-        json!({"visibility": "PUBLIC"}),
+        json!({"voiceChatEnabled": true}),
     );
     env.transport
         .route_json(Method::Patch, "cloud/v2/universes/100", 200, json!({}));
-    let project = json!({"experience": {"visibility": "public"}});
+    let project = json!({"experience": {"voiceChat": true}});
 
     let applied = run_apply(&env, &definitions, project, State::new()).await;
     let experience = result(&applied, "experience");
     assert_eq!(experience.outcome, Outcome::Updated, "{experience:?}");
     env.assert_writes(&[(Method::Patch, "cloud/v2/universes/100")]);
     let patch = &env.writes()[0];
-    assert!(patch.url.contains("updateMask=visibility"), "{}", patch.url);
+    assert!(
+        patch.url.contains("updateMask=voiceChatEnabled"),
+        "{}",
+        patch.url
+    );
     let body = match patch.body.as_ref().unwrap() {
         rollout_http::Body::Json(value) => value.clone(),
         other => panic!("expected json, found {other:?}"),
     };
     // `templateRootPlace` is marked required in the document; the masked call does not carry it.
-    assert_eq!(body, json!({"visibility": "PUBLIC"}));
+    assert_eq!(body, json!({"voiceChatEnabled": true}));
 }

@@ -474,20 +474,20 @@ async fn a_late_renewal_at_the_save_after_a_create_is_one_message_with_the_repor
 
 #[tokio::test]
 async fn a_late_renewal_between_the_calls_of_one_resource_says_the_first_call_was_sent() {
-    // The experience's visibility and its team create setting are written by two calls. The first
+    // The experience's voice chat setting and its team create setting are written by two calls. The first
     // takes 400 seconds, so the renewal that falls due before the second is the one that lands
     // late. The resource was written to before that, and "Nothing was sent" would be untrue of it.
     let mut run = Run::new(
         "late-between-calls",
         &["experience"],
-        json!({"experience": {"visibility": "public", "teamCreate": true}}),
+        json!({"experience": {"voiceChat": true, "teamCreate": true}}),
     );
     run.writes = vec![400];
     run.routes.route_json(
         Method::Get,
         "cloud/v2/universes/100",
         200,
-        json!({"visibility": "PRIVATE"}),
+        json!({"voiceChatEnabled": false}),
     );
     run.routes.route_json(
         Method::Get,
@@ -503,7 +503,7 @@ async fn a_late_renewal_between_the_calls_of_one_resource_says_the_first_call_wa
     let experience = ended.resource("experience");
     assert_eq!(experience.outcome, Outcome::Failed, "{experience:?}");
     // What the first call wrote is in the report, beside the error.
-    assert_eq!(experience.written, ["visibility"], "{experience:?}");
+    assert_eq!(experience.written, ["voiceChat"], "{experience:?}");
     let error = experience.error.as_deref().unwrap();
     assert!(!error.contains("Nothing was sent"), "{error}");
     assert_eq!(
@@ -776,14 +776,14 @@ async fn a_resource_that_failed_because_the_lease_ended_is_not_told_so_twice() {
     let mut run = Run::new(
         "late-not-twice",
         &["experience"],
-        json!({"experience": {"visibility": "public", "teamCreate": true}}),
+        json!({"experience": {"voiceChat": true, "teamCreate": true}}),
     );
     run.writes = vec![400];
     run.routes.route_json(
         Method::Get,
         "cloud/v2/universes/100",
         200,
-        json!({"visibility": "PRIVATE"}),
+        json!({"voiceChatEnabled": false}),
     );
     run.routes.route_json(
         Method::Get,

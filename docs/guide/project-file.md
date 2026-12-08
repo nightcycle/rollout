@@ -28,13 +28,13 @@ environments:
     branches: [main]
     overrides:
       experience:
-        visibility: public
+        voiceChat: true
 
 auth: key-only        # optional
 state: datastore      # optional, and the default; local keeps state in .rollout/state/
 
 experience:
-  visibility: private
+  voiceChat: false
   devices: [desktop, mobile, tablet]
 
 places:
@@ -95,7 +95,7 @@ Branch detection runs git in the project folder. `--env` naming an environment t
 ```yaml
 overrides:
   experience:
-    visibility: public
+    voiceChat: true
     socialLinks:
       discord: null
 ```
@@ -175,7 +175,7 @@ There are two shapes of section.
 
 ```yaml
 experience:
-  visibility: public
+  voiceChat: true
   privateServers:
     price: 0
   socialLinks:
@@ -185,6 +185,8 @@ experience:
 ```
 
 A property written in the tables as `socialLinks.discord.title` is nested maps in the file, as above.
+
+**Upgrading a project file.** `experience.visibility` is read-only: rollout reads it and cannot set it (Roblox's universe update accepts the field and does not apply it), so a project that sets it is refused before anything is read. A `rollout.yml` that an earlier version of rollout wrote holds `visibility` under `experience`, or under an environment's `overrides.experience`; remove the line. Whether an experience is public or private is set in Creator Hub.
 
 **Every other section** is a map from label to properties:
 
@@ -200,7 +202,7 @@ Rules that apply everywhere:
 - **What you do not write is not managed.** A property missing from the file is left as it is on Roblox. Plan does not compare it and apply does not change it.
 - **Unknown properties are errors**, with a suggestion where one is close: `error: passes.vip.pric: unknown property; did you mean `price`?`. This is checked before reading the managed resources; data store state may already have been read.
 - **Properties with ❌ in the Write column cannot be set.** The experience's `name` and `description` are examples. Setting one is an error that says so, with its location: `rollout cannot write this property: it is read-only (Roblox only reports it, or is known to refuse a write to it); remove it from rollout.yml`.
-- **Values have types.** `price: abc` is an error, with its location, before reading the managed resources. Enums take the names in the definition (`visibility: public`), not Roblox's raw values. A `flags` property, such as `devices`, takes a list of the members that are on, and a member the list leaves out is off. A `json` property takes a whole, non-null YAML value, such as an event's categories or a config's entries; nested nulls are allowed. A change sends the whole value, and its field names are Roblox's own. A `json` value may also be kept in a file of its own: `document: { $json: dashboards/overview.json }`, see [A JSON value in a file of its own](#a-json-value-in-a-file-of-its-own). See the [resource reference](reference.md) for what each property accepts.
+- **Values have types.** `price: abc` is an error, with its location, before reading the managed resources. Enums take the names in the definition (`genre: adventure`), not Roblox's raw values. A `flags` property, such as `devices`, takes a list of the members that are on, and a member the list leaves out is off. A `json` property takes a whole, non-null YAML value, such as an event's categories or a config's entries; nested nulls are allowed. A change sends the whole value, and its field names are Roblox's own. A `json` value may also be kept in a file of its own: `document: { $json: dashboards/overview.json }`, see [A JSON value in a file of its own](#a-json-value-in-a-file-of-its-own). See the [resource reference](reference.md) for what each property accepts.
 - **There are no pass-through fields.** A key named `extra` under a resource is an error, like any unknown property: `passes.vip.extra: rollout has no pass-through fields. To use a field rollout does not know, add it as a property in a patch file under patches/ (see docs/guide/when-roblox-changes.md).` See [When Roblox changes](when-roblox-changes.md).
 - **A property with a 🍪** needs the cookie. See [Authentication](authentication.md).
 
@@ -1065,7 +1067,7 @@ VS Code can complete, explain and check `rollout.yml` as it does a Rojo `.projec
   ```
 
   The fragment schemas are for the built-in definitions and know nothing of a patch file: a property that a patch adds is warned of in a fragment. Leave that kind out of the mapping, or keep its fragment under `rollout.yml`.
-- **The limit.** The schema checks the shape of the file. `rollout plan` still checks every loading rule: that a path finds its file, that a label is defined in one file, the variables a path names, a value Roblox is known to refuse, and the fields a create needs. An editor that shows no warning has not shown that the project loads. Where the loader accepts more than the guide says, the schema accepts it too: an enum name in another case of its letters (`visibility: Public`), a number with a zero fraction for a whole number (`price: 499.0`), a whole number or text as a label. The reverse holds for one form: the loader accepts a dotted key for a nested property (`creator.user: "1"`, as well as `creator: { user: "1" }`), but the schema knows only the nested form, so an editor warns of the dotted one. The project loads either way; write the nested form to keep the editor quiet.
+- **The limit.** The schema checks the shape of the file. `rollout plan` still checks every loading rule: that a path finds its file, that a label is defined in one file, the variables a path names, a value Roblox is known to refuse, and the fields a create needs. An editor that shows no warning has not shown that the project loads. Where the loader accepts more than the guide says, the schema accepts it too: an enum name in another case of its letters (`genre: Adventure`), a number with a zero fraction for a whole number (`price: 499.0`), a whole number or text as a label. The reverse holds for one form: the loader accepts a dotted key for a nested property (`creator.user: "1"`, as well as `creator: { user: "1" }`), but the schema knows only the nested form, so an editor warns of the dotted one. The project loads either way; write the nested form to keep the editor quiet.
 
 ## Patches
 
