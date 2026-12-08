@@ -21,7 +21,7 @@ use rollout_resources::Definition;
 use rollout_state::DataStoreNames;
 use serde_json::{Value, json};
 
-use crate::context::{definitions, read_project, resolve_fragments};
+use crate::context::{definitions, emptied_sections, read_project, resolve_fragments};
 use crate::patch::{OverlayStatus, overlay_statuses};
 
 #[derive(Debug, Args)]
@@ -89,6 +89,8 @@ struct Report {
     write_scopes: Vec<String>,
     cookie_writes: Vec<CookieWrite>,
     has_project: bool,
+    /// What `plan` would say of each environment's values; `None` when there is no project.
+    values: Option<ProjectValues>,
     has_cookie: bool,
     policy: CookiePolicy,
     /// Doctor was to check against Roblox, but no universe was selected, so it checked nothing.
@@ -97,13 +99,78 @@ struct Report {
     no_key: bool,
 }
 
+/// The project's values, judged for every environment as `plan` judges them before it reads anything.
+struct ProjectValues {
+    /// How many environments the project has.
+    environments: usize,
+    /// Each environment `plan` would refuse, in the file's order, with the words `plan` prints.
+    refused: Vec<(String, String)>,
+    /// What reading each environment's overrides has to say that is no error (see `emptied_sections`).
+    warnings: Vec<String>,
+}
+
+impl ProjectValues {
+    fn check(&self) -> Check {
+        if self.refused.is_empty() {
+            let noun = if self.environments == 1 {
+                "environment passes"
+            } else {
+                "environments pass"
+            };
+            Check::Ok(format!(
+                "{} {noun} the checks `rollout plan` makes before it reads anything",
+                self.environments
+            ))
+        } else {
+            let names: Vec<&str> = self.refused.iter().map(|(name, _)| name.as_str()).collect();
+            Check::Failed(format!(
+                "{} of {} environments would be refused by `rollout plan`: {}",
+                names.len(),
+                self.environments,
+                names.join(", ")
+            ))
+        }
+    }
+}
+
+/// Judges the values of every environment of the project as `plan` does, with no request: the sections
+/// are resolved (fragments, then that environment's overrides) and given to the engine's own check.
+fn judge_values(
+    project_dir: &std::path::Path,
+    resolved: &rollout_engine::ResolvedProject,
+    definitions: &[Definition],
+) -> ProjectValues {
+    let mut refused = Vec::new();
+    let mut warnings = Vec::new();
+    for environment in &resolved.project.environments {
+        warnings.extend(emptied_sections(&resolved.project, environment));
+        let sections = resolved.project.resolved_sections(&environment.name);
+        if let Err(error) = rollout_engine::check_sections(definitions, &sections) {
+            refused.push((
+                environment.name.clone(),
+                crate::plan::engine_message(&error, &resolved.origins, environment, project_dir),
+            ));
+        }
+    }
+    ProjectValues {
+        environments: resolved.project.environments.len(),
+        refused,
+        warnings,
+    }
+}
+
 impl Report {
     fn healthy(&self) -> bool {
         // Without a project, the cookie properties are a catalog, not requirements.
         let cookie_available =
             !self.has_project || (self.has_cookie && self.policy == CookiePolicy::Allow);
         let state_store_works = !matches!(self.state_store, Some(Check::Failed(_)));
+        let values_judged_sound = self
+            .values
+            .as_ref()
+            .is_none_or(|values| values.refused.is_empty());
         self.doctor.healthy(cookie_available)
+            && values_judged_sound
             && (cookie_available || self.cookie_writes.is_empty())
             && state_store_works
             && !self.nothing_checked
@@ -123,6 +190,11 @@ impl Report {
         }
         if let Some(Check::Failed(message)) = &self.state_store {
             return message.clone();
+        }
+        if let Some(values) = &self.values
+            && let Check::Failed(message) = values.check()
+        {
+            return format!("{message}. See Project values.");
         }
         if self.nothing_checked || self.no_key {
             let pass = if self.has_project {
@@ -232,6 +304,9 @@ async fn diagnose<T: Transport, C: Clock>(
         )?),
         None => None,
     };
+    let values = resolved
+        .as_ref()
+        .map(|resolved| judge_values(&args.project, resolved, &definitions));
     let sections = resolved.as_ref().map(|resolved| match environment {
         Some(environment) => resolved.project.resolved_sections(&environment.name),
         None => resolved.project.sections.clone(),
@@ -331,6 +406,7 @@ async fn diagnose<T: Transport, C: Clock>(
         write_scopes,
         cookie_writes,
         has_project: project.is_some(),
+        values,
         has_cookie,
         policy,
         nothing_checked,
@@ -417,6 +493,20 @@ fn print_json(report: &Report, out: &mut dyn Write) -> std::io::Result<()> {
             })
             .collect(),
     );
+    if let Some(values) = &report.values {
+        let mut check = values.check().to_json();
+        check["refused"] = Value::Array(
+            values
+                .refused
+                .iter()
+                .map(|(environment, message)| {
+                    json!({"environment": environment, "message": message})
+                })
+                .collect(),
+        );
+        value["projectValues"] = check;
+        value["warnings"] = json!(values.warnings);
+    }
     value["healthy"] = json!(report.healthy());
     serde_json::to_writer_pretty(&mut *out, &value)?;
     writeln!(out)
@@ -535,6 +625,16 @@ fn print_text(report: &Report, out: &mut dyn Write) -> std::io::Result<()> {
             "  {} ({}): stale: can be deleted",
             entry.name, entry.origin
         )?;
+    }
+    if let Some(values) = &report.values {
+        writeln!(out, "\nProject values")?;
+        writeln!(out, "  {}", check_text(&values.check()))?;
+        for (environment, message) in &values.refused {
+            writeln!(out, "    {environment}: {message}")?;
+        }
+        for warning in &values.warnings {
+            writeln!(out, "  warning: {warning}")?;
+        }
     }
     writeln!(out, "\nResult: {}", report.result())
 }

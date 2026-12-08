@@ -1138,3 +1138,36 @@ async fn a_started_create_whose_create_the_plan_cannot_make_now_is_counted() {
         "a create was started by an earlier run and not settled; the plan makes no create for it now, but the item may exist on Roblox. Settle it: rollout state bind passes.bare <id> if Roblox has it, or rollout state unbind passes.bare if not."
     );
 }
+
+#[tokio::test]
+async fn check_sections_gives_the_error_plan_gives_before_it_reads_and_nothing_for_a_sound_project()
+{
+    let definitions: Vec<Definition> = ["experience", "pass"]
+        .iter()
+        .map(|kind| definition(kind))
+        .collect();
+    let sound = sections(json!({"experience": {"voiceChat": true}}));
+    assert!(check_sections(&definitions, &sound).is_ok());
+
+    for project in [
+        json!({"experience": {"voiceChatt": true}}),
+        json!({"nonsense": {}}),
+        json!({"experience": {"voiceChat": true}, "passes": {"vip": {"pric": 5}}}),
+    ] {
+        let project = sections(project);
+        let checked = check_sections(&definitions, &project).unwrap_err();
+        // The client has no answer queued: `plan` stops on the same error before any request.
+        let (client, _transport) = client();
+        let input = PlanInput {
+            definitions: &definitions,
+            sections: &project,
+            state: &State::new(),
+            universe: "100",
+            project_dir: &dir(),
+            other_tables: &[],
+            unknown_tables: &[],
+        };
+        let planned = plan(&client, &input).await.unwrap_err();
+        assert_eq!(checked.to_string(), planned.to_string());
+    }
+}

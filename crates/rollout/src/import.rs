@@ -173,7 +173,14 @@ async fn run_inner<T: Transport, C: Clock>(
             &staging,
         )
         .await
-        .map_err(|error| error.to_string())?;
+        .map_err(|error| {
+            crate::plan::engine_message(
+                &error,
+                &context.origins,
+                &context.environment,
+                &context.dir,
+            )
+        })?;
         // What differs goes into the environment's overrides, in `rollout.yml`, which apply on top of
         // a resource by its address whichever file it came from.
         // The update starts from the overrides as they are written, so that one that names a `$json`
@@ -227,7 +234,14 @@ async fn run_inner<T: Transport, C: Clock>(
             )
             .await
         }
-        .map_err(|error| error.to_string())?;
+        .map_err(|error| {
+            crate::plan::engine_message(
+                &error,
+                &context.origins,
+                &context.environment,
+                &context.dir,
+            )
+        })?;
         // What goes into `rollout.yml` is what it holds itself: a resource that came from a
         // fragment is left as it is, and said so. Import never writes into a fragment, and never
         // copies one into `rollout.yml`, where it would be defined twice.

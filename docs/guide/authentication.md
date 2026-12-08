@@ -58,6 +58,8 @@ Properties marked 🍪 in the [coverage tables](../../README.md#what-rollout-imp
 
 If nothing in your file needs a cookie it says `nothing this project sets needs a cookie`. Without a project file, it lists every property that needs one.
 
+For a project, doctor also prints a `Project values` section: it judges the values of every environment as `rollout plan` does before it reads anything, makes no request, and exits 1 when an environment would be refused, whatever the credentials say.
+
 Without a cookie, a plan skips a cookie-only property with a reason:
 
 ```

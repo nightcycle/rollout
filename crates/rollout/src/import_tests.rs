@@ -5722,3 +5722,121 @@ fn an_import_warns_of_an_emptied_section_and_writes_the_environments_own_values_
     assert!(!plan.err.contains("warning: "), "{}", plan.err);
     assert!(plan.out.contains(NOTHING), "{}", plan.out);
 }
+
+/// An `overrides:` with nothing under it is no overrides, and it is what the upgrade to 0.11.0 can
+/// leave. Import writes the environment's own values under the key that is there.
+#[test]
+fn an_import_into_an_overrides_key_with_nothing_under_it_writes_the_environments_own_values() {
+    let dir = with_production();
+    let yml = dir.yml().unwrap();
+    let bare = yml.replacen(
+        "environments:
+",
+        "environments:
+  staging:
+    universe: 200
+    overrides:
+",
+        1,
+    );
+    assert_ne!(bare, yml);
+    dir.write_file("rollout.yml", &bare);
+    assert!(
+        project_of(&dir)
+            .environment("staging")
+            .unwrap()
+            .overrides
+            .is_none()
+    );
+    // Staging's VIP pass costs 599 where production's costs 499.
+    let staging = || {
+        scenario_with(
+            "200",
+            false,
+            &[
+                pass(655, "VIP", 599, Some(123)),
+                pass(656, "Gold", 999, None),
+            ],
+        )
+    };
+
+    let result = dir.import(&["--env", "staging"], &staging());
+    ok(&result);
+    // Nothing is taken away, so nothing is said of the overrides (the reads have warnings of their own).
+    assert!(!result.err.contains("nothing under it"), "{}", result.err);
+    // The file still loads, and the overrides hold what staging has of its own.
+    assert_eq!(
+        overrides_of(&dir, "staging"),
+        json!({"passes": {"vip": {"price": 599}}})
+    );
+    assert_eq!(
+        dir.yml()
+            .unwrap()
+            .matches(
+                "    overrides:
+"
+            )
+            .count(),
+        1
+    );
+
+    let plan = dir.run("plan", &["--env", "staging"], &staging());
+    assert_eq!(plan.code, 0, "{}{}", plan.out, plan.err);
+    assert!(plan.out.contains(NOTHING), "{}", plan.out);
+    assert!(plan_text(&dir, "production", &production_router()).contains(NOTHING));
+}
+
+/// The import of a second environment goes another way through the command than the first: its
+/// errors name the overrides too, and it writes nothing.
+#[test]
+fn an_import_of_a_second_environment_names_its_overrides_in_an_error_about_a_value_they_set() {
+    let dir = with_production();
+    let yml = dir.yml().unwrap();
+    let bad = yml.replacen(
+        "environments:
+",
+        "environments:
+  staging:
+    universe: 200
+    overrides:
+      observe: 5
+",
+        1,
+    );
+    assert_ne!(bad, yml);
+    dir.write_file("rollout.yml", &bad);
+    let staging = scenario_with("200", false, &[pass(655, "VIP", 499, Some(123))]);
+    let result = dir.import(&["--env", "staging"], &staging);
+    assert_eq!(result.code, 1, "{}", result.out);
+    assert_eq!(
+        result.err,
+        format!(
+            "state: local ({})
+error: observe (under environments.staging.overrides): expected a list of section names, such as `[videoThumbnails]`
+",
+            dir.state_dir("staging").display()
+        )
+    );
+    assert_eq!(dir.yml().unwrap(), bad);
+}
+
+#[test]
+fn import_names_the_overrides_in_an_error_about_a_value_they_set_as_plan_does() {
+    let dir = Dir::with_yml(
+        "environments:\n  production:\n    universe: 100\n    overrides:\n      observe: 5\nstate: local\n",
+    );
+    let result = dir.import(
+        &["--env", "production", "--universe", "100"],
+        &production_router(),
+    );
+    assert_eq!(result.code, 1, "{}", result.out);
+    assert_eq!(
+        result.err,
+        format!(
+            "state: local ({})
+error: observe (under environments.production.overrides): expected a list of section names, such as `[videoThumbnails]`
+",
+            dir.state_dir("production").display()
+        )
+    );
+}

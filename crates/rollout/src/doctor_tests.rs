@@ -559,7 +559,7 @@ fn json_is_only_the_engine_report_plus_environment_universe_overlays_and_health(
     assert_eq!(result.code, 0, "{}", result.err);
     assert!(result.err.is_empty());
     let value = result.json();
-    assert_eq!(value.as_object().unwrap().len(), 11);
+    assert_eq!(value.as_object().unwrap().len(), 13);
     assert_eq!(value["environment"], "production");
     assert_eq!(value["universe"], "100");
     assert_eq!(value["healthy"], true);
@@ -805,6 +805,7 @@ fn empty_scope_and_cookie_lists_have_explicit_text() {
         overlays: Vec::new(),
         write_scopes: Vec::new(),
         cookie_writes: Vec::new(),
+        values: None,
         has_project: false,
         nothing_checked: false,
         no_key: false,
@@ -989,7 +990,7 @@ fn doctor_asks_for_no_new_scope_for_a_file_sent_in_chunks() {
 fn json_has_write_scopes_and_cookie_writes_and_keeps_the_existing_keys() {
     let project = Project::with_sections(WRITE_SECTIONS);
     let value = offline_json(&project, &both_credentials);
-    assert_eq!(value.as_object().unwrap().len(), 11);
+    assert_eq!(value.as_object().unwrap().len(), 13);
     for key in [
         "operations",
         "scopes",
@@ -1089,6 +1090,7 @@ fn empty_apply_sections_are_omitted() {
         write_scopes: vec!["a:read".to_owned()],
         cookie_writes: Vec::new(),
         has_project: true,
+        values: None,
         nothing_checked: false,
         no_key: false,
         has_cookie: false,
@@ -1494,7 +1496,7 @@ fn an_explicit_datastore_setting_is_checked_the_same_way_and_a_local_one_not_at_
     let value = result.json();
     assert_eq!(value["state"], "data store");
     assert_eq!(value["credentials"]["stateStore"]["status"], "ok");
-    assert_eq!(value.as_object().unwrap().len(), 12);
+    assert_eq!(value.as_object().unwrap().len(), 14);
 
     // `state: local`: no request for the data store, no line for it, and no new key in the report.
     let local = Project::with_yml(&format!("{BASE}state: local\n"));
@@ -1508,7 +1510,7 @@ fn an_explicit_datastore_setting_is_checked_the_same_way_and_a_local_one_not_at_
         &key_only,
     );
     let value = result.json();
-    assert_eq!(value.as_object().unwrap().len(), 11);
+    assert_eq!(value.as_object().unwrap().len(), 13);
     assert!(value["credentials"].get("stateStore").is_none());
     assert!(value.get("state").is_none());
 }
@@ -1779,4 +1781,252 @@ fn a_matching_branch_still_picks_its_environment_without_flags() {
     assert_eq!(result.code, 0, "{}", result.err);
     assert_eq!(result.json()["environment"], "production");
     assert_eq!(result.json()["universe"], "100");
+}
+
+// ------------------------------------- the project's values, judged for every environment (round 78)
+
+const VISIBILITY_REFUSAL: &str = "rollout cannot write this property: it is read-only (Roblox only reports it, or is known to refuse a write to it); remove it from the project. Roblox accepts a write of visibility and does not apply it: its document says so, and a write on 2026-12-07 answered 200 and changed nothing. Whether an experience is public or private is set in Creator Hub.";
+
+/// What doctor prints from the heading of the project's values to the end of its report.
+fn values_block(out: &str) -> &str {
+    let start = out
+        .find("\nProject values\n")
+        .unwrap_or_else(|| panic!("{out}"));
+    &out[start..]
+}
+
+/// A project with a production and a staging environment, `staging_overrides` under the second's
+/// `overrides` (already indented for their place), and `sections` shared.
+fn two_environments(staging_overrides: &str, sections: &str) -> Project {
+    let overrides = if staging_overrides.is_empty() {
+        String::new()
+    } else {
+        format!("    overrides:\n{staging_overrides}")
+    };
+    Project::with_yml(&format!(
+        "environments:\n  production:\n    universe: 100\n    branches: [doctor-test-branch]\n  staging:\n    universe: 200\n    branches: [no-such-branch-abc]\n{overrides}state: local\n{sections}"
+    ))
+}
+
+#[test]
+fn a_project_that_sets_the_experiences_visibility_fails_doctor_offline_and_online() {
+    let project = Project::with_sections("experience:\n  visibility: public\n");
+    let expected = format!(
+        "\nProject values\n  failed - 2 of 2 environments would be refused by `rollout plan`: production, staging\n    production: experience.visibility: {VISIBILITY_REFUSAL}\n    staging: experience.visibility: {VISIBILITY_REFUSAL}\n\nResult: 2 of 2 environments would be refused by `rollout plan`: production, staging. See Project values.\n"
+    );
+    // Offline: no request is made, and the exit code is the one a failed check gives.
+    let result = project.doctor(
+        &["--env", "production", "--offline"],
+        FakeTransport::new(),
+        &no_credentials,
+    );
+    assert_eq!(result.code, 1, "{}", result.err);
+    assert!(result.err.is_empty(), "{}", result.err);
+    assert!(result.requests.is_empty());
+    assert_eq!(values_block(&result.out), expected);
+    // Online, with the credentials that pass: the same words, the same code.
+    let result = project.doctor(&["--env", "production"], success(true), &both_credentials);
+    assert_eq!(result.code, 1, "{}", result.err);
+    assert_eq!(values_block(&result.out), expected);
+}
+
+#[test]
+fn an_environment_that_is_not_chosen_is_judged_and_its_overrides_are_named() {
+    // Production is chosen and sound; only staging's overrides hold the line.
+    let project = two_environments(
+        "      experience:\n        visibility: public\n",
+        "experience:\n  voiceChat: false\n",
+    );
+    let result = project.doctor(
+        &["--env", "production", "--offline"],
+        FakeTransport::new(),
+        &no_credentials,
+    );
+    assert_eq!(result.code, 1, "{}", result.err);
+    assert_eq!(
+        values_block(&result.out),
+        format!(
+            "\nProject values\n  failed - 1 of 2 environments would be refused by `rollout plan`: staging\n    staging: experience.visibility (under environments.staging.overrides): {VISIBILITY_REFUSAL}\n\nResult: 1 of 2 environments would be refused by `rollout plan`: staging. See Project values.\n"
+        )
+    );
+}
+
+#[test]
+fn every_refused_environment_is_listed_with_its_own_reason() {
+    // Production is refused for the shared line; staging for its own override of it, which it names.
+    let project = two_environments(
+        "      experience:\n        visibility: private\n",
+        "experience:\n  visibility: public\n",
+    );
+    let result = project.doctor(
+        &["--env", "production", "--offline", "--json"],
+        FakeTransport::new(),
+        &no_credentials,
+    );
+    assert_eq!(result.code, 1, "{}", result.err);
+    let value = result.json();
+    let refused = value["projectValues"]["refused"].as_array().unwrap();
+    assert_eq!(refused.len(), 2);
+    assert_eq!(refused[0]["environment"], "production");
+    assert_eq!(
+        refused[0]["message"],
+        format!("experience.visibility: {VISIBILITY_REFUSAL}")
+    );
+    assert_eq!(refused[1]["environment"], "staging");
+    assert_eq!(
+        refused[1]["message"],
+        format!(
+            "experience.visibility (under environments.staging.overrides): {VISIBILITY_REFUSAL}"
+        )
+    );
+}
+
+#[test]
+fn a_sound_project_passes_the_values_check_and_the_other_checks_are_as_they_were() {
+    let project = Project::with_sections("experience:\n  voiceChat: false\n");
+    let result = project.doctor(
+        &["--env", "production", "--offline"],
+        FakeTransport::new(),
+        &no_credentials,
+    );
+    assert_eq!(result.code, 0, "{}", result.err);
+    assert!(result.err.is_empty());
+    assert_eq!(
+        values_block(&result.out),
+        "\nProject values\n  ok - 2 environments pass the checks `rollout plan` makes before it reads anything\n\nResult: ok\n"
+    );
+    // Everything above the new section is what doctor printed before it.
+    let before_values = &result.out[..result.out.find("\nProject values\n").unwrap()];
+    assert!(
+        before_values.starts_with("rollout doctor: production (universe 100)\n\nCredentials\n")
+    );
+    assert!(before_values.ends_with("  all active\n"));
+}
+
+#[test]
+fn an_emptied_section_is_a_warning_of_doctor_and_changes_no_exit_code() {
+    let project = two_environments("      experience:\n", "experience:\n  voiceChat: false\n");
+    let result = project.doctor(
+        &["--env", "production", "--offline"],
+        FakeTransport::new(),
+        &no_credentials,
+    );
+    assert_eq!(result.code, 0, "{}", result.err);
+    assert!(result.err.is_empty());
+    assert_eq!(
+        values_block(&result.out),
+        "\nProject values\n  ok - 2 environments pass the checks `rollout plan` makes before it reads anything\n  warning: environments.staging.overrides.experience is null or has nothing under it. That takes the whole `experience` section out of staging, as if the project had none. If that is not meant, remove the line.\n\nResult: ok\n"
+    );
+}
+
+#[test]
+fn an_overrides_key_with_nothing_under_it_is_no_warning_and_no_refusal() {
+    let project = two_environments("", "experience:\n  voiceChat: false\n");
+    project.write(
+        "rollout.yml",
+        "environments:\n  production:\n    universe: 100\n    branches: [doctor-test-branch]\n  staging:\n    universe: 200\n    overrides:\nstate: local\nexperience:\n  voiceChat: false\n",
+    );
+    let result = project.doctor(
+        &["--env", "production", "--offline"],
+        FakeTransport::new(),
+        &no_credentials,
+    );
+    assert_eq!(result.code, 0, "{}", result.err);
+    assert_eq!(
+        values_block(&result.out),
+        "\nProject values\n  ok - 2 environments pass the checks `rollout plan` makes before it reads anything\n\nResult: ok\n"
+    );
+}
+
+#[test]
+fn json_carries_the_values_check_and_the_warnings() {
+    // A refused project.
+    let project = Project::with_sections("experience:\n  visibility: public\n");
+    let result = project.doctor(
+        &["--env", "production", "--offline", "--json"],
+        FakeTransport::new(),
+        &no_credentials,
+    );
+    assert_eq!(result.code, 1, "{}", result.err);
+    let value = result.json();
+    assert_eq!(value["healthy"], false);
+    assert_eq!(
+        value["projectValues"],
+        json!({
+            "status": "failed",
+            "message": "2 of 2 environments would be refused by `rollout plan`: production, staging",
+            "refused": [
+                {"environment": "production", "message": format!("experience.visibility: {VISIBILITY_REFUSAL}")},
+                {"environment": "staging", "message": format!("experience.visibility: {VISIBILITY_REFUSAL}")},
+            ],
+        })
+    );
+    assert_eq!(value["warnings"], json!([]));
+
+    // An emptied section.
+    let project = two_environments("      experience:\n", "experience:\n  voiceChat: false\n");
+    let result = project.doctor(
+        &["--env", "production", "--offline", "--json"],
+        FakeTransport::new(),
+        &no_credentials,
+    );
+    assert_eq!(result.code, 0, "{}", result.err);
+    let value = result.json();
+    assert_eq!(value["healthy"], true);
+    assert_eq!(
+        value["projectValues"],
+        json!({
+            "status": "ok",
+            "message": "2 environments pass the checks `rollout plan` makes before it reads anything",
+            "refused": [],
+        })
+    );
+    assert_eq!(
+        value["warnings"],
+        json!([
+            "environments.staging.overrides.experience is null or has nothing under it. That takes the whole `experience` section out of staging, as if the project had none. If that is not meant, remove the line."
+        ])
+    );
+}
+
+#[test]
+fn a_line_in_a_fragment_is_refused_by_doctor_with_the_fragment_named() {
+    // The values doctor judges are the ones `plan` judges: a fragment's are among them, and the
+    // words name its file as `plan`'s do.
+    let project = Project::with_sections("experience:\n  $include: game.experience.yml\n");
+    project.write(
+        "game.experience.yml",
+        "visibility: public\nvoiceChat: false\n",
+    );
+    let result = project.doctor(
+        &["--env", "production", "--offline"],
+        FakeTransport::new(),
+        &no_credentials,
+    );
+    assert_eq!(result.code, 1, "{}", result.err);
+    assert!(result.err.is_empty(), "{}", result.err);
+    assert_eq!(
+        values_block(&result.out),
+        format!(
+            "\nProject values\n  failed - 2 of 2 environments would be refused by `rollout plan`: production, staging\n    production: experience.visibility (from game.experience.yml): {VISIBILITY_REFUSAL}\n    staging: experience.visibility (from game.experience.yml): {VISIBILITY_REFUSAL}\n\nResult: 2 of 2 environments would be refused by `rollout plan`: production, staging. See Project values.\n"
+        )
+    );
+}
+
+#[test]
+fn without_a_project_there_is_no_values_check_and_nothing_new_is_printed() {
+    let project = Project::new();
+    let result = project.doctor(&["--offline"], FakeTransport::new(), &no_credentials);
+    assert_eq!(result.code, 0, "{}", result.err);
+    assert!(!result.out.contains("Project values"), "{}", result.out);
+    assert!(result.out.ends_with("\nResult: ok\n"), "{}", result.out);
+    let result = project.doctor(
+        &["--offline", "--json"],
+        FakeTransport::new(),
+        &no_credentials,
+    );
+    let value = result.json();
+    assert!(value.get("projectValues").is_none());
+    assert!(value.get("warnings").is_none());
+    assert_eq!(value.as_object().unwrap().len(), 11);
 }
