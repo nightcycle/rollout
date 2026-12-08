@@ -2308,6 +2308,16 @@ So no key can make this read, and the cookie can. Until now rollout sent only th
 - **Not run:** the new cases on a build of `9ca41c2`; the fifty-sixth reading's pairs sweep; the mutants against more than the touched modules; data-store state; anything against Roblox.
 - **What the director did with it (2026-12-08, from 00:53).** The words of finding 1, 5 and 6. One assertion added to `an_override_that_takes_no_whole_section_away_is_no_warning`: an empty map under the overrides gets no warning and the experience is still read, which catches the second surviving mutant. No other code changed. Findings 3 and 4, an `overrides:` with nothing under it that could load as no overrides, and a warning that `doctor` and the plan's JSON could carry, are listed in `docs/STATUS.md` for a later round.
 
+**0.11.0 released** (2026-12-08).
+- The version bump, `6be2e84`, changed only the ten workspace crates' versions in `Cargo.lock`, `Cargo.toml` and the changelog. The gate passed on a clean snapshot on a detached HEAD, with a build folder of its own (5,115 tests, at 01:07).
+- No build of this release was run against Roblox: it takes a write away and adds messages. The runs that led to it are those of 2026-12-07 above.
+- Pull request 22's CI passed on Linux, macOS and Windows (27, 35 and 31 minutes), and the pull request was merged at 01:33. `v0.11.0` was tagged on the merge, `1c626de`, whose tree is `6be2e84`'s.
+- The release workflow ran from 01:33 to 02:24: Verify (42 minutes), then five builds and a draft.
+- Every checksum in `SHA256SUMS` matched. The Windows binary printed `rollout 0.11.0` and the spec `15274606f1`.
+- The notes were set from `CHANGELOG.md`, and the release was published as the latest at 02:25.
+- The schema URL that `rollout init` writes for 0.11.0 served the file (HTTP 200), identical to the tagged `schema/rollout.schema.json`.
+- **Rokit 1.0.0, in the second new user's project:** `rokit update nightcycle/rollout` changed `rokit.toml` from 0.10.0 to 0.11.0, `rokit install` installed it, and `rollout --version` printed `rollout 0.11.0`.
+
 ## Tests
 
 ### Unit tests
