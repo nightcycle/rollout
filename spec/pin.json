@@ -1,9 +1,9 @@
 {
   "source": "https://github.com/Roblox/creator-docs",
   "path": "content/en-us/reference/cloud/openapi.json",
-  "commit": "15274606f14d3fdbd5536f1f482ab31ab2318a69",
-  "committed_at": "2026-12-05T10:08:33Z",
-  "fetched_at": "2026-12-06",
-  "sha256": "7a81b8cbf892a566e0a09c2a7a97c0da4fd8a64607bca1c641570db72d91b3cc",
+  "commit": "f1ece7cb80df667ec3578df1f85fd4581a167278",
+  "committed_at": "2026-12-12T10:09:23Z",
+  "fetched_at": "2026-12-12",
+  "sha256": "a7a6b67ecbd5d9b38fb98bb6bd34af5c3ccc8683c0e5f451898e1a4e6847620f",
   "license": "CC-BY-4.0"
 }
