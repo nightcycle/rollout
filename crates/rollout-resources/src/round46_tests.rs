@@ -3,7 +3,7 @@
 //! (a `null` entry is the same as an absent one). What loading refuses, what the contract says, and how a value
 //! compares. Nothing here has been run against Roblox.
 
-use rollout_spec::Spec;
+use rbx_web::spec::Spec;
 use serde_json::{Value, json};
 
 use super::*;

@@ -5,7 +5,7 @@
 //! stand-in for any kind whose value chooses between calls, one of which must wait for the others.
 //! Nothing here is run against Roblox.
 
-use rollout_spec::Spec;
+use rbx_web::spec::Spec;
 use serde_json::{Value, json};
 
 use super::*;

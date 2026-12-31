@@ -1,4 +1,4 @@
-use rollout_spec::Spec;
+use rbx_web::spec::Spec;
 use serde_json::{Value, json};
 
 use super::*;
@@ -1432,7 +1432,7 @@ fn contract_is_silent_about_fixed_types_when_the_schema_gives_none() {
         let op = spec
             .operation("POST apis/ads-management/v1/campaigns")
             .unwrap();
-        rollout_spec::request_fields(&spec, &op.transports[0])
+        rbx_web::spec::request_fields(&spec, &op.transports[0])
     };
     assert!(
         fields
@@ -1670,7 +1670,7 @@ fn a_definition_with_a_list_and_no_read_is_valid() {
 
     let mut sources = Sources::new();
     sources.insert("item", json!({ "id": "k", "domain": "example.com" }));
-    let mut warnings = rollout_lenient::Warnings::new();
+    let mut warnings = rbx_web::lenient::Warnings::new();
     let out = observe(&def, &sources, "test", &mut warnings);
     assert!(warnings.is_empty());
     assert_eq!(

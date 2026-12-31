@@ -2,7 +2,7 @@
 
 use std::path::Path;
 
-use rollout_http::testing::{FakeClock, RoutedTransport};
+use rbx_web::http::testing::{FakeClock, RoutedTransport};
 
 use super::apply_tests::{Project, runtime};
 use super::run_with_patches;

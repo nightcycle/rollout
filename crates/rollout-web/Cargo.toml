@@ -1,6 +1,6 @@
 [package]
-name = "rollout-spec"
-description = "Loads Roblox's OpenAPI document, indexes its operations and applies patches."
+name = "rollout-web"
+description = "What is rollout's own about calling Roblox: its credentials' names and its patch files."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -8,8 +8,8 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
+rbx-web.workspace = true
 serde_json.workspace = true
-thiserror.workspace = true
 
 [lints]
 workspace = true

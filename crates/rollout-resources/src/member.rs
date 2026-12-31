@@ -6,7 +6,7 @@
 //! is therefore read in two parts: the object is found by the pointer before the segment, the member
 //! by the ID, and the rest of the pointer is read below the member.
 
-use rollout_lenient::{Lookup, Presence, Reader, Warning, Warnings};
+use rbx_web::lenient::{Lookup, Presence, Reader, Warning, Warnings};
 use serde_json::Value;
 
 /// The segment that stands for the item's ID.

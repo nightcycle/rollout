@@ -3,7 +3,7 @@
 //! `state` chooses, the guard each has, the values a call carries, and what loading and the contract refuse.
 //! Nothing here has been run against Roblox.
 
-use rollout_spec::Spec;
+use rbx_web::spec::Spec;
 use serde_json::{Value, json};
 
 use super::*;

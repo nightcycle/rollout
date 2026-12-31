@@ -1,7 +1,7 @@
 //! Tests for `list.where`, `order` and `recreate` ("Order", "Replacing an item" and the `list`
 //! table in `docs/13`): parsing, the pure functions, and the contract check.
 
-use rollout_spec::Spec;
+use rbx_web::spec::Spec;
 use serde_json::{Value, json};
 
 use super::*;

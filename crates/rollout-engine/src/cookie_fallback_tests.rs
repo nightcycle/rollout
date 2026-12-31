@@ -8,8 +8,8 @@
 
 use std::path::PathBuf;
 
-use rollout_client::CookiePolicy;
-use rollout_http::Method;
+use rbx_web::client::CookiePolicy;
+use rbx_web::http::Method;
 use rollout_state::State;
 use serde_json::{Value, json};
 

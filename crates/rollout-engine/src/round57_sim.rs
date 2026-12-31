@@ -10,13 +10,13 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
-use rollout_client::{Client, CookiePolicy, Credentials, Secret};
-use rollout_http::testing::FakeClock;
-use rollout_http::{
+use rbx_web::client::{Client, CookiePolicy, Credentials, Secret};
+use rbx_web::http::testing::FakeClock;
+use rbx_web::http::{
     Body, HttpRequest, HttpResponse, Method, RetryPolicy, Sender, Transport, TransportError,
 };
+use rbx_web::spec::Spec;
 use rollout_resources::Definition;
-use rollout_spec::Spec;
 use rollout_state::{MemoryStore, State};
 use serde_json::{Map, Value, json};
 
@@ -514,6 +514,7 @@ fn credentials() -> Credentials {
     Credentials {
         api_key: Some(Secret::new("sk-test-key-123456")),
         cookie: None,
+        ..rollout_web::no_credentials()
     }
 }
 

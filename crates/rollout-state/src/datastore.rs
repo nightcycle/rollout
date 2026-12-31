@@ -1,7 +1,7 @@
 use std::sync::{Arc, Mutex};
 
-use rollout_client::{CallBody, CallOptions, Client, ClientError};
-use rollout_http::{Clock, Transport};
+use rbx_web::client::{CallBody, CallOptions, Client, ClientError};
+use rbx_web::http::{Clock, Transport};
 use serde_json::{Map, Value, json};
 
 use crate::format::{State, StateError};

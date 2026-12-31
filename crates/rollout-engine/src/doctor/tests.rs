@@ -1,4 +1,4 @@
-use rollout_http::TransportError;
+use rbx_web::http::TransportError;
 use rollout_resources::builtin;
 
 use super::*;
@@ -236,7 +236,7 @@ properties:
 fn cookie_properties_alternatives_and_anonymous() {
     let spec = embedded_spec();
     let cookie_op = spec
-        .operation("GET badges/v1/badges/{badgeId}")
+        .operation("GET games/v2/games/{universeId}/media")
         .unwrap()
         .id
         .clone();
@@ -247,13 +247,13 @@ kind: sample
 singleton: true
 read:
   cookie:
-    op: GET badges/v1/badges/{badgeId}
+    op: GET games/v2/games/{universeId}/media
   cookie2:
     op: GET users/v1/users/authenticated
   key:
     op: GET apis/cloud/v2/universes/{universeId}
   anon:
-    op: GET badges/v1/badges/{badgeId}
+    op: GET games/v2/games/{universeId}/media
     anonymous: true
 properties:
   onlyCookie:
@@ -305,7 +305,7 @@ properties:
 fn cookie_properties_flags_item_source_and_only_filter() {
     let spec = embedded_spec();
     let cookie_op = spec
-        .operation("GET badges/v1/badges/{badgeId}")
+        .operation("GET games/v2/games/{universeId}/media")
         .unwrap()
         .id
         .clone();
@@ -317,14 +317,14 @@ section: widgets
 label:
   from: key:/name
 list:
-  op: GET badges/v1/badges/{badgeId}
+  op: GET games/v2/games/{universeId}/media
   items: /data
   id: /id
 read:
   key:
     op: GET apis/cloud/v2/universes/{universeId}
   cookie:
-    op: GET badges/v1/badges/{badgeId}
+    op: GET games/v2/games/{universeId}/media
 properties:
   fromItem:
     type: string
@@ -385,7 +385,7 @@ section: anonWidgets
 label:
   from: item:/name
 list:
-  op: GET badges/v1/badges/{badgeId}
+  op: GET games/v2/games/{universeId}/media
   anonymous: true
   items: /data
   id: /id
@@ -1405,7 +1405,7 @@ async fn check_state_store_reads_the_state_entry_with_the_key_alone() {
         );
         let requests = transport.requests();
         assert_eq!(requests.len(), 1);
-        assert_eq!(requests[0].method, rollout_http::Method::Get);
+        assert_eq!(requests[0].method, rbx_web::http::Method::Get);
         assert_eq!(
             requests[0].url,
             "https://apis.roblox.com/cloud/v2/universes/100/data-stores/rollout/entries/state"

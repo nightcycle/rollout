@@ -3,8 +3,8 @@
 use std::path::{Path, PathBuf};
 
 use clap::Parser;
+use rbx_web::http::testing::{FakeClock, FakeTransport};
 use rollout_engine::{AuthMode, Project, select_environment};
-use rollout_http::testing::{FakeClock, FakeTransport};
 use rollout_resources::{Definition, PropertyKind, normalize_desired};
 use serde_json::Value;
 

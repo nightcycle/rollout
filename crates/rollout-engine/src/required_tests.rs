@@ -8,8 +8,8 @@
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use rollout_http::testing::{FakeClock, RoutedTransport};
-use rollout_http::{HttpRequest, Method};
+use rbx_web::http::testing::{FakeClock, RoutedTransport};
+use rbx_web::http::{HttpRequest, Method};
 use rollout_resources::Definition;
 use rollout_state::{MemoryStore, State};
 use serde_json::{Map, Value, json};
@@ -451,7 +451,7 @@ async fn a_masked_update_is_unaffected_by_what_the_document_marks_required() {
         patch.url
     );
     let body = match patch.body.as_ref().unwrap() {
-        rollout_http::Body::Json(value) => value.clone(),
+        rbx_web::http::Body::Json(value) => value.clone(),
         other => panic!("expected json, found {other:?}"),
     };
     // `templateRootPlace` is marked required in the document; the masked call does not carry it.

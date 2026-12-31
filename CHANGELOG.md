@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.12.0 (2026-12-30)
+
+Update with `rokit update nightcycle/rollout`, then `rokit install`. Project files, patch files, credentials and state are unchanged from 0.11.1.
+
+### Changed
+
+- **rollout runs on the [rbx-web](https://github.com/nightcycle/rbx-web-cli) library.** The code that reads Roblox's API document and sends requests moved there, with a command line of its own, `rbx-web`.
+- **Commands start faster.** The built-in patches are applied to Roblox's document in place, and the document is no longer copied for each.
+- **Roblox's API document is the one of 2026-12-22** (creator-docs `09adc49`; 0.11.1 had the one of 2026-12-05). 221 operations were added and 21 removed, none that rollout uses.
+- **`rollout doctor` lists two more scopes for state kept in a data store:** `universe-datastores.control:create` and `universe-datastores.versions:read`. Roblox's document now asks for the first when a save makes the data store, and for the second when an earlier version of the state is read. A key that works today needs neither for ordinary saves.
+
+### Added
+
+- **`rollout api call`** sends forms (`--form name=value`, `--form-file name=path`), and reads every page of a list with `--paginate`.
+- **`rollout api describe`** has a `checked:` line: `documented`, `probed` or `verified`, for how far the operation has been run against Roblox.
+
 ## 0.11.1 (2026-12-08)
 
 Update with `rokit update nightcycle/rollout`, then `rokit install`. State and project files are unchanged from 0.11.0.

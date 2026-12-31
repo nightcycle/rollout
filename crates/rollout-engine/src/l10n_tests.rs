@@ -11,8 +11,8 @@
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use rollout_http::testing::RoutedTransport;
-use rollout_http::{Body, HttpRequest, Method};
+use rbx_web::http::testing::RoutedTransport;
+use rbx_web::http::{Body, HttpRequest, Method};
 use rollout_resources::Definition;
 use rollout_state::{MemoryStore, State};
 use serde_json::{Map, Value, json};
@@ -680,7 +680,7 @@ async fn listing_with_a_source_language_that_cannot_be_read_fails_with_a_reason(
         experience_id: "100",
         parent_id: Some("100"),
     };
-    let mut warnings = rollout_lenient::Warnings::new();
+    let mut warnings = rbx_web::lenient::Warnings::new();
     let ctx = read_context_full(&env.client, &definition, None, &context, &mut warnings).await;
     let error = list_items(&env.client, &definition, &context, &ctx, &mut warnings)
         .await

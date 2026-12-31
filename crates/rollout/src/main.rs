@@ -4,7 +4,7 @@ use std::io::IsTerminal;
 use std::process::ExitCode;
 use std::time::Duration;
 
-use rollout_http::{Redirects, ReqwestTransport, SystemClock};
+use rbx_web::http::{Redirects, ReqwestTransport, SystemClock};
 
 /// Builds the runtime (multi-threaded, as `#[tokio::main]` was) and runs the command on a thread of its own with
 /// room: the main thread's 1 MB overflowed in a debug build on Windows (see `rollout::BINARY_STACK_BYTES`). A

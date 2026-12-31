@@ -7,8 +7,8 @@
 //! The definitions are the built-in localization entry with one change each, so what a test says is what
 //! the change does.
 
-use rollout_lenient::Warnings;
-use rollout_spec::Spec;
+use rbx_web::lenient::Warnings;
+use rbx_web::spec::Spec;
 use serde_json::{Value, json};
 
 use super::*;

@@ -12,8 +12,8 @@
 
 use std::collections::BTreeSet;
 
-use rollout_lenient::Warnings;
-use rollout_spec::{AuthSet, ParamLocation, Period, RateLimit, Spec};
+use rbx_web::lenient::Warnings;
+use rbx_web::spec::{AuthSet, ParamLocation, Period, RateLimit, Spec};
 use serde_json::{Value, json};
 
 use super::*;
@@ -1187,7 +1187,7 @@ fn a_configuration_has_no_create_and_no_delete() {
         .operations()
         .filter(|op| {
             op.path.contains("thumbnail-personalization-api")
-                && op.method == rollout_spec::Method::Delete
+                && op.method == rbx_web::spec::Method::Delete
         })
         .map(|op| op.id.as_str())
         .collect();

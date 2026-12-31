@@ -1,6 +1,6 @@
 //! Watcher policy and GitHub presentation; no network access.
 
-use rollout_spec::{SpecDiff, diff};
+use rbx_web::spec::{SpecDiff, diff};
 use serde_json::{Value, json};
 
 use crate::{
@@ -38,15 +38,13 @@ impl Class {
 
     fn explanation(self) -> &'static str {
         match self {
-            Self::None => "No operation changes were found; no issue or pin update is needed.",
-            Self::TextOnly => {
-                "Only text-only edits were found; a pull request moving the pin was opened, without an issue."
-            }
+            Self::None => "No operation changes were found; no issue is needed.",
+            Self::TextOnly => "Only text-only edits were found; no issue is needed.",
             Self::Breaking => {
-                "The rollout contract check failed. The pin was not moved; a maintainer must review these changes."
+                "The rollout contract check failed. A release of rbx-web that pins this document breaks rollout until a maintainer has dealt with these changes."
             }
             Self::Additive => {
-                "Structural changes passed the rollout contract check; a pull request moving the pin was opened for maintainer review."
+                "Structural changes passed the rollout contract check; rollout gets them with a release of rbx-web that pins this document."
             }
         }
     }
@@ -74,7 +72,7 @@ pub(crate) fn run(args: &[String]) -> Result<String, String> {
     let old = read_spec(old_path)?;
     let new = read_spec(new_path)?;
     let report = diff(&old, &new);
-    let overlays = rollout_overlay::builtin().map_err(|error| error.to_string())?;
+    let overlays = rollout_web::builtin().map_err(|error| error.to_string())?;
     let contract = contract::check(new.clone(), &overlays)?;
     let used = contract::used_operations(&contract.definitions, &[&old, &new]);
     let used_operations_changed: Vec<_> = report
@@ -179,24 +177,6 @@ fn presentation(
     let impact = impact_section(class, contract, used_operations_changed);
     let prefix = format!("{upstream}\n\n{}\n\n{impact}\n\n", class.explanation());
     let body = bounded_body(&prefix, &report.to_markdown(), &marker)?;
-    // Additional metadata keeps PR naming and prose out of the workflow. The
-    // workflow substitutes only the issue URL returned by GitHub in this exact
-    // token; text-only PRs have no token. No spec text is used as a template.
-    let pull_request = match class {
-        Class::Additive | Class::TextOnly => {
-            let related = if class == Class::Additive {
-                "\n\nRelated issue: {{issue_url}}."
-            } else {
-                ""
-            };
-            json!({
-                "branch": format!("spec/{new_short}"),
-                "title": format!("Spec update: pin creator-docs {new_short}"),
-                "body": format!("{upstream}\n\nMove the pinned OpenAPI snapshot to `{new_commit}` and update its commit, dates and SHA-256.{related}\n\n{marker}")
-            })
-        }
-        Class::None | Class::Breaking => Value::Null,
-    };
     Ok(json!({
         "contract": contract.problems_json(),
         "stale_overlays": contract.stale_overlays,
@@ -205,8 +185,7 @@ fn presentation(
         "title": title,
         "labels": class.labels(),
         "marker": marker,
-        "body": body,
-        "pull_request": pull_request
+        "body": body
     }))
 }
 

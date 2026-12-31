@@ -3,7 +3,7 @@
 //! it goes: where it is allowed, what field it can fill, and the call that is built with a place
 //! left for it.
 
-use rollout_spec::Spec;
+use rbx_web::spec::Spec;
 use serde_json::{Value, json};
 
 use super::*;

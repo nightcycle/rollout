@@ -322,7 +322,7 @@ pub fn builtin_with_patches(
             let mut value: serde_json::Value = serde_yaml_ng::from_str(text)
                 .map_err(|error| DefinitionError::Yaml(error.to_string()))?;
             for (_, patch) in patches.iter().filter(|(name, _)| name == kind) {
-                rollout_spec::merge_patch(&mut value, patch);
+                rbx_web::spec::merge_patch(&mut value, patch);
             }
             let patched = serde_yaml_ng::to_string(&value)
                 .map_err(|error| DefinitionError::Yaml(error.to_string()))?;

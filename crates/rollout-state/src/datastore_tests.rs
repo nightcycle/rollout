@@ -1,10 +1,10 @@
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
-use rollout_client::{Client, Credentials, Secret};
-use rollout_http::testing::{FakeClock, FakeTransport};
-use rollout_http::{Body, Method, RetryPolicy, Sender};
-use rollout_spec::Spec;
+use rbx_web::client::{Client, Credentials, Secret};
+use rbx_web::http::testing::{FakeClock, FakeTransport};
+use rbx_web::http::{Body, Method, RetryPolicy, Sender};
+use rbx_web::spec::Spec;
 use serde_json::json;
 
 use crate::datastore::{WriteFailure, classify_write_failure};
@@ -63,6 +63,7 @@ fn make_backend(
     let credentials = Credentials {
         api_key: Some(Secret::new(FAKE_API_KEY)),
         cookie: None,
+        ..rollout_web::no_credentials()
     };
     let client = Arc::new(Client::new(embedded_spec(), sender, credentials));
     let backend = DataStoreBackend::new(client, UNIVERSE, names);
@@ -1179,8 +1180,8 @@ async fn a_lock_entry_holding_a_value_that_is_not_a_lock_is_damaged_and_blocks_t
 // Round 9, fix 1: a run whose lease ends holds the calls of its renewal and of its save to it.
 // ---------------------------------------------------------------------------------------------
 
-use rollout_http::testing::FakeClock as LimitClock;
-use rollout_http::{Clock, HttpRequest, HttpResponse, Transport, TransportError};
+use rbx_web::http::testing::FakeClock as LimitClock;
+use rbx_web::http::{Clock, HttpRequest, HttpResponse, Transport, TransportError};
 
 use crate::SendLimit;
 
@@ -1198,6 +1199,7 @@ fn limited_backend(
     let credentials = Credentials {
         api_key: Some(Secret::new(FAKE_API_KEY)),
         cookie: None,
+        ..rollout_web::no_credentials()
     };
     let client = Arc::new(Client::new(embedded_spec(), sender, credentials));
     (
@@ -1318,6 +1320,7 @@ async fn a_request_the_call_makes_after_its_first_is_held_to_the_limit_too() {
         Credentials {
             api_key: Some(Secret::new(FAKE_API_KEY)),
             cookie: None,
+            ..rollout_web::no_credentials()
         },
     ));
     let backend = DataStoreBackend::new(client, UNIVERSE, DataStoreNames::default());

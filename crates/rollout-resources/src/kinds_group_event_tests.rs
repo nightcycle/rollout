@@ -9,8 +9,8 @@
 
 use std::collections::BTreeSet;
 
-use rollout_lenient::Warnings;
-use rollout_spec::Spec;
+use rbx_web::lenient::Warnings;
+use rbx_web::spec::Spec;
 use serde_json::{Value, json};
 
 use super::*;
@@ -82,6 +82,8 @@ fn event_body(id: &str, host_type: &str, host_id: u64) -> Value {
         "featuringStatus": "enabled",
         "tagline": "Summer!",
         "categories": [{"category": "festival", "rank": 0}],
+        "categoriesUpdated": null,
+        "scheduledConfigs": null,
         "thumbnails": [{"mediaId": 3, "rank": 0}],
         "allThumbnailsCreated": true,
         "userRsvpStatus": "none",
@@ -334,9 +336,9 @@ fn the_spec_lets_the_two_kinds_be_told_apart_and_takes_the_group_only_at_creatio
     let fields = |op: &str, response: bool| {
         let transport = &spec.operation(op).unwrap().transports[0];
         if response {
-            rollout_spec::response_fields(&spec, transport)
+            rbx_web::spec::response_fields(&spec, transport)
         } else {
-            rollout_spec::request_fields(&spec, transport)
+            rbx_web::spec::request_fields(&spec, transport)
         }
     };
     // The list's rows and the single read both carry the host and its type.
@@ -480,7 +482,7 @@ fn the_group_id_and_every_other_property_are_observed_from_one_event() {
     // The spec's fields are what the fixture has.
     let spec = Spec::embedded().unwrap();
     let transport = &spec.operation(READ).unwrap().transports[0];
-    let top: BTreeSet<String> = rollout_spec::response_fields(&spec, transport)
+    let top: BTreeSet<String> = rbx_web::spec::response_fields(&spec, transport)
         .into_keys()
         .filter(|p| p.matches('/').count() == 1)
         .map(|p| p.trim_start_matches('/').to_owned())

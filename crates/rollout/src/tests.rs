@@ -1,25 +1,25 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use clap::Parser;
-use rollout_http::testing::{FakeClock, FakeTransport};
-use rollout_http::{Body, HttpRequest};
-use rollout_spec::Spec;
+use rbx_web::http::testing::{FakeClock, FakeTransport};
+use rbx_web::http::{Body, HttpRequest};
+use rbx_web::spec::Spec;
 use serde_json::{Value, json};
 
 use super::*;
-use crate::api::parse_param;
+use rbx_web_cli::api::parse_param;
 
 const KEY: &str = "sk-test-key-123456";
 const COOKIE: &str = "_|WARNING:-DO-NOT-SHARE|_cookievalue987";
 
 const UNIVERSE: &str = "GET apis/cloud/v2/universes/{universeId}";
 const KEY_PATCH: &str = "PATCH apis/ads-management/v1/campaigns/{id}";
-const COOKIE_ONLY: &str = "GET badges/v1/users/{userId}/badges";
+const COOKIE_ONLY: &str = "GET accountinformation/v1/users/{userId}/promotion-channels";
 const PUBLIC: &str = "GET badges/v1/badges/metadata";
 
-/// The pin's own record of the snapshot, read here and not through the constant the command
-/// prints from, so the test also notices if that points at another file.
-const PIN_FILE: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../spec/pin.json"));
+/// The library's record of the snapshot, whose document `the_pin_is_the_checksum_of_the_document`
+/// checks it against there.
+const PIN_FILE: &str = rbx_web::PIN;
 
 struct Outcome {
     code: i32,
@@ -184,9 +184,10 @@ fn list_auth_filters_add_up() {
     // Each list holds what the rule says, counted from the spec the command loads and not from a
     // figure: `key` if any transport accepts an API key, else `public` if any transport is
     // public, else `cookie`.
-    let loaded = rollout_overlay::load_spec(None).unwrap().spec;
-    let accepts_key = |op: &rollout_spec::Operation| op.transports.iter().any(|t| t.auth.api_key);
-    let is_public = |op: &rollout_spec::Operation| op.transports.iter().any(|t| t.auth.is_public());
+    let loaded = rollout_web::load_spec(None).unwrap().spec;
+    let accepts_key = |op: &rbx_web::spec::Operation| op.transports.iter().any(|t| t.auth.api_key);
+    let is_public =
+        |op: &rbx_web::spec::Operation| op.transports.iter().any(|t| t.auth.is_public());
     assert_eq!(
         key,
         loaded.operations().filter(|op| accepts_key(op)).count()
@@ -586,7 +587,7 @@ fn version_names_the_package_and_spec() {
     let result = run_plain(&["--version"]);
     assert_eq!(result.code, 0);
     assert!(result.out().contains(env!("CARGO_PKG_VERSION")));
-    // The commit is whatever `spec/pin.json` records, shortened to its first ten characters.
+    // The commit is whatever the library's `pin.json` records, shortened to its first ten characters.
     let pin: Value = serde_json::from_str(PIN_FILE).unwrap();
     let short: String = pin["commit"].as_str().unwrap().chars().take(10).collect();
     assert!(short.len() >= 7 && short.bytes().all(|byte| byte.is_ascii_hexdigit()));
@@ -686,6 +687,8 @@ const PATCHED_READS: &[&str] = &[
     "GET thumbnails/v1/games/icons",
     "GET thumbnails/v1/games/multiget/thumbnails",
     "GET thumbnails/v1/developer-products/icons",
+    "GET badges/v1/badges/metadata",
+    "GET badges/v1/universes/{universeId}/free-badges-quota",
 ];
 
 struct PatchDirectory(std::path::PathBuf);
@@ -726,7 +729,7 @@ impl Drop for PatchDirectory {
 }
 
 #[test]
-fn list_public_contains_all_six_builtin_corrections() {
+fn list_public_contains_every_builtin_correction() {
     let result = run_plain(&["api", "list", "--auth", "public", "--json"]);
     assert_eq!(result.code, 0, "{}", result.err);
     let operations: Vec<Value> = serde_json::from_str(&result.out()).unwrap();
@@ -750,8 +753,8 @@ fn list_public_contains_all_six_builtin_corrections() {
                     .any(|transport| transport.auth.is_public())
         })
         .count();
-    // The document's own public operations, and the six reads the built-in overlay adds to them.
-    // If Roblox made one of the six public itself, the overlay would add only five and this fails.
+    // The document's own public operations, and the reads the built-in patches add to them. If
+    // Roblox made one of those public itself, the patches would add one fewer and this fails.
     assert_eq!(operations.len(), previous_count + PATCHED_READS.len());
 }
 
@@ -793,9 +796,12 @@ fn patch_check_lists_builtin_origin_reason_and_active_status() {
                 .contains(&format!("{name} (built-in): active - "))
         );
     }
-    assert_eq!(result.out().lines().count(), 16);
+    assert_eq!(
+        result.out().lines().count(),
+        rollout_web::builtin().unwrap().len()
+    );
     // Built-in overlays are listed in file-name order.
-    let first = rollout_overlay::builtin().unwrap()[0].name.clone();
+    let first = rollout_web::builtin().unwrap()[0].name.clone();
     assert!(
         result
             .out()
@@ -949,21 +955,21 @@ fn broken_project_overlay_fails_commands_before_output_or_requests_and_names_fil
 
 #[test]
 fn a_warning_that_names_no_field_prints_without_an_empty_property() {
-    let mut warnings = rollout_lenient::Warnings::new();
-    warnings.push(rollout_lenient::Warning {
+    let mut warnings = rbx_web::lenient::Warnings::new();
+    warnings.push(rbx_web::lenient::Warning {
         context: "experiments.expB".to_owned(),
         pointer: String::new(),
         expected: "the resource to be there to remove".to_owned(),
         found: "it was already gone (Roblox's read of it answered 404)".to_owned(),
     });
-    warnings.push(rollout_lenient::Warning {
+    warnings.push(rbx_web::lenient::Warning {
         context: "GET badges/v1/badges/{badgeId}".to_owned(),
         pointer: "/enabled".to_owned(),
         expected: "boolean".to_owned(),
         found: "missing".to_owned(),
     });
     let mut err: Vec<u8> = Vec::new();
-    crate::api::print_warnings(&warnings, &mut err);
+    rbx_web_cli::api::print_warnings(&warnings, &mut err);
     let text = String::from_utf8(err).unwrap();
     let lines: Vec<&str> = text.lines().collect();
     assert_eq!(

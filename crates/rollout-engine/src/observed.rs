@@ -7,9 +7,9 @@
 
 use std::collections::BTreeSet;
 
-use rollout_client::Client;
-use rollout_http::{Clock, Transport};
-use rollout_lenient::Warnings;
+use rbx_web::client::Client;
+use rbx_web::http::{Clock, Transport};
+use rbx_web::lenient::Warnings;
 use rollout_resources::{
     Definition, Observed, Sources, instant_key, observe, scope_values, suggest_label,
 };

@@ -1,6 +1,6 @@
 //! Which calls an apply would make. Pure: no I/O, and file contents are not read.
 
-use rollout_lenient::{Lookup, Reader, Warnings};
+use rbx_web::lenient::{Lookup, Reader, Warnings};
 use serde_json::{Map, Value};
 
 use crate::chunked::{ChunkedCall, ChunkedDef};

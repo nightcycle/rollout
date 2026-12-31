@@ -5,17 +5,17 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use clap::Args;
-use rollout_client::{Client, CookiePolicy, Credentials};
+use rbx_web::client::{Client, CookiePolicy, Credentials};
+use rbx_web::http::{
+    Clock, HttpRequest, HttpResponse, Method, RetryPolicy, Sender, Transport, TransportError,
+};
+use rbx_web::lenient::{Presence, Warnings};
 use rollout_engine::project::StateBackend;
 use rollout_engine::{
     AuthMode, ContextRead, EngineError, Environment, Head, Project, ReadContext, git_head,
     list_items, observed_values, read_context_full, read_sources, read_sources_status,
     select_environment, select_environment_for_head,
 };
-use rollout_http::{
-    Clock, HttpRequest, HttpResponse, Method, RetryPolicy, Sender, Transport, TransportError,
-};
-use rollout_lenient::{Presence, Warnings};
 use rollout_resources::{
     ContextValues, Definition, Observed, PropertyDef, PropertyKind, ReadRef, Sources,
     context_sources, labelling_uses_context, listing_uses_context, observe_property,
@@ -440,11 +440,11 @@ pub(crate) async fn run<T: Transport, C: Clock>(
     let _ = write!(
         err,
         "{}",
-        rollout_http::redact(&String::from_utf8_lossy(&diagnostics), &secrets)
+        rbx_web::http::redact(&String::from_utf8_lossy(&diagnostics), &secrets)
     );
     match outcome {
         Ok(code) => {
-            let safe = rollout_http::redact(&String::from_utf8_lossy(&buffer), &secrets);
+            let safe = rbx_web::http::redact(&String::from_utf8_lossy(&buffer), &secrets);
             if let Err(error) = write!(out, "{safe}") {
                 let _ = writeln!(err, "error: cannot write check report: {error}");
                 return 1;
@@ -452,7 +452,7 @@ pub(crate) async fn run<T: Transport, C: Clock>(
             code
         }
         Err(message) => {
-            let _ = writeln!(err, "error: {}", rollout_http::redact(&message, &secrets));
+            let _ = writeln!(err, "error: {}", rbx_web::http::redact(&message, &secrets));
             1
         }
     }
@@ -508,7 +508,7 @@ async fn check<T: Transport, C: Clock>(
                 .to_owned()
         })?;
     let patches = dir.join("patches");
-    let loaded = rollout_overlay::load_spec(patches.is_dir().then_some(patches.as_path()))
+    let loaded = rollout_web::load_spec(patches.is_dir().then_some(patches.as_path()))
         .map_err(|error| error.to_string())?;
     let all = definitions(&loaded.overlays)?;
     // With `--project`, the project's names are read from it as the other commands read it, with

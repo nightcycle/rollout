@@ -3,7 +3,7 @@
 //! scoring configuration is a POST that names the configuration, and taking it away is a DELETE
 //! that names only the place. Every definition here is built inline.
 
-use rollout_spec::Spec;
+use rbx_web::spec::Spec;
 use serde_json::{Value, json};
 
 use super::*;

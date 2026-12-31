@@ -15,8 +15,8 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use rollout_http::testing::{FakeClock, RoutedTransport};
-use rollout_http::{
+use rbx_web::http::testing::{FakeClock, RoutedTransport};
+use rbx_web::http::{
     Clock, HttpRequest, HttpResponse, Method, RetryPolicy, Sender, Transport, TransportError,
 };
 use rollout_resources::Definition;
@@ -192,12 +192,13 @@ impl Run {
             clock: clock.clone(),
             writes: Arc::new(Mutex::new(self.writes.iter().copied().collect())),
         };
-        let client = rollout_client::Client::new(
-            Arc::new(rollout_spec::Spec::embedded().unwrap()),
+        let client = rbx_web::client::Client::new(
+            Arc::new(rbx_web::spec::Spec::embedded().unwrap()),
             Sender::new(transport, clock.clone(), RetryPolicy::default()),
-            rollout_client::Credentials {
-                api_key: Some(rollout_client::Secret::new(KEY)),
-                cookie: Some(rollout_client::Secret::new(COOKIE)),
+            rbx_web::client::Credentials {
+                api_key: Some(rbx_web::client::Secret::new(KEY)),
+                cookie: Some(rbx_web::client::Secret::new(COOKIE)),
+                ..rollout_web::no_credentials()
             },
         );
         let store = SlowRenewal {

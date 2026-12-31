@@ -1,6 +1,6 @@
 //! The fields inside the members of the maps of a response schema.
 //!
-//! `rollout_spec::response_fields` flattens a response into its fields, and leaves out what the
+//! `rbx_web::spec::response_fields` flattens a response into its fields, and leaves out what the
 //! schema says of a map's values (`additionalProperties`): they have no name to put in a path. A
 //! pointer that names a member of a map by the item's ID (`$id`, "Reading a member of a map" in
 //! `docs/13`), and a list over a map's members (`id: $key`, "A list over a map's members"), have
@@ -10,7 +10,7 @@
 
 use std::collections::BTreeMap;
 
-use rollout_spec::{Spec, Transport};
+use rbx_web::spec::{Spec, Transport};
 use serde_json::Value;
 
 /// How many levels the walk goes down, counted as `response_fields` counts them, so that what is

@@ -125,7 +125,7 @@ fn imported(config: Value) -> ImportResult {
         notes: Vec::new(),
         observed: Vec::new(),
         unbound: Vec::new(),
-        warnings: rollout_lenient::Warnings::new(),
+        warnings: rbx_web::lenient::Warnings::new(),
     }
 }
 

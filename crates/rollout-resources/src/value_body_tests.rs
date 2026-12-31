@@ -2,7 +2,7 @@
 //! with the pointer `/` sends that property's value, by itself, as the whole JSON body. The calls
 //! it builds, what loading rejects, and the contract check over real operations.
 
-use rollout_spec::Spec;
+use rbx_web::spec::Spec;
 use serde_json::{Value, json};
 
 use super::*;

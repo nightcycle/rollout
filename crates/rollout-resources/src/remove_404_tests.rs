@@ -66,7 +66,7 @@ fn removal(definition: &Definition) -> &TargetDef {
 
 #[test]
 fn the_definition_is_valid_against_the_pinned_spec() {
-    let problems = validate(&archived(), &rollout_spec::Spec::embedded().unwrap());
+    let problems = validate(&archived(), &rbx_web::spec::Spec::embedded().unwrap());
     assert!(problems.is_empty(), "{problems:?}");
 }
 
@@ -129,7 +129,7 @@ fn the_contract_says_it_of_a_definition_built_with_the_key_anywhere_else() {
     // Loading refuses the key on a create and on an update target, so the contract's rule is shown
     // on a definition that was not loaded from text.
     let mut definition = archived();
-    let spec = rollout_spec::Spec::embedded().unwrap();
+    let spec = rbx_web::spec::Spec::embedded().unwrap();
     assert!(validate(&definition, &spec).is_empty());
     definition.update[0].1.not_found_is_not_gone = Some("x".to_owned());
     let problems = validate(&definition, &spec);

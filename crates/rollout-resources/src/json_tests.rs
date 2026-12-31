@@ -1,5 +1,5 @@
-use rollout_lenient::Warnings;
-use rollout_spec::{Spec, request_fields, response_fields};
+use rbx_web::lenient::Warnings;
+use rbx_web::spec::{Spec, request_fields, response_fields};
 use serde_json::{Value, json};
 
 use super::*;

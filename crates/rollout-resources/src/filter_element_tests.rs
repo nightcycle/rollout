@@ -2,7 +2,7 @@
 //! and for an element of a list in a body that nothing is written into ("Lists in a body"). The
 //! kinds are written inline over real operations of the embedded spec.
 
-use rollout_spec::Spec;
+use rbx_web::spec::Spec;
 use serde_json::{Value, json};
 
 use super::*;

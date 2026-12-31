@@ -24,12 +24,12 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
-use rollout_client::{Client, Credentials, Secret};
-use rollout_http::testing::{FakeClock, RoutedTransport};
-use rollout_http::{
+use rbx_web::client::{Client, Credentials, Secret};
+use rbx_web::http::testing::{FakeClock, RoutedTransport};
+use rbx_web::http::{
     Body, Clock, HttpRequest, HttpResponse, Method, RetryPolicy, Sender, Transport, TransportError,
 };
-use rollout_spec::Spec;
+use rbx_web::spec::Spec;
 use rollout_state::{
     DataStoreBackend, DataStoreNames, LockRecord, MemoryStore, Revision, State, StateStore,
     StoreError, Versioned,
@@ -131,6 +131,7 @@ fn client_over(routes: &RoutedTransport, writes: &[u64]) -> Client<Timed, FakeCl
         Credentials {
             api_key: Some(Secret::new(KEY)),
             cookie: Some(Secret::new(COOKIE)),
+            ..rollout_web::no_credentials()
         },
     )
 }
@@ -578,6 +579,7 @@ fn backend(store: &DataStore) -> DataStoreBackend<DataStore, FakeClock> {
         Credentials {
             api_key: Some(Secret::new("sk-rollout-fake-round-17")),
             cookie: None,
+            ..rollout_web::no_credentials()
         },
     ));
     DataStoreBackend::new(client, "100", DataStoreNames::default())

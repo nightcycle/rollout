@@ -147,7 +147,7 @@ fn the_experiment_duration_is_fourteen_to_sixty_days_in_seconds() {
 /// The contract says of a definition built another way what loading says of a file.
 #[test]
 fn the_contract_refuses_a_rule_and_an_unset_list_that_do_not_fit_their_property() {
-    let spec = rollout_spec::Spec::embedded().unwrap();
+    let spec = rbx_web::spec::Spec::embedded().unwrap();
     let mut definition = builtin_definition("experiment").unwrap().unwrap();
     for (name, property) in &mut definition.properties {
         match name.as_str() {

@@ -3,7 +3,7 @@
 //! real operations of the embedded spec: the supported languages and the translated names of an
 //! experience.
 
-use rollout_spec::Spec;
+use rbx_web::spec::Spec;
 use serde_json::{Value, json};
 
 use super::*;

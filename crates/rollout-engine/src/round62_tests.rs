@@ -8,8 +8,8 @@
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use rollout_http::testing::RoutedTransport;
-use rollout_http::{Body, HttpRequest, Method};
+use rbx_web::http::testing::RoutedTransport;
+use rbx_web::http::{Body, HttpRequest, Method};
 use rollout_resources::Definition;
 use rollout_state::{FileBinding, MemoryStore, State};
 use serde_json::{Map, Value, json};
@@ -672,7 +672,7 @@ async fn the_media_list_with_images_and_videos_is_still_whole() {
         experience_id: "100",
         parent_id: None,
     };
-    let mut warnings = rollout_lenient::Warnings::new();
+    let mut warnings = rbx_web::lenient::Warnings::new();
     let ctx = read_context_full(&env.client, &definition, None, &context, &mut warnings).await;
     let listing = list_items_noted(&env.client, &definition, &context, &ctx, &mut warnings)
         .await
@@ -696,7 +696,7 @@ async fn a_row_with_no_id_is_reported_as_partial_with_its_description() {
         experience_id: "100",
         parent_id: None,
     };
-    let mut warnings = rollout_lenient::Warnings::new();
+    let mut warnings = rbx_web::lenient::Warnings::new();
     let ctx = read_context_full(&env.client, &definition, None, &context, &mut warnings).await;
     let listing = list_items_noted(&env.client, &definition, &context, &ctx, &mut warnings)
         .await

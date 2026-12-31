@@ -2,7 +2,8 @@
 
 use std::path::{Path, PathBuf};
 
-use rollout_http::testing::{FakeClock, FakeTransport};
+use rbx_web::http::testing::{FakeClock, FakeTransport};
+use rbx_web::http::{HttpRequest, Method, TransportError};
 use serde_json::{Value, json};
 
 use super::*;
@@ -312,7 +313,7 @@ fn cloud_properties_do_not_require_a_cookie_but_all_scopes_are_reported() {
             .out
             .contains("nothing this project sets needs a cookie\n")
     );
-    let builtin = rollout_overlay::builtin().unwrap().len();
+    let builtin = rollout_web::builtin().unwrap().len();
     assert!(result.out.contains(&format!(
         "Overlays ({builtin} built-in, 0 project)\n  all active"
     )));
@@ -525,7 +526,7 @@ fn stale_overlays_are_listed_as_warnings_with_a_success_exit() {
         &no_credentials,
     );
     assert_eq!(result.code, 0, "{}", result.err);
-    let builtin = rollout_overlay::builtin().unwrap().len();
+    let builtin = rollout_web::builtin().unwrap().len();
     assert!(
         result
             .out
@@ -569,6 +570,7 @@ fn json_is_only_the_engine_report_plus_environment_universe_overlays_and_health(
             {"name": "analytics-alert-create-required", "origin": "built-in", "active": true},
             {"name": "asset-create-required", "origin": "built-in", "active": true},
             {"name": "asset-scopes-are-alternatives", "origin": "built-in", "active": true},
+            {"name": "badge-reads-need-no-key", "origin": "built-in", "active": true},
             {"name": "conditional-rule-empty-is-dropped", "origin": "built-in", "active": true},
             {"name": "config-revision-skip-does-not-page", "origin": "built-in", "active": true},
             {"name": "event-create-required", "origin": "built-in", "active": true},
@@ -825,20 +827,6 @@ fn empty_scope_and_cookie_lists_have_explicit_text() {
             .unwrap()
             .contains("nothing this project sets needs a cookie\n")
     );
-}
-
-#[test]
-fn credential_transport_rejects_non_get_without_forwarding() {
-    let transport = FakeTransport::new();
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .build()
-        .unwrap();
-    let request = HttpRequest::new(Method::Post, "https://example.invalid");
-    let error = runtime
-        .block_on(CredentialTransport(transport.clone()).send(&request))
-        .unwrap_err();
-    assert!(error.to_string().contains("only permits GET"));
-    assert!(transport.requests().is_empty());
 }
 
 const WRITE_SECTIONS: &str = "experience:\n  voiceChat: false\n  genre: adventure\n";
@@ -1554,7 +1542,7 @@ fn doctor_does_not_use_the_state_it_reads_the_entry_of_and_never_writes_it() {
 /// the key (`localization-scope-not-offered`).
 #[test]
 fn the_overlays_are_all_active_and_doctor_lists_no_localization_scope_for_a_key() {
-    let loaded = rollout_overlay::load_spec(None).unwrap();
+    let loaded = rollout_web::load_spec(None).unwrap();
     assert!(loaded.applied.iter().all(|applied| !applied.is_stale()));
     let definitions = rollout_resources::builtin().unwrap();
     let mut keyed = Vec::new();

@@ -8,8 +8,8 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
-use rollout_http::testing::RoutedTransport;
-use rollout_http::{HttpRequest, Method};
+use rbx_web::http::testing::RoutedTransport;
+use rbx_web::http::{HttpRequest, Method};
 use rollout_resources::{Definition, PropertyDef, PropertyKind};
 use rollout_state::{MemoryStore, State};
 use serde_json::{Map, Value, json};
@@ -319,7 +319,7 @@ async fn a_dashboard_with_its_document_in_a_file_is_planned_and_applied_as_one_w
         .into_iter()
         .find(|request| request.method == Method::Post)
         .unwrap();
-    let rollout_http::Body::Json(body) = posted.body.unwrap() else {
+    let rbx_web::http::Body::Json(body) = posted.body.unwrap() else {
         panic!("not a JSON body");
     };
     assert_eq!(body["document"], document);

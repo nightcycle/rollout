@@ -2,7 +2,7 @@
 //! each item keeping a field of its group. The definitions here are written inline over the
 //! pinned spec's per-language thumbnail list, not taken from a built-in file.
 
-use rollout_spec::Spec;
+use rbx_web::spec::Spec;
 use serde_json::json;
 
 use super::*;

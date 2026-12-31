@@ -127,7 +127,7 @@ fn check_urls(
     // Every URL is judged before any chunk is sent: by the one judge the client's request uses, which names the host the
     // request would go to and never another part of the URL.
     for entry in &entries {
-        if let Err(refusal) = rollout_client::upload_host(&entry.url) {
+        if let Err(refusal) = rbx_web::client::upload_host(&entry.url) {
             let host = refusal
                 .host
                 .map(|host| format!(" (the host read from it is {host})"))

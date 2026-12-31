@@ -3,7 +3,7 @@
 //! documents written here, and over real operations of the embedded spec through inline
 //! definitions and the built-in ones.
 
-use rollout_spec::Spec;
+use rbx_web::spec::Spec;
 use serde_json::{Value, json};
 
 use super::*;

@@ -2,7 +2,7 @@
 
 use std::path::{Path, PathBuf};
 
-use rollout_http::testing::{FakeClock, FakeTransport};
+use rbx_web::http::testing::{FakeClock, FakeTransport};
 use serde_json::Value;
 
 use crate::run_with_patches;

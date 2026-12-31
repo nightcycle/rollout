@@ -1,6 +1,6 @@
 //! Documentation-only example labels for kinds named by the project.
 
-use rollout_spec::Spec;
+use rbx_web::spec::Spec;
 use serde_json::json;
 
 use super::*;

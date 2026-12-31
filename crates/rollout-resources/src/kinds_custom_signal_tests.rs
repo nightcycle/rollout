@@ -4,8 +4,8 @@
 //! signals, each keeping its configuration's ID and its name, a signal's ID is the two joined, the label
 //! is the project's own, and the configuration and the name are the properties a call names in its path.
 
-use rollout_lenient::Warnings;
-use rollout_spec::Spec;
+use rbx_web::lenient::Warnings;
+use rbx_web::spec::Spec;
 use serde_json::{Value, json};
 
 use super::*;

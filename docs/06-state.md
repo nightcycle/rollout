@@ -75,7 +75,7 @@ Cloud v2 data store entries, which Roblox marks STABLE:
 | Update | `PATCH .../entries/{entry}` |
 | History | `GET .../entries/{entry}:listRevisions` |
 
-Scopes the API key needs: `universe-datastores.objects:read`, `universe-datastores.objects:create` and `universe-datastores.objects:update`. The v1 documentation also lists `universe-datastores.control:create` for the first write to a data store that does not exist yet; whether v2 needs it is untested.
+Scopes the API key needs: `universe-datastores.objects:read`, `universe-datastores.objects:create` and `universe-datastores.objects:update`. Since creator-docs `09adc49` the document also asks for `universe-datastores.control:create` when a create or an update makes the data store, and for `universe-datastores.versions:read` when an entry is read at a revision. Neither was tested with a key that lacks it.
 
 ## Concurrent runs
 

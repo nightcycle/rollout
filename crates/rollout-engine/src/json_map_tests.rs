@@ -6,7 +6,7 @@
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use rollout_http::Method;
+use rbx_web::http::Method;
 use rollout_resources::Definition;
 use rollout_state::State;
 use serde_json::{Map, Value, json};
@@ -62,7 +62,7 @@ fn dir(name: &str) -> PathBuf {
     dir
 }
 
-fn live(client: &RoutedClient, transport: &rollout_http::testing::RoutedTransport, body: Value) {
+fn live(client: &RoutedClient, transport: &rbx_web::http::testing::RoutedTransport, body: Value) {
     let _ = client;
     transport.route_json(Method::Get, "cloud/v2/universes/100", 200, body);
 }

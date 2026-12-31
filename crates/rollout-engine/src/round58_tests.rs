@@ -10,7 +10,7 @@
 
 use std::sync::{Arc, Mutex};
 
-use rollout_http::{HttpResponse, Method};
+use rbx_web::http::{HttpResponse, Method};
 use rollout_state::State;
 use serde_json::{Value, json};
 

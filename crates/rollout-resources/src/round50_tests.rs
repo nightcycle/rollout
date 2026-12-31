@@ -1,8 +1,8 @@
 //! Round 50: `version-at` on a read source ("A read whose version goes backwards" in `docs/13`) and `names-in` read on the
 //! project's side as well as Roblox's ("A name with nothing behind it").
 
-use rollout_lenient::Warnings;
-use rollout_spec::Spec;
+use rbx_web::lenient::Warnings;
+use rbx_web::spec::Spec;
 use serde_json::{Value, json};
 
 use super::*;

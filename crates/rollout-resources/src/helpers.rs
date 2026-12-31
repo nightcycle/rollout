@@ -3,7 +3,7 @@
 use std::borrow::Cow;
 use std::collections::BTreeSet;
 
-use rollout_lenient::{Lookup, Presence, Reader, Warning, Warnings};
+use rbx_web::lenient::{Lookup, Presence, Reader, Warning, Warnings};
 use serde_json::{Map, Value};
 
 use crate::definition::{

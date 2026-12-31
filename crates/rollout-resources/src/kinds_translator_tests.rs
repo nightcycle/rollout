@@ -1,7 +1,7 @@
 //! Tests for the three translator definitions, loaded from their files until they are built-in kinds.
 
-use rollout_lenient::Warnings;
-use rollout_spec::{ParamLocation, Spec};
+use rbx_web::lenient::Warnings;
+use rbx_web::spec::{ParamLocation, Spec};
 use serde_json::{Value, json};
 
 use super::*;

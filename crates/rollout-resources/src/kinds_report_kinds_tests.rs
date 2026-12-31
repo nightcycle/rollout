@@ -3,8 +3,8 @@
 //!
 //! Each is a kind that is only observed, with a list that has no scope. Nothing here has been run against Roblox.
 
-use rollout_lenient::Warnings;
-use rollout_spec::Spec;
+use rbx_web::lenient::Warnings;
+use rbx_web::spec::Spec;
 use serde_json::{Value, json};
 
 use super::*;

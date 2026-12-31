@@ -2,8 +2,8 @@
 //! description: the contract check, the shape, the list's filters over a realistic response, and
 //! the bodies of the calls.
 
-use rollout_lenient::Warnings;
-use rollout_spec::Spec;
+use rbx_web::lenient::Warnings;
+use rbx_web::spec::Spec;
 use serde_json::{Value, json};
 
 use super::*;

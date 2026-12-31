@@ -29,7 +29,7 @@ Three properties of the document shape the design:
 
 **Proposed.**
 
-- The repository holds a snapshot at `spec/openapi.json` and a pin file at `spec/pin.json` with the upstream commit and the date.
+- The [rbx-web library](https://github.com/nightcycle/rbx-web-cli) holds a snapshot and a pin file with the upstream commit and the date, in `crates/rbx-web/spec/`. rollout pins the document by pinning a release of the library.
 - The binary embeds that snapshot, so it works offline.
 - A project can pin its own copy with `rollout spec pull`, which writes `.rollout/spec/openapi.json` and a lock entry. A project-pinned spec replaces the embedded one.
 - `rollout spec status` prints the pinned commit, the newest upstream commit, and how many operations differ.
@@ -54,12 +54,12 @@ Later layers win.
 
 1. The embedded snapshot.
 2. The project's pinned spec, if there is one.
-3. Overlays that ship with rollout: corrections for known document errors.
+3. The built-in overlays: corrections for known document errors. They are in the rbx-web library, in `crates/rbx-web/overlays/`.
 4. The project's overlays, in `patches/*.yml`.
 
 ### Format
 
-An overlay is a YAML file with a header and up to three sections. The full reference is `crates/rollout-overlay/FORMAT.md`.
+An overlay is a YAML file with a header and up to three sections. [The library's page on patch files](https://github.com/nightcycle/rbx-web-cli/blob/main/crates/rbx-web/overlays/README.md) has the rules for the first two. A project's file differs from the ones there in three things, which `rollout-web` sets: it starts with `rollout-patch`, a new operation carries `x-rollout-source`, and it can have a `resources` section.
 
 ```yaml
 rollout-patch:
@@ -99,7 +99,7 @@ Merge Patch was chosen over the OpenAPI Overlay Specification because it needs n
 
 ### Stale patches
 
-A patch that no longer changes anything means upstream has caught up. `rollout patch check` lists every overlay as active or stale and exits 1 if any is stale, so the stale ones can be deleted. The spec watcher will do the same for the overlays that ship with rollout.
+A patch that no longer changes anything means upstream has caught up. `rollout patch check` lists every overlay as active or stale and exits 1 if any is stale, so the stale ones can be deleted. The library's own checks do the same for the built-in ones.
 
 ### Source ranking
 

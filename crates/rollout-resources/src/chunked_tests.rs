@@ -3,7 +3,7 @@
 //! chunk plan, the start body and the body that records a chunk). Every definition is the built-in asset with one thing
 //! changed, over the embedded spec.
 
-use rollout_spec::{Method, Spec};
+use rbx_web::spec::{Method, Spec};
 use serde_json::{Map, Value, json};
 
 use super::*;

@@ -6,7 +6,7 @@
 //!
 //! Every client is over a `RoutedTransport` with a `FakeClock` and every store is a memory store.
 
-use rollout_http::{Body, Method};
+use rbx_web::http::{Body, Method};
 use serde_json::{Value, json};
 
 use crate::apply::Outcome;

@@ -16,8 +16,8 @@
 
 use std::path::Path;
 
-use rollout_http::testing::RoutedTransport;
-use rollout_http::{Body, HttpRequest, Method};
+use rbx_web::http::testing::RoutedTransport;
+use rbx_web::http::{Body, HttpRequest, Method};
 use rollout_resources::Definition;
 use rollout_state::{MemoryStore, State};
 use serde_json::{Map, Value, json};
@@ -859,7 +859,7 @@ async fn one_id_that_two_groups_make_fails_the_list_and_two_ids_do_not() {
                 parent_id: Some("100"),
             },
             &Default::default(),
-            &mut rollout_lenient::Warnings::new(),
+            &mut rbx_web::lenient::Warnings::new(),
         )
         .await
     };

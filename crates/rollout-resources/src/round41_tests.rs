@@ -2,7 +2,7 @@
 //! `held-when-changed`, `when-left-out`, and `translate`'s `called` and `publishes`. Nothing here has been run against
 //! Roblox.
 
-use rollout_spec::Spec;
+use rbx_web::spec::Spec;
 use serde_json::{Value, json};
 
 use super::*;

@@ -12,8 +12,8 @@
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use rollout_http::testing::RoutedTransport;
-use rollout_http::{HttpRequest, Method};
+use rbx_web::http::testing::RoutedTransport;
+use rbx_web::http::{HttpRequest, Method};
 use rollout_resources::{Definition, Observed};
 use rollout_state::{MemoryStore, State};
 use serde_json::{Map, Value, json};
@@ -273,7 +273,7 @@ async fn each_status_is_listed_with_its_own_query_and_the_creator_created_kind_i
             experience_id: "100",
             parent_id: None,
         };
-        let mut warnings = rollout_lenient::Warnings::new();
+        let mut warnings = rbx_web::lenient::Warnings::new();
         let read = list_read(
             &env.client,
             &definition,
@@ -1009,14 +1009,14 @@ async fn a_kind_that_is_observed_but_not_on_request_may_be_named_and_is_read_as_
 async fn media_read(
     env: &Env,
     body: Value,
-) -> (crate::reader::ListRead, rollout_lenient::Warnings) {
+) -> (crate::reader::ListRead, rbx_web::lenient::Warnings) {
     env.media(200, body);
     let definition = definition("videoThumbnail");
     let context = ReadContext {
         experience_id: "100",
         parent_id: None,
     };
-    let mut warnings = rollout_lenient::Warnings::new();
+    let mut warnings = rbx_web::lenient::Warnings::new();
     let read = list_read(
         &env.client,
         &definition,
@@ -1074,7 +1074,7 @@ async fn a_video_with_no_video_id_is_a_warning_and_the_read_is_not_whole() {
 async fn group_events_read(
     env: &Env,
     events: Value,
-) -> (crate::reader::ListRead, rollout_lenient::Warnings) {
+) -> (crate::reader::ListRead, rbx_web::lenient::Warnings) {
     env.transport.route_json(
         Method::Get,
         "/universes/100/game-events",
@@ -1086,7 +1086,7 @@ async fn group_events_read(
         experience_id: "100",
         parent_id: None,
     };
-    let mut warnings = rollout_lenient::Warnings::new();
+    let mut warnings = rbx_web::lenient::Warnings::new();
     let read = list_read(
         &env.client,
         &definition,

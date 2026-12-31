@@ -2,6 +2,7 @@
 
 use std::{collections::BTreeMap, fs, io, path::Path};
 
+use rbx_web::spec::Spec;
 use rollout_engine::{
     doctor::{CookieProperty, CookieWrite, cookie_properties, cookie_writes},
     project::{leaves_for, set_path},
@@ -9,7 +10,6 @@ use rollout_engine::{
 use rollout_resources::{
     Definition, Money, PropertyDef, PropertyKind, RemoveDef, filtered_by_list, written_together,
 };
-use rollout_spec::Spec;
 use serde_json::{Map, Value, json};
 
 use crate::{TaskOutput, coverage, validation};

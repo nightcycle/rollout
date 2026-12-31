@@ -16,12 +16,12 @@ use std::collections::{BTreeMap, VecDeque};
 use std::path::Path;
 use std::sync::{Arc, Mutex, OnceLock};
 
-use rollout_client::{Client, Credentials, Secret};
-use rollout_http::testing::FakeClock;
-use rollout_http::{
+use rbx_web::client::{Client, Credentials, Secret};
+use rbx_web::http::testing::FakeClock;
+use rbx_web::http::{
     Body, HttpRequest, HttpResponse, Method, RetryPolicy, Sender, Transport, TransportError,
 };
-use rollout_spec::Spec;
+use rbx_web::spec::Spec;
 use rollout_state::{DataStoreBackend, DataStoreNames, State, StateStore};
 use serde_json::{Value, json};
 
@@ -178,6 +178,7 @@ fn backend(store: &DataStore) -> DataStoreBackend<DataStore, FakeClock> {
         Credentials {
             api_key: Some(Secret::new("sk-rollout-fake-round-16")),
             cookie: None,
+            ..rollout_web::no_credentials()
         },
     ));
     DataStoreBackend::new(client, "100", DataStoreNames::default())

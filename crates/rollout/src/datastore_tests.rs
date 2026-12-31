@@ -3,9 +3,9 @@
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::{Arc, Mutex};
 
-use rollout_client::{Client, Credentials, Secret};
-use rollout_http::testing::FakeClock;
-use rollout_http::{
+use rbx_web::client::{Client, Credentials, Secret};
+use rbx_web::http::testing::FakeClock;
+use rbx_web::http::{
     Body, HttpRequest, HttpResponse, Method, RetryPolicy, Sender, Transport, TransportError,
 };
 use rollout_state::{
@@ -1668,11 +1668,12 @@ fn datastore_import_stops_under_the_lock_when_the_state_moved_and_writes_nothing
 
 fn remote_backend(t: &FakeDataStore) -> DataStoreBackend<FakeDataStore, FakeClock> {
     let client = Arc::new(Client::new(
-        Arc::new(rollout_spec::Spec::embedded().unwrap()),
+        Arc::new(rbx_web::spec::Spec::embedded().unwrap()),
         Sender::new(t.clone(), FakeClock::new(), RetryPolicy::default()),
         Credentials {
             api_key: Some(Secret::new(KEY)),
             cookie: None,
+            ..rollout_web::no_credentials()
         },
     ));
     DataStoreBackend::new(client, "100", DataStoreNames::default())
@@ -1880,7 +1881,7 @@ fn doctor_adds_exactly_the_state_operations_and_spec_scopes_only_for_datastore()
     assert!(a.get("state").is_none());
     assert_eq!(b["state"], "data store");
     let added = &b["operations"].as_array().unwrap()[a["operations"].as_array().unwrap().len()..];
-    let spec = rollout_spec::Spec::embedded().unwrap();
+    let spec = rbx_web::spec::Spec::embedded().unwrap();
     let mut scopes = std::collections::BTreeSet::new();
     assert_eq!(added.len(), 5);
     for (item, id) in added.iter().zip(rollout_state::DATA_STORE_OPERATIONS) {
@@ -1903,7 +1904,11 @@ fn doctor_adds_exactly_the_state_operations_and_spec_scopes_only_for_datastore()
             "universe-datastores.objects:create",
             "universe-datastores.objects:update",
             "universe-datastores.objects:delete",
-            "universe-datastores.versions:list"
+            "universe-datastores.versions:list",
+            // Roblox asks for these two only when the call makes the data store, or reads the
+            // entry at a revision.
+            "universe-datastores.control:create",
+            "universe-datastores.versions:read"
         ]
         .into_iter()
         .map(str::to_owned)

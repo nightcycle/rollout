@@ -4,7 +4,7 @@
 //! The definition is written inline over the pinned spec's advertising operations: it is a
 //! stand-in for any kind whose create or whose properties commit money, not a built-in kind.
 
-use rollout_spec::Spec;
+use rbx_web::spec::Spec;
 use serde_json::{Value, json};
 
 use super::*;

@@ -3,9 +3,9 @@
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
+use rbx_web::http::testing::FakeClock;
+use rbx_web::http::{HttpRequest, HttpResponse, Method, Transport, TransportError};
 use rollout_engine::FoundBy;
-use rollout_http::testing::FakeClock;
-use rollout_http::{HttpRequest, HttpResponse, Method, Transport, TransportError};
 use rollout_state::{FileStore, State, StateStore};
 use serde_json::{Value, json};
 
@@ -891,7 +891,7 @@ fn context_reading(
             &project,
             environment,
             &lookup,
-            rollout_client::Credentials::from_lookup(lookup),
+            rollout_web::credentials(lookup),
             router.clone(),
             FakeClock::new(),
             &mut err,

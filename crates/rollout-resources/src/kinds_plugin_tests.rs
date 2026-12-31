@@ -3,8 +3,8 @@
 //! Plugins are adopted by ID, without an experience parent or a documented inventory. As for
 //! assets, list and suggested-label tests do not apply: the project supplies the label.
 
-use rollout_lenient::Warnings;
-use rollout_spec::{AuthSet, ParamLocation, Spec};
+use rbx_web::lenient::Warnings;
+use rbx_web::spec::{AuthSet, ParamLocation, Spec};
 use serde_json::{Value, json};
 
 use super::*;

@@ -5,7 +5,8 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use clap::Args;
-use rollout_client::{Client, CookiePolicy, Credentials};
+use rbx_web::client::{Client, CookiePolicy, Credentials, StatusOnly};
+use rbx_web::http::{Clock, RetryPolicy, Sender, Transport};
 use rollout_engine::doctor::{
     AuthNeed, Check, CookieProperty, CookieWrite, CredentialReport, DoctorReport, OperationUse,
     check_credentials, check_state_store, cookie_properties, cookie_writes, operations_used,
@@ -13,12 +14,9 @@ use rollout_engine::doctor::{
 };
 use rollout_engine::project::StateBackend;
 use rollout_engine::{AuthMode, Head, git_head, select_environment, select_environment_for_head};
-use rollout_http::{
-    Clock, HttpRequest, HttpResponse, Method, RetryPolicy, Sender, Transport, TransportError,
-};
-use rollout_overlay::Origin;
 use rollout_resources::Definition;
 use rollout_state::DataStoreNames;
+use rollout_web::Origin;
 use serde_json::{Value, json};
 
 use crate::context::{definitions, emptied_sections, read_project, resolve_fragments};
@@ -295,7 +293,7 @@ async fn diagnose<T: Transport, C: Clock>(
     };
 
     let patches = args.project.join("patches");
-    let loaded = rollout_overlay::load_spec(patches.is_dir().then_some(patches.as_path()))
+    let loaded = rollout_web::load_spec(patches.is_dir().then_some(patches.as_path()))
         .map_err(|error| error.to_string())?;
     let definitions = definitions(&loaded.overlays)?;
     let overlays = overlay_statuses(&loaded)?;
@@ -358,7 +356,9 @@ async fn diagnose<T: Transport, C: Clock>(
     let (credential_report, state_store) = match (args.offline, universe.as_deref()) {
         (false, Some(universe)) => {
             let sender = Sender::new(
-                CredentialTransport(transport),
+                // The status alone, so nothing can show whose credential it is. It also drops the headers, and
+                // so the CSRF handshake, which would be one more request than doctor promises.
+                StatusOnly(transport),
                 clock,
                 RetryPolicy {
                     max_attempts: 1,
@@ -418,45 +418,6 @@ async fn diagnose<T: Transport, C: Clock>(
         nothing_checked,
         no_key,
     })
-}
-
-/// Credential checks use only the response status. Discard response bodies and
-/// transport error details so even an error cannot expose an authenticated user's
-/// identity or an echoed credential. Discarding headers also prevents the sender's
-/// CSRF handshake, which otherwise retries independently of `max_attempts`.
-struct CredentialTransport<T>(T);
-
-impl<T: Transport> Transport for CredentialTransport<T> {
-    /// A wrapper answers for the transport it wraps: it does not make a request any shorter.
-    fn request_limit(&self) -> std::time::Duration {
-        self.0.request_limit()
-    }
-
-    async fn send(&self, request: &HttpRequest) -> Result<HttpResponse, TransportError> {
-        if request.method != Method::Get {
-            return Err(TransportError::Other(
-                "doctor only permits GET requests".to_owned(),
-            ));
-        }
-        let response = self.0.send(request).await.map_err(|error| match error {
-            TransportError::Timeout => TransportError::Timeout,
-            TransportError::Connect(_) => {
-                TransportError::Connect("credential check could not connect".to_owned())
-            }
-            TransportError::Other(_) => {
-                TransportError::Other("credential check could not be sent".to_owned())
-            }
-        })?;
-        Ok(HttpResponse {
-            status: response.status,
-            headers: vec![("content-type".to_owned(), "application/json".to_owned())],
-            body: if response.is_success() {
-                b"{}".to_vec()
-            } else {
-                br#"{"message":"credential check failed"}"#.to_vec()
-            },
-        })
-    }
 }
 
 fn print_json(report: &Report, out: &mut dyn Write) -> std::io::Result<()> {

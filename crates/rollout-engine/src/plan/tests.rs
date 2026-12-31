@@ -325,7 +325,7 @@ properties:
 async fn plan_with_missing_cookie(forbidden_by_project: bool) -> (Plan, usize) {
     let (client, transport) = crate::testing::routed_client_without_cookie(forbidden_by_project);
     transport.route_json(
-        rollout_http::Method::Get,
+        rbx_web::http::Method::Get,
         "cloud/v2/universes/100",
         200,
         json!({"visibility": "PRIVATE", "voiceChatEnabled": false}),
@@ -349,7 +349,7 @@ async fn plan_with_missing_cookie(forbidden_by_project: bool) -> (Plan, usize) {
     let writes = transport
         .requests()
         .iter()
-        .filter(|r| r.method != rollout_http::Method::Get)
+        .filter(|r| r.method != rbx_web::http::Method::Get)
         .count();
     (planned, writes)
 }
@@ -386,7 +386,7 @@ async fn plan_notes_a_cookie_only_change_when_the_project_is_key_only() {
 async fn plan_adds_no_note_when_a_cookie_is_available() {
     let (client, transport) = crate::testing::routed_client();
     transport.route_json(
-        rollout_http::Method::Get,
+        rbx_web::http::Method::Get,
         "cloud/v2/universes/100",
         200,
         json!({"visibility": "PRIVATE", "voiceChatEnabled": false}),

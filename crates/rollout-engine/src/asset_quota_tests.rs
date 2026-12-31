@@ -12,8 +12,8 @@
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use rollout_http::testing::RoutedTransport;
-use rollout_http::{HttpRequest, Method};
+use rbx_web::http::testing::RoutedTransport;
+use rbx_web::http::{HttpRequest, Method};
 use rollout_resources::{Definition, Observed};
 use rollout_state::State;
 use serde_json::{Map, Value, json};
@@ -724,7 +724,7 @@ async fn import_that_does_not_ask_lets_go_of_the_bindings_and_reads_nothing_for_
 #[test]
 fn the_report_adds_no_read_scope_to_the_list_doctor_gives() {
     use crate::doctor::{operations_used, scopes_needed};
-    let spec = rollout_spec::Spec::embedded().unwrap();
+    let spec = rbx_web::spec::Spec::embedded().unwrap();
     let all = rollout_resources::builtin().unwrap();
     let without: Vec<Definition> = all
         .iter()

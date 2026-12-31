@@ -11,8 +11,8 @@
 
 use std::path::Path;
 
-use rollout_http::testing::RoutedTransport;
-use rollout_http::{Body, HttpRequest, HttpResponse, Method, Transport, TransportError};
+use rbx_web::http::testing::RoutedTransport;
+use rbx_web::http::{Body, HttpRequest, HttpResponse, Method, Transport, TransportError};
 use rollout_resources::Definition;
 use rollout_state::{MemoryStore, State};
 use serde_json::{Map, Value, json};
@@ -1713,7 +1713,7 @@ async fn a_budget_cut_is_sent_and_confirmed_when_the_schedule_change_beside_it_i
         RefusesTheSchedule {
             inner: env.transport.clone(),
         },
-        rollout_client::CookiePolicy::Allow,
+        rbx_web::client::CookiePolicy::Allow,
     );
     let definitions = [campaign_kind()];
     let project = project(wanted);

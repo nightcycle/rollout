@@ -5,8 +5,8 @@
 //! The definitions are written inline over the pinned spec's advertising operations: they stand
 //! in for any kind with a list of IDs that Roblox types as text, and YAML would read as numbers.
 
-use rollout_lenient::Warnings;
-use rollout_spec::Spec;
+use rbx_web::lenient::Warnings;
+use rbx_web::spec::Spec;
 use serde_json::{Value, json};
 
 use super::*;

@@ -6,7 +6,7 @@
 //! stand-in for any kind that is created active and wants a pause straight after. Nothing here is
 //! run against Roblox.
 
-use rollout_spec::Spec;
+use rbx_web::spec::Spec;
 use serde_json::json;
 
 use super::*;

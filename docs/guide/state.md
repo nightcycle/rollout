@@ -41,7 +41,7 @@ When Roblox refuses the key, Roblox's own answer comes first, then:
 Roblox refused the API key for this project's data store: grant the key read and write on the experience's data stores, or add `state: local` to rollout.yml to keep state in the project folder.
 ```
 
-`rollout doctor --env production` lists the scopes from the pinned spec, including the data store scopes for a project that keeps state in a data store: `universe-datastores.objects:read`, `:create`, `:update`, `:delete`, and `universe-datastores.versions:list`. The delete permission is for releasing the lock. Doctor also reads the state entry with the key, and reports the answer among the credentials, as it reports the key and the cookie:
+`rollout doctor --env production` lists the scopes from the pinned spec, including the data store scopes for a project that keeps state in a data store: `universe-datastores.objects:read`, `:create`, `:update`, `:delete`, `universe-datastores.versions:list` and `:read`, and `universe-datastores.control:create`. The delete permission is for releasing the lock. Roblox asks for `universe-datastores.control:create` when the first save makes the data store, and for `universe-datastores.versions:read` when an earlier version of the state is read. Doctor also reads the state entry with the key, and reports the answer among the credentials, as it reports the key and the cookie:
 
 ```
 Credentials

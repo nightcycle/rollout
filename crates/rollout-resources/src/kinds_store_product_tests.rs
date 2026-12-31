@@ -9,8 +9,8 @@
 
 use std::collections::BTreeSet;
 
-use rollout_lenient::Warnings;
-use rollout_spec::{AuthSet, ParamLocation, Period, RateLimit, Spec};
+use rbx_web::lenient::Warnings;
+use rbx_web::spec::{AuthSet, ParamLocation, Period, RateLimit, Spec};
 use serde_json::{Value, json};
 
 use super::*;
@@ -271,7 +271,7 @@ fn it_has_no_create_because_roblox_answers_one_with_a_resource_path() {
     // The create's answer is the product, whose only name for itself is `path`.
     let spec = Spec::embedded().unwrap();
     let transport = &spec.operation(CREATE).unwrap().transports[0];
-    let fields = rollout_spec::response_fields(&spec, transport);
+    let fields = rbx_web::spec::response_fields(&spec, transport);
     assert!(fields.contains_key("/path"));
     assert!(!fields.keys().any(|pointer| pointer.to_lowercase() == "/id"));
     let schema = product_schema(&spec, CREATE, false);
@@ -350,7 +350,7 @@ fn removing_a_product_from_the_project_unpublishes_it() {
     assert!(
         spec.operations()
             .filter(|op| op.path.contains("creator-store-products"))
-            .all(|op| op.method != rollout_spec::Method::Delete)
+            .all(|op| op.method != rbx_web::spec::Method::Delete)
     );
 }
 

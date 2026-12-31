@@ -28,25 +28,47 @@ Each layer only knows the one below it. The engine never builds a URL, and the c
 
 ## Crates
 
-One Cargo workspace. The repository currently holds a single `rollout` package (Rust, edition 2024); milestone M0 splits it into these crates.
+One Cargo workspace, on top of a library with a repository of its own.
+
+**[`rbx-web`](https://github.com/nightcycle/rbx-web-cli)** is everything about Roblox's web APIs that has nothing to do with projects. It was rollout's until 0.11.1. Its modules:
+
+| Module | Job |
+|---|---|
+| `rbx_web::spec` | Loads the spec, indexes operations, and diffs two specs. |
+| `rbx_web::overlay` | Applies patches to the spec, and holds the built-in ones. |
+| `rbx_web::lenient` | Reads JSON one property at a time, with warnings instead of failures. Also decodes error bodies of unknown shape. |
+| `rbx_web::http` | Sends one request: rate limits, retries, the CSRF handshake, and secret redaction. Knows nothing about the spec. |
+| `rbx_web::client` | Calls an operation by ID with JSON parameters. Chooses the transport and the credential, builds the request, and hands it to `http`. |
+
+`rbx-web-cli`, in the same repository, is the command `rbx-web`. `rollout api` is its `api` command, with rollout's credentials and patches.
+
+rollout's own crates:
 
 | Crate | Job |
 |---|---|
-| `rollout-spec` | Loads the spec, applies overlays, indexes operations, and diffs two specs. |
-| `rollout-lenient` | Reads JSON one property at a time, with warnings instead of failures. Also decodes error bodies of unknown shape. |
-| `rollout-http` | Sends one request: rate limits, retries, the CSRF handshake, and secret redaction. Knows nothing about the spec. |
-| `rollout-client` | Calls an operation by ID with JSON parameters. Chooses the transport and the credential, builds the request, and hands it to `rollout-http`. Later: uploads and long-running operations. |
+| `rollout-web` | What is rollout's own about calling Roblox: the names of its credentials, and the form of its patch files. |
 | `rollout-resources` | Loads resource definitions and turns a resource into reads and writes. |
 | `rollout-state` | The state format and its backends: a Roblox data store, and a local file for tests. |
 | `rollout-engine` | Loads a project, builds the plan, applies it, and imports. |
 | `rollout` | The command-line binary. |
-| `xtask` | Developer tools: the coverage table generator, the spec diff used by the watcher, and the live probe runner. |
+| `xtask` | Developer tools: the contract check, the generators of the coverage table, the reference and the schema, and the report the watcher uses. |
+
+### Working on the library
+
+`Cargo.toml` names a tag of the library's repository. To try a change to it before it is released, run cargo with the checkout in place of the tag:
+
+```
+cargo --config 'patch."https://github.com/nightcycle/rbx-web-cli".rbx-web.path="../rbx-web-cli/crates/rbx-web"' \
+      --config 'patch."https://github.com/nightcycle/rbx-web-cli".rbx-web-cli.path="../rbx-web-cli/crates/rbx-web-cli"' test --workspace
+```
+
+This changes `Cargo.lock`; do not commit that. To take a release, change both tags in `Cargo.toml`, then run `cargo xtask contract` and the tests.
 
 ## Where the forgiveness lives
 
 Mantle deserialized every response into a Rust struct. One missing field failed the whole call. rollout avoids that at three points:
 
-1. **`rollout-client` returns `serde_json::Value`.** There are no response structs at the API boundary.
+1. **`rbx_web::client` returns `serde_json::Value`.** There are no response structs at the API boundary.
 2. **`rollout-resources` extracts properties one at a time.** A missing or mistyped field makes that one property unknown and records a warning.
 3. **`rollout-engine` treats unknown as "do not touch".** A property whose live value is unknown is left out of the plan and reported.
 

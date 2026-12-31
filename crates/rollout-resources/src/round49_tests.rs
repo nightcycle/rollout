@@ -2,7 +2,7 @@
 //! the two keys that let a definition say what Roblox does with a rule that has no tokens (seen live on 2026-12-04: it is
 //! dropped, and its name stays in the order).
 
-use rollout_lenient::Warnings;
+use rbx_web::lenient::Warnings;
 use serde_json::{Value, json};
 
 use super::*;

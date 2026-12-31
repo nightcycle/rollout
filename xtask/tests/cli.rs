@@ -318,7 +318,7 @@ fn differences_succeed_in_both_formats_and_unreadable_or_invalid_files_exit_two(
 #[test]
 fn spec_report_prints_one_json_object_and_errors_use_stderr_and_exit_two() {
     let fixtures = WatcherFixtures::new().unwrap();
-    let mut spec = rollout_spec::Spec::embedded().unwrap();
+    let mut spec = rbx_web::spec::Spec::embedded().unwrap();
     std::fs::write(fixtures.0.join("old.json"), spec.document().to_string()).unwrap();
     spec.apply_patch(&serde_json::json!({"paths": {"/test": {"get": {}}}}))
         .unwrap();
@@ -374,55 +374,6 @@ fn spec_report_prints_one_json_object_and_errors_use_stderr_and_exit_two() {
     }
 }
 
-#[test]
-fn spec_pin_uses_default_directory_and_invalid_input_exits_two_without_writing() {
-    let fixtures = WatcherFixtures::new().unwrap();
-    std::fs::create_dir(fixtures.0.join("spec")).unwrap();
-    let pin_path = fixtures.0.join("spec/pin.json");
-    let snapshot_path = fixtures.0.join("spec/openapi.json");
-    std::fs::write(&pin_path, r#"{"source":"preserved"}"#).unwrap();
-    let snapshot = b"{\"servers\":[{\"url\":\"https://apis.roblox.com\"}],\"paths\":{\"/test\":{\"get\":{}}}}\r\n";
-    std::fs::write(fixtures.0.join("new.json"), snapshot).unwrap();
-    let arguments = [
-        "spec-pin",
-        "new.json",
-        "--commit",
-        "a1b2c3d",
-        "--committed-at",
-        "2026-12-01T12:34:56Z",
-        "--fetched-at",
-        "2026-12-01",
-    ];
-    let output = fixtures.command().args(arguments).output().unwrap();
-    assert_eq!(output.status.code(), Some(0));
-    assert!(output.stderr.is_empty());
-    assert_eq!(String::from_utf8(output.stdout).unwrap().lines().count(), 1);
-    assert_eq!(std::fs::read(&snapshot_path).unwrap(), snapshot);
-    let pin = std::fs::read(&pin_path).unwrap();
-    for invalid in ["{", r#"{"paths":{}}"#] {
-        std::fs::write(fixtures.0.join("new.json"), invalid).unwrap();
-        let output = fixtures.command().args(arguments).output().unwrap();
-        assert_eq!(output.status.code(), Some(2));
-        assert!(output.stdout.is_empty());
-        assert!(!output.stderr.is_empty());
-        assert_eq!(std::fs::read(&snapshot_path).unwrap(), snapshot);
-        assert_eq!(std::fs::read(&pin_path).unwrap(), pin);
-    }
-    // A missing pin must fail even with a valid snapshot.
-    std::fs::write(fixtures.0.join("new.json"), snapshot).unwrap();
-    std::fs::remove_file(&pin_path).unwrap();
-    let output = fixtures.command().args(arguments).output().unwrap();
-    assert_eq!(output.status.code(), Some(2));
-    assert!(output.stdout.is_empty());
-    assert!(
-        String::from_utf8(output.stderr)
-            .unwrap()
-            .contains("Could not read")
-    );
-    assert!(!pin_path.exists());
-    assert_eq!(std::fs::read(snapshot_path).unwrap(), snapshot);
-}
-
 fn builtin_count() -> usize {
     rollout_resources::builtin().map_or(0, |all| all.len())
 }
@@ -456,8 +407,8 @@ fn contract_pinned_spec_succeeds_in_both_formats_from_an_unrelated_directory() {
 #[test]
 fn contract_field_removal_exits_one_and_resource_overlay_repairs_it() {
     let fixtures = WatcherFixtures::new().unwrap();
-    let mut spec = rollout_spec::Spec::embedded().unwrap();
-    spec.apply_patch(&serde_json::json!({"components": {"schemas": {"Universe": {"properties": {"displayName": null}}}}})).unwrap();
+    let mut spec = rbx_web::spec::Spec::embedded().unwrap();
+    spec.apply_patch(&serde_json::json!({"components": {"schemas": {"OpenCloudUniversesService.Universe": {"properties": {"displayName": null}}}}})).unwrap();
     std::fs::write(fixtures.0.join("new.json"), spec.document().to_string()).unwrap();
     for format in ["text", "json"] {
         let output = fixtures
@@ -509,7 +460,7 @@ fn contract_field_removal_exits_one_and_resource_overlay_repairs_it() {
 #[test]
 fn contract_failed_overlay_exits_one_and_still_reports_the_definition_problem() {
     let fixtures = WatcherFixtures::new().unwrap();
-    let spec = rollout_spec::Spec::embedded().unwrap();
+    let spec = rbx_web::spec::Spec::embedded().unwrap();
     let mut document = spec.document().clone();
     for transport in &spec
         .operation("GET develop/v1/universes/{universeId}/places")

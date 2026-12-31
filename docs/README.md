@@ -13,7 +13,7 @@ This folder is the plan for building rollout. Nothing in it is implemented yet.
 | [05-resources.md](05-resources.md) | Resource definitions, the three grades of read, and the read-before-write rule. |
 | [06-state.md](06-state.md) | State stored in a Roblox data store. |
 | [07-project-and-cli.md](07-project-and-cli.md) | The project file and the commands. |
-| [08-spec-watcher.md](08-spec-watcher.md) | The job that detects when Roblox's document changes and opens an issue. |
+| [08-spec-watcher.md](08-spec-watcher.md) | The job that detects when Roblox's document changes in a way that breaks rollout, and opens an issue. |
 | [09-verification.md](09-verification.md) | How the README coverage table is produced, checked and tested. |
 | [10-roadmap.md](10-roadmap.md) | Milestones, tasks and acceptance criteria, in build order. |
 | [11-decisions.md](11-decisions.md) | What has been decided, what is only proposed, and what is still open. |

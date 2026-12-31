@@ -4,7 +4,7 @@
 //! Roblox has. A scoring configuration's custom signal weights are one: the update cannot leave the
 //! map out, and the weights are the signals' own. Every definition here is built inline.
 
-use rollout_spec::Spec;
+use rbx_web::spec::Spec;
 use serde_json::json;
 
 use super::*;

@@ -5,9 +5,9 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
-use rollout_client::{CallOptions, Client, ClientError};
-use rollout_http::{Clock, Transport};
-use rollout_lenient::Warnings;
+use rbx_web::client::{CallOptions, Client, ClientError};
+use rbx_web::http::{Clock, Transport};
+use rbx_web::lenient::Warnings;
 use rollout_resources::{
     AbsenceDoubt, AsList, ContextValues, Definition, Difference, Observed, ParamContext,
     PropertyDef, PropertyKind, Sources, add_only_extra, compare, create_params_unset,
@@ -2967,7 +2967,7 @@ fn could_not_tell(what: &str, reason: &str) -> String {
 /// Says once for the kind, in a warning, that its list is not whole: its response lacked a list of items there, or
 /// the read stopped short (a full page, an offset not proven against its total).
 fn warn_of_doubt_once(
-    warning: rollout_lenient::Warning,
+    warning: rbx_web::lenient::Warning,
     listed: &mut Option<Listed>,
     warnings: &mut Warnings,
 ) {
@@ -2980,8 +2980,8 @@ fn warn_of_doubt_once(
 }
 
 /// What a plan warns when a list was read in part and not whole: the kind and why.
-fn partial_warning(definition: &Definition, why: &str) -> rollout_lenient::Warning {
-    rollout_lenient::Warning {
+fn partial_warning(definition: &Definition, why: &str) -> rbx_web::lenient::Warning {
+    rbx_web::lenient::Warning {
         context: format!("list {}", definition.kind),
         pointer: String::new(),
         expected: "the whole list".to_owned(),
@@ -2999,7 +2999,7 @@ fn partial_reason(why: &str) -> String {
 fn doubt_of_list(
     definition: &Definition,
     listed: &Option<Listed>,
-) -> Option<(rollout_lenient::Warning, String)> {
+) -> Option<(rbx_web::lenient::Warning, String)> {
     let listed = listed.as_ref()?;
     if let Some(gap) = &listed.gap {
         return Some((gap_warning(definition, gap), gap_reason(gap)));
@@ -5292,8 +5292,8 @@ fn unlisted_reason(definition: &Definition, listed: &Option<Listed>, id: &str) -
 }
 
 /// What a plan warns when the response of a list lacked its list of items: which field, and where.
-fn gap_warning(definition: &Definition, gap: &Gap) -> rollout_lenient::Warning {
-    rollout_lenient::Warning {
+fn gap_warning(definition: &Definition, gap: &Gap) -> rbx_web::lenient::Warning {
+    rbx_web::lenient::Warning {
         context: format!("list {}", definition.kind),
         pointer: gap.pointer.clone(),
         expected: "the list of items".to_owned(),

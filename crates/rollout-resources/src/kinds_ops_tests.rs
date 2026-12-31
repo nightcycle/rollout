@@ -2,8 +2,8 @@
 
 use std::collections::BTreeSet;
 
-use rollout_lenient::Warnings;
-use rollout_spec::Spec;
+use rbx_web::lenient::Warnings;
+use rbx_web::spec::Spec;
 use serde_json::{Value, json};
 
 use super::*;
@@ -390,20 +390,20 @@ fn alert_whole_values_have_matching_read_and_write_shapes() {
                 .collect::<std::collections::BTreeMap<_, _>>()
         };
         let expected = subtree(
-            rollout_spec::response_fields(&spec, &read.transports[0]),
+            rbx_web::spec::response_fields(&spec, &read.transports[0]),
             "/[]",
         );
         assert_eq!(expected.get(&pointer).map(String::as_str), Some(kind));
         for transport in &read.transports {
             assert_eq!(
-                subtree(rollout_spec::response_fields(&spec, transport), "/[]"),
+                subtree(rbx_web::spec::response_fields(&spec, transport), "/[]"),
                 expected
             );
         }
         for target in [definition.create.as_ref().unwrap(), &definition.update[0].1] {
             for transport in &spec.operation(&target.op).unwrap().transports {
                 assert_eq!(
-                    subtree(rollout_spec::request_fields(&spec, transport), ""),
+                    subtree(rbx_web::spec::request_fields(&spec, transport), ""),
                     expected
                 );
             }
@@ -684,7 +684,7 @@ fn rule_create_cannot_recover_an_id_from_order() {
     let operation = spec
         .operation("POST apis/log-attribute-http-service/v1/universe-regexes")
         .unwrap();
-    let fields = rollout_spec::response_fields(&spec, &operation.transports[0]);
+    let fields = rbx_web::spec::response_fields(&spec, &operation.transports[0]);
     assert_eq!(
         fields.get("/order").map(String::as_str),
         Some("integer(int32)")

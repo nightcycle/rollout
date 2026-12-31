@@ -2,7 +2,7 @@
 //! in `docs/13`). The paths before it already shape the body right; these tests hand it a wrong body through the test-only
 //! seam (`apply::seam`), which changes the call just before the guard, and show that nothing is sent.
 
-use rollout_http::Method;
+use rbx_web::http::Method;
 use rollout_resources::WriteBody;
 use serde_json::{Map, Value, json};
 

@@ -2,7 +2,7 @@
 //! operation whose outcome is not known (`unknown-when`), a move that waits for the item's other changes
 //! (`after-changes`), and the values a new item reads as (`starts-as`). Nothing here has been run against Roblox.
 
-use rollout_spec::Spec;
+use rbx_web::spec::Spec;
 use serde_json::{Value, json};
 
 use super::*;

@@ -2,8 +2,8 @@
 //! `wait` on `remove` ("Waiting for an operation" in `docs/13`) and `only-when` ("A write that waits for the item's
 //! state"). Only a draft experiment is ever written, and nothing here has been run against Roblox.
 
-use rollout_lenient::Warnings;
-use rollout_spec::{ParamLocation, Spec};
+use rbx_web::lenient::Warnings;
+use rbx_web::spec::{ParamLocation, Spec};
 use serde_json::{Value, json};
 
 use super::*;

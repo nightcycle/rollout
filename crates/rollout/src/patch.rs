@@ -4,8 +4,8 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use clap::{Args, Subcommand};
-use rollout_overlay::{LoadedSpec, Origin, Overlay};
 use rollout_resources::{ContractProblem, Definition};
+use rollout_web::{LoadedSpec, Origin, Overlay};
 
 use crate::context::definitions;
 use crate::import::rfc3339_utc;
@@ -136,7 +136,7 @@ pub(crate) fn overlay_statuses(loaded: &LoadedSpec) -> Result<Vec<OverlayStatus>
     for (index, (overlay, applied)) in loaded.overlays.iter().zip(&loaded.applied).enumerate() {
         let has_resources = kinds
             .iter()
-            .any(|kind| overlay.resource_patch(kind).is_some());
+            .any(|kind| rollout_web::resource_patch(overlay, kind).is_some());
         let spec_changes = applied.touches_spec && applied.changed;
         let definitions_change = has_resources && {
             let others: Vec<Overlay> = loaded
@@ -197,7 +197,7 @@ pub(crate) fn run_check_in_project(
         return crate::EXIT_USAGE;
     };
     let patches = project.join("patches");
-    match rollout_overlay::load_spec(patches.is_dir().then_some(patches.as_path())) {
+    match rollout_web::load_spec(patches.is_dir().then_some(patches.as_path())) {
         Ok(loaded) => check(&loaded, out, err),
         Err(error) => {
             let _ = writeln!(err, "error: {error}");
@@ -407,7 +407,7 @@ fn new_patch(args: &NewArgs, now: u64, out: &mut dyn Write) -> Result<(), Failur
     }
 
     let patches = args.project.join("patches");
-    let loaded = rollout_overlay::load_spec(patches.is_dir().then_some(patches.as_path()))
+    let loaded = rollout_web::load_spec(patches.is_dir().then_some(patches.as_path()))
         .map_err(|error| failed(error.to_string()))?;
     let existing = overlays_with(&loaded.overlays, None, &args.name);
     let before = definitions(&existing).map_err(failed)?;
@@ -557,7 +557,7 @@ fn new_problems(
     name: &str,
     baseline: &[(String, String, String)],
 ) -> Result<Vec<ContractProblem>, Failure> {
-    let overlay = Overlay::from_yaml_str(name, Origin::Project, &draft.render())
+    let overlay = rollout_web::parse(name, Origin::Project, &draft.render())
         .map_err(|error| failed(error.to_string()))?;
     let overlays = overlays_with(existing, Some(overlay), name);
     let after = definitions(&overlays)

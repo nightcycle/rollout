@@ -5,7 +5,7 @@
 //! read as plain JSON, a property at a time. A schema construct the walk does not understand is
 //! passed over without a finding: when in doubt, it says nothing.
 
-use rollout_spec::Spec;
+use rbx_web::spec::Spec;
 use serde_json::Value;
 
 use crate::plan::{WriteBody, WriteCall};

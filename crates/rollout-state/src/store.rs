@@ -116,7 +116,7 @@ pub enum StoreError {
 /// and a Unix second on the wall clock. A request is not sent, or sent again after a retry wait, at
 /// or after either. A request already sent is not interrupted. The default has no limit.
 ///
-/// [`CallOptions::dispatch_by`]: rollout_client::CallOptions::dispatch_by
+/// [`CallOptions::dispatch_by`]: rbx_web::client::CallOptions::dispatch_by
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct SendLimit {
     /// A time on the client's monotonic clock (`Client::clock_now`).

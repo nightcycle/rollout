@@ -15,7 +15,7 @@ The prose guides under `content/en-us/cloud/` are watched too, at lower priority
 rollout cannot subscribe to pushes in a repository it does not own. The watcher is a scheduled GitHub Actions workflow in the rollout repository:
 
 - It runs every hour, and can be started by hand.
-- Each run asks the GitHub API for the newest commit that touched the file and compares it with `spec/pin.json`.
+- Each run asks the GitHub API for the newest commit that touched the file and compares it with the pin of the rbx-web release that `Cargo.lock` names.
 - If they match, the run ends. That is the common case and costs one API request.
 
 "Immediately" therefore means within about an hour. GitHub's scheduler can delay a run under load.
@@ -25,10 +25,9 @@ rollout cannot subscribe to pushes in a repository it does not own. The watcher 
 1. Download the pinned version and the new version.
 2. Run `cargo xtask spec-diff <old> <new>`. It compares the two documents structurally, ignoring key order and whitespace.
 3. Classify every change against rollout's resource definitions.
-4. Open or update one issue for the change.
-5. If nothing is breaking, also open a pull request that updates the snapshot, the pin and the README coverage table.
+4. If the change is breaking, open or update one issue for it.
 
-GitHub Actions opens that pull request, and GitHub holds a pull request's CI run until a maintainer approves it when Actions opened it: on the first run on GitHub (2026-12-02) the run waited as `action_required`. Approve it from the pull request before merging.
+**Since rollout runs on the [rbx-web library](https://github.com/nightcycle/rbx-web-cli), there are two watchers.** The library's watcher opens the pull request that moves the snapshot and the pin. rollout's watcher opens an issue only when a change is **breaking** for rollout. It says so before a release of the library brings the change in. For any other class it opens nothing: rollout gets the change with the next library release it takes, and `cargo xtask contract` in CI checks it then.
 
 ### What the diff reports
 
@@ -45,11 +44,11 @@ Description-only edits are counted but not listed.
 
 | Class | Meaning | Result |
 |---|---|---|
-| **Breaking** | An operation or field that a resource definition binds to was removed, renamed or retyped. | Issue labelled `spec-desync` and `breaking`. No automatic pull request. |
+| **Breaking** | An operation or field that a resource definition binds to was removed, renamed or retyped. | Issue labelled `spec-desync` and `breaking`. |
 | **Deprecation** | A bound operation gained a deprecation date. | Issue labelled `spec-desync` and `deprecation`, with the date in the title. |
-| **Opportunity** | A new operation or field on a resource rollout covers, or a new resource. A cookie-only property gained an API key path. | Issue labelled `spec-desync` and `opportunity`, plus the pin-bump pull request. |
+| **Opportunity** | A new operation or field on a resource rollout covers, or a new resource. A cookie-only property gained an API key path. | Nothing here; the library's watcher opens an issue and the pin-bump pull request. |
 | **Stale patch** | One of rollout's own overlays no longer changes anything. | Listed in the issue as a patch to delete. |
-| **Unrelated** | A change to an operation no resource uses. | Counted in the issue, then the pin-bump pull request. |
+| **Unrelated** | A change to an operation no resource uses. | Nothing here; the library's watcher moves the pin. |
 
 ### The issue
 
@@ -83,7 +82,7 @@ The "likely rename" hint is a simple heuristic: a field removed and a field of t
 
 It was proposed as an optional second job: after a breaking or opportunity issue was opened, an AI coding agent would have drafted the fix, an edit to a resource definition or a new overlay, as a draft pull request linked to the issue. It would have spent money on each run and needed a model API key as a repository secret.
 
-The watcher stops at the issue, and at the pull request that updates the snapshot when nothing is breaking. A person writes the fix; [the guide](guide/when-roblox-changes.md) says how.
+The watcher stops at the issue. A person writes the fix; [the guide](guide/when-roblox-changes.md) says how.
 
 ## The other desync: the document against reality
 
@@ -95,5 +94,5 @@ A project can check its own pin with `rollout spec status`. Nothing else is need
 
 ## Failure handling
 
-- A failed download or diff fails the workflow run. The pin does not move, so the next run tries again.
+- A failed download or diff fails the workflow run, and the next run tries again.
 - A diff so large that classification is unreliable, for example a restructured document, opens a single `breaking` issue that says so.

@@ -64,9 +64,11 @@ universe-datastores.objects:create
 universe-datastores.objects:update
 universe-datastores.objects:delete
 universe-datastores.versions:list
+universe-datastores.versions:read
+universe-datastores.control:create
 ```
 
-The delete scope is used to release the lock. This setting applies to all environments in the file.
+The delete scope is used to release the lock. Roblox asks for `universe-datastores.control:create` when the first save makes the data store, and for `universe-datastores.versions:read` when an earlier version of the state is read. This setting applies to all environments in the file.
 
 ### Commit the local folder
 

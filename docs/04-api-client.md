@@ -1,6 +1,6 @@
 # The API client
 
-`rollout-client` calls any operation in the spec. It has no knowledge of resources. Everything here is **Proposed** unless marked.
+The client is `rbx_web::client`, in the [rbx-web library](https://github.com/nightcycle/rbx-web-cli). It calls any operation in the spec. It has no knowledge of resources. Everything here is **Proposed** unless marked.
 
 ## Interface
 

@@ -973,6 +973,33 @@ dependencies = [
 ]
 
 [[package]]
+name = "rbx-web"
+version = "0.1.0"
+source = "git+https://github.com/nightcycle/rbx-web-cli?tag=v0.1.0#5331de2c22149522e1d0d623d4017e2a8832ce7f"
+dependencies = [
+ "dotenvy",
+ "percent-encoding",
+ "reqwest",
+ "serde_json",
+ "serde_yaml_ng",
+ "thiserror",
+ "tokio",
+ "url",
+]
+
+[[package]]
+name = "rbx-web-cli"
+version = "0.1.0"
+source = "git+https://github.com/nightcycle/rbx-web-cli?tag=v0.1.0#5331de2c22149522e1d0d623d4017e2a8832ce7f"
+dependencies = [
+ "clap",
+ "rbx-web",
+ "serde_json",
+ "serde_yaml_ng",
+ "tokio",
+]
+
+[[package]]
 name = "reqwest"
 version = "0.12.28"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1026,18 +1053,15 @@ dependencies = [
 
 [[package]]
 name = "rollout"
-version = "0.11.1"
+version = "0.12.0"
 dependencies = [
  "clap",
- "dotenvy",
- "rollout-client",
+ "rbx-web",
+ "rbx-web-cli",
  "rollout-engine",
- "rollout-http",
- "rollout-lenient",
- "rollout-overlay",
  "rollout-resources",
- "rollout-spec",
  "rollout-state",
+ "rollout-web",
  "serde_json",
  "serde_yaml_ng",
  "thiserror",
@@ -1045,32 +1069,16 @@ dependencies = [
 ]
 
 [[package]]
-name = "rollout-client"
-version = "0.11.1"
-dependencies = [
- "percent-encoding",
- "rollout-http",
- "rollout-lenient",
- "rollout-spec",
- "serde_json",
- "thiserror",
- "tokio",
- "url",
-]
-
-[[package]]
 name = "rollout-engine"
-version = "0.11.1"
+version = "0.12.0"
 dependencies = [
  "base64 0.22.1",
  "crypto_box",
  "md-5",
- "rollout-client",
- "rollout-http",
- "rollout-lenient",
+ "rbx-web",
  "rollout-resources",
- "rollout-spec",
  "rollout-state",
+ "rollout-web",
  "serde",
  "serde_json",
  "serde_yaml_ng",
@@ -1080,63 +1088,34 @@ dependencies = [
 ]
 
 [[package]]
-name = "rollout-http"
-version = "0.11.1"
-dependencies = [
- "reqwest",
- "serde_json",
- "thiserror",
- "tokio",
-]
-
-[[package]]
-name = "rollout-lenient"
-version = "0.11.1"
-dependencies = [
- "serde_json",
-]
-
-[[package]]
-name = "rollout-overlay"
-version = "0.11.1"
-dependencies = [
- "rollout-spec",
- "serde_json",
- "serde_yaml_ng",
- "thiserror",
-]
-
-[[package]]
 name = "rollout-resources"
-version = "0.11.1"
+version = "0.12.0"
 dependencies = [
- "rollout-lenient",
- "rollout-spec",
+ "rbx-web",
  "serde",
  "serde_json",
  "serde_yaml_ng",
- "thiserror",
-]
-
-[[package]]
-name = "rollout-spec"
-version = "0.11.1"
-dependencies = [
- "serde_json",
  "thiserror",
 ]
 
 [[package]]
 name = "rollout-state"
-version = "0.11.1"
+version = "0.12.0"
 dependencies = [
- "rollout-client",
- "rollout-http",
- "rollout-spec",
+ "rbx-web",
+ "rollout-web",
  "serde",
  "serde_json",
  "thiserror",
  "tokio",
+]
+
+[[package]]
+name = "rollout-web"
+version = "0.12.0"
+dependencies = [
+ "rbx-web",
+ "serde_json",
 ]
 
 [[package]]
@@ -1819,14 +1798,13 @@ checksum = "3ad82d2a33cdc9674dc7465672f271e096168fcdbe0f799d9e6db8c5892679dc"
 
 [[package]]
 name = "xtask"
-version = "0.11.1"
+version = "0.12.0"
 dependencies = [
+ "rbx-web",
  "rollout-engine",
- "rollout-overlay",
  "rollout-resources",
- "rollout-spec",
+ "rollout-web",
  "serde_json",
- "sha2",
 ]
 
 [[package]]

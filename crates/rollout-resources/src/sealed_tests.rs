@@ -2,7 +2,7 @@
 //! such as a secret's. What loading accepts and refuses, what the contract check says, the values
 //! a project may give, and the calls that carry one.
 
-use rollout_spec::Spec;
+use rbx_web::spec::Spec;
 use serde_json::{Value, json};
 
 use super::*;

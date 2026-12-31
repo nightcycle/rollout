@@ -2,10 +2,10 @@
 
 use std::path::{Path, PathBuf};
 
-use rollout_http::testing::{FakeClock, FakeTransport};
-use rollout_overlay::Origin;
+use rbx_web::http::testing::{FakeClock, FakeTransport};
 use rollout_resources::ReadRef;
 use rollout_state::{FileStore, State, StateStore};
+use rollout_web::Origin;
 use serde_json::json;
 
 use crate::context::definitions;
@@ -260,7 +260,7 @@ fn the_written_file_loads_and_changes_the_definition() {
         "main:/priceInformation/defaultPriceInRobux",
     ]);
     assert_eq!(result.code, 0, "{}", result.err);
-    let overlays = rollout_overlay::load_dir(&project.0.join("patches"), Origin::Project).unwrap();
+    let overlays = rollout_web::load_dir(&project.0.join("patches"), Origin::Project).unwrap();
     assert_eq!(overlays.len(), 1);
     assert_eq!(overlays[0].verified, None);
     let defs = definitions(&overlays).unwrap();
@@ -756,7 +756,7 @@ fn a_patch_is_not_marked_verified_unless_asked() {
     let result = project.patch_new(&["plain", "--property", "pass.price", "--read", &read]);
     assert_eq!(result.code, 0, "{}", result.err);
     assert!(!project.read("patches/plain.yml").contains("verified"));
-    let overlays = rollout_overlay::load_dir(&project.0.join("patches"), Origin::Project).unwrap();
+    let overlays = rollout_web::load_dir(&project.0.join("patches"), Origin::Project).unwrap();
     assert_eq!(overlays[0].verified, None);
 }
 
@@ -787,7 +787,7 @@ fn the_verified_flag_records_todays_date_and_says_so() {
              resources:\n  pass:\n    properties:\n      price:\n        read: main:{PRICE}\n"
         )
     );
-    let overlays = rollout_overlay::load_dir(&project.0.join("patches"), Origin::Project).unwrap();
+    let overlays = rollout_web::load_dir(&project.0.join("patches"), Origin::Project).unwrap();
     assert_eq!(overlays[0].verified.as_deref(), Some("2026-12-01"));
 }
 

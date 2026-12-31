@@ -173,7 +173,7 @@ A patch that changes nothing is shown as `stale`, and the command exits 1. A pat
 
 ## Reporting the change to rollout
 
-A patch in your project fixes your project. The built-in definitions in rollout's own `resources/` and `overlays/` folders fix everyone's. When you have a working patch, open an issue at <https://github.com/nightcycle/rollout/issues> with:
+A patch in your project fixes your project. The built-in definitions in rollout's own `resources/` folder fix everyone's, and so do the corrections to Roblox's document in the [rbx-web library](https://github.com/nightcycle/rbx-web-cli/tree/main/crates/rbx-web/overlays), which rollout is built on. When you have a working patch, open an issue at <https://github.com/nightcycle/rollout/issues> with:
 
 - the warning line from your plan;
 - the contents of your patch file;
@@ -181,4 +181,4 @@ A patch in your project fixes your project. The built-in definitions in rollout'
 
 With that, the maintainers can fix the built-in definition. When you upgrade to a release that has the fix, delete your patch and run `rollout plan` to check it is clean.
 
-For your own patches to Roblox's API document (rather than to how a property is read), the file format is in [`crates/rollout-overlay/FORMAT.md`](../../crates/rollout-overlay/FORMAT.md).
+For your own patches to Roblox's API document (rather than to how a property is read), the file format is in [The spec and overlays](../03-spec-and-overlays.md#format).

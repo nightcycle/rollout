@@ -61,8 +61,6 @@ fn usage_with_no_args_and_help() {
         args(&["spec-diff", "-h"]),
         args(&["spec-report", "--help"]),
         args(&["spec-report", "-h"]),
-        args(&["spec-pin", "--help"]),
-        args(&["spec-pin", "-h"]),
         args(&["contract", "--help"]),
         args(&["contract", "-h"]),
         args(&["coverage", "--help"]),
@@ -81,7 +79,6 @@ fn usage_with_no_args_and_help() {
         "schema",
         "spec-diff",
         "spec-report",
-        "spec-pin",
     ] {
         assert!(USAGE.contains(command));
     }

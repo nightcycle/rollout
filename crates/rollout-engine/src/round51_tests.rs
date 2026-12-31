@@ -6,7 +6,7 @@
 
 use std::time::Duration;
 
-use rollout_http::{Body, Method};
+use rbx_web::http::{Body, Method};
 use serde_json::{Value, json};
 
 use crate::apply::Outcome;

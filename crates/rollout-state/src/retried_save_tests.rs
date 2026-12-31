@@ -10,10 +10,10 @@
 
 use std::sync::{Arc, OnceLock};
 
-use rollout_client::{Client, Credentials, Secret};
-use rollout_http::testing::{FakeClock, FakeTransport};
-use rollout_http::{Method, RetryPolicy, Sender, TransportError};
-use rollout_spec::Spec;
+use rbx_web::client::{Client, Credentials, Secret};
+use rbx_web::http::testing::{FakeClock, FakeTransport};
+use rbx_web::http::{Method, RetryPolicy, Sender, TransportError};
+use rbx_web::spec::Spec;
 use serde_json::json;
 
 use crate::{DataStoreBackend, DataStoreNames, State, StateStore, StoreError};
@@ -39,6 +39,7 @@ fn retrying_backend() -> (DataStoreBackend<FakeTransport, FakeClock>, FakeTransp
         Credentials {
             api_key: Some(Secret::new(KEY)),
             cookie: None,
+            ..rollout_web::no_credentials()
         },
     ));
     (

@@ -6,7 +6,7 @@
 //! and a `create` whose replacement waits for the list (`replace-after-listed`). Every definition is
 //! the built-in homepage thumbnail with one thing changed, over the embedded spec.
 
-use rollout_spec::Spec;
+use rbx_web::spec::Spec;
 use serde_json::json;
 
 use super::*;

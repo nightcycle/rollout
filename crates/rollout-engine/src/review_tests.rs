@@ -7,8 +7,8 @@
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
-use rollout_http::testing::RoutedTransport;
-use rollout_http::{Body, HttpRequest, Method};
+use rbx_web::http::testing::RoutedTransport;
+use rbx_web::http::{Body, HttpRequest, Method};
 use rollout_resources::Definition;
 use rollout_state::{LockRecord, MemoryStore, Revision, State, StateStore, StoreError, Versioned};
 use serde_json::{Value, json};
@@ -2353,7 +2353,7 @@ async fn only_the_context_values_that_failed_are_read_again() {
         experience_id: "100",
         parent_id: Some("100"),
     };
-    let mut warnings = rollout_lenient::Warnings::new();
+    let mut warnings = rbx_web::lenient::Warnings::new();
     cache
         .retry_failed(&env.client, &d, None, &context, &mut warnings)
         .await;
@@ -2375,8 +2375,8 @@ async fn only_the_context_values_that_failed_are_read_again() {
 use std::sync::Mutex;
 use std::time::Duration;
 
-use rollout_http::testing::FakeClock;
-use rollout_http::{Clock, HttpResponse, Transport, TransportError};
+use rbx_web::http::testing::FakeClock;
+use rbx_web::http::{Clock, HttpResponse, Transport, TransportError};
 
 /// A request, the seconds on the clock when it was dispatched, and the end of the lease the store
 /// held then.
@@ -2482,14 +2482,15 @@ impl Transport for TimingTransport {
 fn timing_client<T: Transport>(
     transport: T,
     clock: FakeClock,
-) -> rollout_client::Client<T, FakeClock> {
-    let spec = Arc::new(rollout_spec::Spec::embedded().unwrap());
-    rollout_client::Client::new(
+) -> rbx_web::client::Client<T, FakeClock> {
+    let spec = Arc::new(rbx_web::spec::Spec::embedded().unwrap());
+    rbx_web::client::Client::new(
         spec,
-        rollout_http::Sender::new(transport, clock, rollout_http::RetryPolicy::default()),
-        rollout_client::Credentials {
-            api_key: Some(rollout_client::Secret::new(crate::testing::KEY)),
-            cookie: Some(rollout_client::Secret::new(crate::testing::COOKIE)),
+        rbx_web::http::Sender::new(transport, clock, rbx_web::http::RetryPolicy::default()),
+        rbx_web::client::Credentials {
+            api_key: Some(rbx_web::client::Secret::new(crate::testing::KEY)),
+            cookie: Some(rbx_web::client::Secret::new(crate::testing::COOKIE)),
+            ..rollout_web::no_credentials()
         },
     )
 }
@@ -4082,7 +4083,7 @@ struct SuspendDuringWait {
     wall_after_sleep: u64,
 }
 
-impl rollout_http::Clock for SuspendDuringWait {
+impl rbx_web::http::Clock for SuspendDuringWait {
     fn now(&self) -> Duration {
         self.inner.now()
     }
@@ -4093,7 +4094,7 @@ impl rollout_http::Clock for SuspendDuringWait {
     }
 
     fn wall_secs(&self) -> Option<u64> {
-        rollout_http::Clock::wall_secs(&self.inner)
+        rbx_web::http::Clock::wall_secs(&self.inner)
     }
 }
 
@@ -4123,16 +4124,17 @@ async fn create_over_a_clock_that_wakes_at(
         inner: inner.clone(),
         wall_after_sleep: wake_wall,
     };
-    let client = rollout_client::Client::new(
-        Arc::new(rollout_spec::Spec::embedded().unwrap()),
-        rollout_http::Sender::new(
+    let client = rbx_web::client::Client::new(
+        Arc::new(rbx_web::spec::Spec::embedded().unwrap()),
+        rbx_web::http::Sender::new(
             env.transport.clone(),
             clock,
-            rollout_http::RetryPolicy::default(),
+            rbx_web::http::RetryPolicy::default(),
         ),
-        rollout_client::Credentials {
-            api_key: Some(rollout_client::Secret::new(crate::testing::KEY)),
-            cookie: Some(rollout_client::Secret::new(crate::testing::COOKIE)),
+        rbx_web::client::Credentials {
+            api_key: Some(rbx_web::client::Secret::new(crate::testing::KEY)),
+            cookie: Some(rbx_web::client::Secret::new(crate::testing::COOKIE)),
+            ..rollout_web::no_credentials()
         },
     );
     env.once(Method::Post, PASS_CREATE, first_answer, json!({}));

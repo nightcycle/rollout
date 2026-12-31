@@ -7,17 +7,16 @@
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 
-use rollout_client::{CallBody, CallOptions, Client, ClientError, CookiePolicy};
-use rollout_http::{Clock, Transport};
+pub use rbx_web::client::Check;
+use rbx_web::client::{CallBody, CallOptions, Client, ClientError, CookiePolicy};
+use rbx_web::http::{Clock, Transport};
+use rbx_web::spec::{Operation, Spec};
 use rollout_resources::{Definition, PropertyDef, PropertyKind};
-use rollout_spec::{Operation, Spec};
 use rollout_state::DataStoreNames;
 use serde_json::{Map, Value, json};
 
 use crate::project::leaves_for;
 
-const API_KEY_CHECK_OP: &str = "GET apis/cloud/v2/universes/{universeId}";
-const COOKIE_CHECK_OP: &str = "GET users/v1/users/authenticated";
 /// The read of one entry of a data store, the one the state backend reads its entries with: the
 /// first of the operations it lists.
 const STATE_CHECK_OP: &str = rollout_state::DATA_STORE_OPERATIONS[0];
@@ -75,29 +74,6 @@ pub struct CookieWrite {
     pub operation: String,
     /// The update target's name, or `create`.
     pub target: String,
-}
-
-/// The outcome of one credential check.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Check {
-    Ok(String),
-    Failed(String),
-    NotRun(String),
-}
-
-impl Check {
-    /// `{"status": "ok" | "failed" | "notRun", "message": ...}`.
-    pub fn to_json(&self) -> Value {
-        let (status, message) = match self {
-            Self::Ok(message) => ("ok", message),
-            Self::Failed(message) => ("failed", message),
-            Self::NotRun(message) => ("notRun", message),
-        };
-        json!({
-            "status": status,
-            "message": message,
-        })
-    }
 }
 
 /// The results of checking the API key and cookie.
@@ -646,74 +622,6 @@ pub fn properties_set(
     out
 }
 
-async fn check_api_key<T: Transport, C: Clock>(
-    client: &Client<T, C>,
-    universe: &str,
-    has_api_key: bool,
-) -> Check {
-    if !has_api_key {
-        return Check::NotRun("ROLLOUT_API_KEY is not set".to_owned());
-    }
-    let mut params = Map::new();
-    params.insert("universeId".to_owned(), Value::String(universe.to_owned()));
-    match client
-        .call(
-            API_KEY_CHECK_OP,
-            &params,
-            CallBody::None,
-            &CallOptions {
-                no_fallback: true,
-                ..CallOptions::default()
-            },
-        )
-        .await
-    {
-        Ok(_) => Check::Ok(format!("experience {universe} is readable")),
-        Err(ClientError::Http { status: 401, .. }) => {
-            Check::Failed("API key is not valid (HTTP 401)".to_owned())
-        }
-        Err(ClientError::Http {
-            status: status @ (403 | 404),
-            ..
-        }) => Check::Failed(format!(
-            "API key works, but cannot see experience {universe} (HTTP {status})"
-        )),
-        Err(other) => Check::Failed(other.to_string()),
-    }
-}
-
-async fn check_cookie<T: Transport, C: Clock>(
-    client: &Client<T, C>,
-    has_cookie: bool,
-    policy: CookiePolicy,
-) -> Check {
-    if policy == CookiePolicy::KeyOnly {
-        return Check::NotRun("cookie auth is disabled (key-only)".to_owned());
-    }
-    if !has_cookie {
-        return Check::NotRun("ROBLOSECURITY is not set".to_owned());
-    }
-    let params = Map::new();
-    match client
-        .call(
-            COOKIE_CHECK_OP,
-            &params,
-            CallBody::None,
-            &CallOptions {
-                no_fallback: true,
-                ..CallOptions::default()
-            },
-        )
-        .await
-    {
-        Ok(_) => Check::Ok("cookie is valid".to_owned()),
-        Err(ClientError::Http { status: 401, .. }) => {
-            Check::Failed("cookie is not valid or has expired (HTTP 401)".to_owned())
-        }
-        Err(other) => Check::Failed(other.to_string()),
-    }
-}
-
 /// What to do when the API key cannot use the data store that holds the project's state. Doctor
 /// says it, and so does every command that reads state, so it is one sentence in one place.
 pub const STATE_STORE_ADVICE: &str = "grant the key read and write on the experience's data stores, or add `state: local` to rollout.yml to keep state in the project folder";
@@ -777,14 +685,8 @@ pub async fn check_state_store<T: Transport, C: Clock>(
 
 /// Try the credentials with one harmless read each.
 ///
-/// - API key: `GET apis/cloud/v2/universes/{universeId}` for `universe`. `Ok` says the experience
-///   is readable. A 401 says the key is not valid. A 403 or 404 says the key works but cannot see
-///   this experience. `NotRun` when no key is set.
-/// - Cookie: `GET users/v1/users/authenticated`. `Ok` says the cookie is valid, without including
-///   the user's name or ID. A 401 says it is not valid or has expired. `NotRun` when no cookie is
-///   set or the policy is key-only.
-///
-/// Other failures become `Failed` with the client error's display text.
+/// Each is [`Client::check_api_key`] or [`Client::check_cookie`]: one `GET`, with that credential
+/// and no other. `NotRun` for a credential the caller says is not set.
 pub async fn check_credentials<T: Transport, C: Clock>(
     client: &Client<T, C>,
     universe: &str,
@@ -792,8 +694,18 @@ pub async fn check_credentials<T: Transport, C: Clock>(
     has_cookie: bool,
     policy: CookiePolicy,
 ) -> CredentialReport {
-    let api_key = check_api_key(client, universe, has_api_key).await;
-    let cookie = check_cookie(client, has_cookie, policy).await;
+    let api_key = if has_api_key {
+        client.check_api_key(universe).await
+    } else {
+        Check::NotRun("ROLLOUT_API_KEY is not set".to_owned())
+    };
+    let cookie = if policy == CookiePolicy::KeyOnly {
+        Check::NotRun("cookie auth is disabled (key-only)".to_owned())
+    } else if has_cookie {
+        client.check_cookie().await
+    } else {
+        Check::NotRun("ROBLOSECURITY is not set".to_owned())
+    };
     CredentialReport { api_key, cookie }
 }
 

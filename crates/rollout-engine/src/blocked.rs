@@ -8,9 +8,9 @@
 
 use std::time::Duration;
 
-use rollout_client::Client;
-use rollout_http::{Clock, Transport};
-use rollout_lenient::Warnings;
+use rbx_web::client::Client;
+use rbx_web::http::{Clock, Transport};
+use rbx_web::lenient::Warnings;
 use rollout_resources::{
     BlockedBy, ContextValues, Definition, FreshValue, ReadRef, observe_property, sources_needed,
     update_targets_in, value_eq,
@@ -356,7 +356,7 @@ pub(crate) async fn survey<T: Transport, C: Clock>(
                     }
                 }
                 Err(property) => {
-                    warnings.push(rollout_lenient::Warning {
+                    warnings.push(rbx_web::lenient::Warning {
                         context: place.clone(),
                         pointer: String::new(),
                         expected: format!("the {property} of a finished experiment to be readable"),
@@ -1189,7 +1189,7 @@ pub(crate) async fn judge_plan<T: Transport, C: Clock>(
                 // undone with no word: with experiments of this kind in the state, nothing is sent.
                 Err(why) if !held.is_empty() => (Vec::new(), Vec::new(), Some((held.clone(), why))),
                 Err(why) => {
-                    warnings.push(rollout_lenient::Warning {
+                    warnings.push(rbx_web::lenient::Warning {
                             context: format!("{} blocked-by", definition.kind),
                             pointer: String::new(),
                             expected: "the experiments that are running to be readable".to_owned(),
