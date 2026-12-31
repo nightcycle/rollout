@@ -2346,6 +2346,15 @@ So no key can make this read, and the cookie can. Until now rollout sent only th
 - **The director's fixes** are words only: the two strings in `doctor.rs`, one new test of a project with one environment (both lines), four test strings, six doc pages. doctor's `Result:` order, the index rule and import are untouched.
 - **Not run by the reading:** the binary and anything live; `s56_pairs` and `r43_p4`; refused projects across the git-state matrix; the variable case of finding 1 and the `{kind}.list` case of finding 4 (by reading only); the release workflow and a Rokit install.
 
+**0.12.0 released** (2026-12-30).
+
+- rollout runs on the rbx-web library, 0.1.0, which was published first. Locally on Windows 4,773 tests passed (1 ignored). There are fewer than for 0.11.1 because the moved crates' tests went with them; the library has 495.
+- Before the document was updated, 22 offline commands were compared with the released 0.11.1. The list of all operations, `doctor`, errors and exit codes were the same. The rest differed only in what was added and in reworded help and patch text.
+- Pull request 47's CI passed on Linux, macOS and Windows. `v0.12.0` was tagged on the merge, `7a6fbd2`, whose tree is `8e1c16b`'s. The release workflow built five targets; every checksum in `SHA256SUMS` matched, and the Windows binary printed `rollout 0.12.0` and the spec `09adc49c00`.
+- **Rokit 1.0.0, with a home of its own:** `rokit update nightcycle/rollout` moved a project from 0.11.1 to 0.12.0, and `rollout --version` printed `rollout 0.12.0`. The schema URL that `rollout init` writes served the tagged file.
+- The new spec watcher ran once by hand on GitHub and found no change. Its path for a breaking change has not run there.
+- **No build of this release was run against Roblox with a credential.** Two badge reads were sent with none, by `curl`, for the library's new patch.
+
 **0.11.1 released** (2026-12-08).
 - The version bump, `d130193`, changed only the ten workspace crates' versions in `Cargo.lock`, `Cargo.toml` and the changelog. The gate passed on a clean snapshot on a detached HEAD, with a build folder of its own (5,144 tests, at 06:14): round 78's 5,143 and the one test of the fifty-eighth reading's wording fixes (`99ad9be`).
 - No build of this release was run against Roblox: nothing in it makes or changes a request.
