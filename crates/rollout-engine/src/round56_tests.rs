@@ -8,7 +8,7 @@
 //! answer right and the project changed as the hold's own message advises (or not at all, where it says to run again), and
 //! shows that the hold ends, that the run exits 0, and that Roblox ends with the values the project asks for.
 
-use rollout_http::Method;
+use rbx_web::http::Method;
 use rollout_state::State;
 use serde_json::{Value, json};
 
@@ -126,7 +126,7 @@ fn patches(env: &Env) -> Vec<Value> {
         .into_iter()
         .filter(|r| r.method == Method::Patch && r.url.contains("InExperienceConfig/draft"))
         .filter_map(|r| match r.body {
-            Some(rollout_http::Body::Json(v)) => Some(v),
+            Some(rbx_web::http::Body::Json(v)) => Some(v),
             _ => None,
         })
         .collect()

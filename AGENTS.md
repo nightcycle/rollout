@@ -35,4 +35,6 @@ These come from the project's requirements. Do not trade them away for convenien
 
 ## Facts about Roblox's API
 
-Take them from the pinned spec in `spec/`, not from memory. The document is wrong in places; known corrections are recorded as patch files with a reason. If you find a new disagreement between the document and the live API, record it as a patch file and note it in the handoff log.
+Take them from the pinned spec, not from memory: `rollout api describe <operation>` shows any part of it. The spec, its corrections and the client are in the [rbx-web library](https://github.com/nightcycle/rbx-web-cli), not here. The document is wrong in places; known corrections are recorded there as patch files with a reason. If you find a new disagreement between the document and the live API, record it there as a patch file and note it in the handoff log.
+
+To change the library and rollout together, point rollout at a checkout of it, and do not commit that: see "Working on the library" in `docs/02-architecture.md`.

@@ -2,7 +2,7 @@
 //! listed, and a file import that takes a URL the item carries ("Writes" in `docs/13`). Every
 //! definition here is over real operations of the embedded spec.
 
-use rollout_spec::Spec;
+use rbx_web::spec::Spec;
 use serde_json::{Value, json};
 
 use super::*;

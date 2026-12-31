@@ -5,20 +5,20 @@ use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use clap::Args;
-use rollout_client::Credentials;
+use rbx_web::client::Credentials;
+use rbx_web::http::{Clock, Transport};
 use rollout_engine::{
     ApplyInput, ApplyOptions, ApplyReport, EngineError, OrderOutcome, Outcome, PlanInput, Sealing,
 };
-use rollout_http::{Clock, Transport};
 use serde_json::{Value, json};
 
-use crate::api::print_warnings;
 use crate::context::{Loaded, load_context, no_environment_message};
 use crate::import::rfc3339_utc;
 use crate::plan::{
     add_cautions, add_doubts, add_project_notes, add_sent_with_doubts, add_spending,
     engine_message, error_code, notes_of, plan_json, print_text_noting, undocumented_properties,
 };
+use rbx_web_cli::api::print_warnings;
 
 #[derive(Debug, Args)]
 pub struct ApplyArgs {
@@ -225,7 +225,7 @@ pub(crate) async fn run<T: Transport, C: Clock>(
             let nothing = fails.then(|| ApplyReport {
                 resources: Vec::new(),
                 orders: Vec::new(),
-                warnings: rollout_lenient::Warnings::new(),
+                warnings: rbx_web::lenient::Warnings::new(),
                 state_saves: 0,
             });
             print_json(plan_value, nothing.as_ref(), fails, out);

@@ -2,8 +2,8 @@
 
 use std::collections::BTreeSet;
 
-use rollout_lenient::{Warning, Warnings};
-use rollout_spec::Spec;
+use rbx_web::lenient::{Warning, Warnings};
+use rbx_web::spec::Spec;
 use serde_json::{Value, json};
 
 use super::*;

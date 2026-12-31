@@ -8,8 +8,8 @@
 
 use std::time::Duration;
 
-use rollout_http::{Body, Method};
-use rollout_lenient::Warnings;
+use rbx_web::http::{Body, Method};
+use rbx_web::lenient::Warnings;
 use rollout_state::MemoryStore;
 use serde_json::{Value, json};
 

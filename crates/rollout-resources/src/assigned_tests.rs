@@ -181,7 +181,7 @@ fn the_experiment_definition_says_it_of_both_variant_lists() {
 
 #[test]
 fn the_contract_refuses_a_definition_built_another_way_that_misuses_it() {
-    let spec = rollout_spec::Spec::embedded().unwrap();
+    let spec = rbx_web::spec::Spec::embedded().unwrap();
     let mut definition = builtin_definition("experiment").unwrap().unwrap();
     for (name, property) in &mut definition.properties {
         match name.as_str() {

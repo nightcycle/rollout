@@ -1,7 +1,7 @@
 //! Round 53: `read.<source>.absent-only-if` (a 404 is believed only when a second call agrees, "An item that is never
 //! gone" in `docs/13`, replacing round 52's `never-gone`) and `list.confirm-empty` ("A read that answers empty").
 
-use rollout_spec::Spec;
+use rbx_web::spec::Spec;
 use serde_json::json;
 
 use super::*;

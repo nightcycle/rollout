@@ -6,8 +6,8 @@
 //! Every request the kind sends is built here from the definition alone, and its method, path, query and
 //! exact body are asserted.
 
-use rollout_lenient::Warnings;
-use rollout_spec::Spec;
+use rbx_web::lenient::Warnings;
+use rbx_web::spec::Spec;
 use serde_json::{Map, Value, json};
 
 use super::*;

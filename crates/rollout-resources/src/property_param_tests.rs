@@ -3,7 +3,7 @@
 //! The definitions here are written inline over the pinned spec's per-language thumbnail calls;
 //! no built-in kind is used.
 
-use rollout_spec::Spec;
+use rbx_web::spec::Spec;
 use serde_json::{Value, json};
 
 use super::*;

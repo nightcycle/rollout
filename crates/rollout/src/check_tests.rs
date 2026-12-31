@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use rollout_http::testing::{FakeClock, FakeTransport, RoutedTransport};
+use rbx_web::http::testing::{FakeClock, FakeTransport, RoutedTransport};
 
 use super::*;
 use crate::run_with_patches;
@@ -1734,7 +1734,7 @@ fn inline_check(
         .enable_all()
         .build()
         .unwrap();
-    let loaded = rollout_overlay::load_spec(None).unwrap();
+    let loaded = rollout_web::load_spec(None).unwrap();
     let client = Client::new(
         Arc::new(loaded.spec),
         Sender::new(
@@ -1742,7 +1742,7 @@ fn inline_check(
             FakeClock::new(),
             RetryPolicy::default(),
         ),
-        Credentials::from_lookup(both_credentials),
+        rollout_web::credentials(both_credentials),
     );
     let kind = runtime.block_on(check_kind(
         &client,

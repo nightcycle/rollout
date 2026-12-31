@@ -8,7 +8,7 @@
 //! right and the project changed as the hold's own message advises (or not at all, where it says to run again), and shows
 //! that the hold ends, that the run exits 0, and that Roblox ends with the values the project asks for.
 
-use rollout_http::{Body, Method};
+use rbx_web::http::{Body, Method};
 use rollout_state::{MemoryStore, State};
 use serde_json::{Value, json};
 

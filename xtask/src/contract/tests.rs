@@ -1,4 +1,4 @@
-use rollout_spec::response_fields;
+use rbx_web::spec::response_fields;
 
 use super::*;
 use crate::tests::{Fixtures, args};
@@ -14,7 +14,7 @@ pub(crate) fn pinned() -> Spec {
 pub(crate) fn without_experience_name() -> Spec {
     let mut spec = pinned();
     spec.apply_patch(
-        &json!({"components": {"schemas": {"Universe": {"properties": {"displayName": null}}}}}),
+        &json!({"components": {"schemas": {"OpenCloudUniversesService.Universe": {"properties": {"displayName": null}}}}}),
     )
     .unwrap();
     spec
@@ -39,7 +39,7 @@ fn builtin_count() -> usize {
 }
 
 fn overlay(name: &str, section: &str) -> Overlay {
-    Overlay::from_yaml_str(
+    rollout_web::parse(
         name,
         Origin::Project,
         &format!("rollout-patch: {{reason: test}}\n{section}"),
@@ -49,7 +49,7 @@ fn overlay(name: &str, section: &str) -> Overlay {
 
 #[test]
 fn every_builtin_passes_the_contract_with_builtin_overlays() {
-    let contract = check(pinned(), &rollout_overlay::builtin().unwrap()).unwrap();
+    let contract = check(pinned(), &rollout_web::builtin().unwrap()).unwrap();
     assert_eq!(contract.definitions.len(), builtin_count());
     assert!(contract.problems.is_empty(), "{:?}", contract.problems);
     assert!(contract.stale_overlays.is_empty());
@@ -93,7 +93,7 @@ fn assert_prose_create_requirements(
 
     let before = pinned();
     let mut spec = before.clone();
-    let patch = rollout_overlay::builtin()
+    let patch = rollout_web::builtin()
         .unwrap()
         .into_iter()
         .find(|overlay| overlay.name == patch)
@@ -169,7 +169,7 @@ fn asset_prose_requirements_pass_contract_and_apply_only_to_create() {
     assert_eq!(updates.len(), 1);
     assert!(!updates[0].params.contains_key("updateMask"));
     updates[0].masked = false;
-    let spec = rollout_overlay::load_spec(None).unwrap().spec;
+    let spec = rollout_web::load_spec(None).unwrap().spec;
     assert_eq!(rollout_resources::missing_required(&updates[0], &spec), []);
 }
 
@@ -232,9 +232,9 @@ fn parameter_names(spec: &Spec, id: &str) -> Vec<String> {
 fn the_revisions_overlay_takes_skip_out_and_the_contract_refuses_a_definition_that_sends_it() {
     // The document lists `Skip`; a live probe showed it does not page, and the overlay leaves it out.
     assert!(parameter_names(&pinned(), REVISIONS_LIST).contains(&"Skip".to_owned()));
-    let overlays = rollout_overlay::builtin().unwrap();
+    let overlays = rollout_web::builtin().unwrap();
     let mut patched = pinned();
-    rollout_overlay::apply_to_spec(&mut patched, &overlays).unwrap();
+    rollout_web::apply_to_spec(&mut patched, &overlays).unwrap();
     let names = parameter_names(&patched, REVISIONS_LIST);
     assert!(!names.contains(&"Skip".to_owned()), "{names:?}");
     for kept in [
@@ -295,7 +295,7 @@ fn place_list_overlay_is_active_and_preserves_the_referenced_response_fields() {
     let pointer = operation.transports[0].pointer.clone();
     let before = response_fields(&spec, &operation.transports[0]);
     assert!(!before.contains_key("/data/[]/id"));
-    let overlays = rollout_overlay::builtin().unwrap();
+    let overlays = rollout_web::builtin().unwrap();
     let overlay = overlays
         .iter()
         .find(|overlay| overlay.name == "place-list-items")
@@ -395,7 +395,7 @@ fn project_resource_patches_repair_the_binding_in_file_order() {
 #[test]
 fn failed_overlays_are_all_reported_and_later_overlays_and_definitions_still_run() {
     let spec = remove_operation(&pinned(), PLACE_LIST);
-    let mut overlays = rollout_overlay::builtin().unwrap();
+    let mut overlays = rollout_web::builtin().unwrap();
     overlays.push(overlay(
         "another-missing",
         "operations:\n  'GET absent/test': {}",

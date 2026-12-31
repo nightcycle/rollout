@@ -9,9 +9,9 @@
 use std::collections::BTreeSet;
 use std::path::Path;
 
-use rollout_client::{AuthOverride, CallBody, CallOptions, Client, ClientError};
-use rollout_http::{Clock, Transport};
-use rollout_lenient::{Reader, Warning, Warnings};
+use rbx_web::client::{AuthOverride, CallBody, CallOptions, Client, ClientError};
+use rbx_web::http::{Clock, Transport};
+use rbx_web::lenient::{Reader, Warning, Warnings};
 use rollout_resources::{
     Definition, Difference, ImportSource, Observed, ParamContext, PropertyDef, PropertyKind,
     Sources, check_desired, compare, context_sources, importing_uses_context,

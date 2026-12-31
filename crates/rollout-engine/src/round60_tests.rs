@@ -5,8 +5,8 @@
 
 use std::path::PathBuf;
 
-use rollout_http::testing::RoutedTransport;
-use rollout_http::{HttpRequest, Method};
+use rbx_web::http::testing::RoutedTransport;
+use rbx_web::http::{HttpRequest, Method};
 use rollout_resources::Definition;
 use rollout_state::State;
 use serde_json::{Map, Value, json};
@@ -40,13 +40,13 @@ impl Env {
     }
 }
 
-async fn read_of(env: &Env, kind: &str) -> (ListRead, rollout_lenient::Warnings) {
+async fn read_of(env: &Env, kind: &str) -> (ListRead, rbx_web::lenient::Warnings) {
     let definition = definition(kind);
     let context = ReadContext {
         experience_id: "100",
         parent_id: None,
     };
-    let mut warnings = rollout_lenient::Warnings::new();
+    let mut warnings = rbx_web::lenient::Warnings::new();
     let ctx = read_context_full(&env.client, &definition, None, &context, &mut warnings).await;
     let read = list_read(&env.client, &definition, &context, &ctx, &mut warnings)
         .await

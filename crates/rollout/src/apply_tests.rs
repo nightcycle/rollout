@@ -5,8 +5,8 @@ use std::io::{BufRead, Cursor, Read, Write};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
-use rollout_http::testing::{FakeClock, RoutedTransport};
-use rollout_http::{Body, HttpRequest, Method};
+use rbx_web::http::testing::{FakeClock, RoutedTransport};
+use rbx_web::http::{Body, HttpRequest, Method};
 use rollout_state::{FileStore, State, StateStore, acquire_lock};
 use serde_json::{Value, json};
 
@@ -623,11 +623,11 @@ struct LockWhileReading {
     taken: std::sync::Arc<std::sync::atomic::AtomicBool>,
 }
 
-impl rollout_http::Transport for LockWhileReading {
+impl rbx_web::http::Transport for LockWhileReading {
     async fn send(
         &self,
         request: &HttpRequest,
-    ) -> std::result::Result<rollout_http::HttpResponse, rollout_http::TransportError> {
+    ) -> std::result::Result<rbx_web::http::HttpResponse, rbx_web::http::TransportError> {
         if !self.taken.swap(true, std::sync::atomic::Ordering::SeqCst) {
             acquire_lock(&*self.store, "other-run", NOW, 600, None)
                 .await
@@ -703,11 +703,11 @@ struct StateMovesOnWrite {
     moved: std::sync::Arc<std::sync::atomic::AtomicBool>,
 }
 
-impl rollout_http::Transport for StateMovesOnWrite {
+impl rbx_web::http::Transport for StateMovesOnWrite {
     async fn send(
         &self,
         request: &HttpRequest,
-    ) -> std::result::Result<rollout_http::HttpResponse, rollout_http::TransportError> {
+    ) -> std::result::Result<rbx_web::http::HttpResponse, rbx_web::http::TransportError> {
         if request.method == Method::Post
             && !self.moved.swap(true, std::sync::atomic::Ordering::SeqCst)
         {
@@ -1785,7 +1785,7 @@ fn report_formats_every_outcome_and_partial_failure() {
             resource("passes.same", Outcome::Unchanged),
         ],
         orders: vec![],
-        warnings: rollout_lenient::Warnings::new(),
+        warnings: rbx_web::lenient::Warnings::new(),
         state_saves: 0,
     };
     let mut out = Vec::new();
@@ -1818,7 +1818,7 @@ fn a_change_held_at_apply_is_counted_in_the_summary_and_ends_the_report_with_wha
             error: None,
         }],
         orders: vec![],
-        warnings: rollout_lenient::Warnings::new(),
+        warnings: rbx_web::lenient::Warnings::new(),
         state_saves: 0,
     };
     assert!(!report.succeeded());
@@ -1866,7 +1866,7 @@ fn the_report_prints_the_notes_of_a_resource_below_what_was_written() {
             error: None,
         }],
         orders: vec![],
-        warnings: rollout_lenient::Warnings::new(),
+        warnings: rbx_web::lenient::Warnings::new(),
         state_saves: 1,
     };
     let mut out = Vec::new();
@@ -2114,7 +2114,7 @@ fn replacements_and_order_writes_are_printed_and_counted() {
             resource("thumbnails.b", Outcome::Updated, "2"),
         ],
         orders,
-        warnings: rollout_lenient::Warnings::new(),
+        warnings: rbx_web::lenient::Warnings::new(),
         state_saves: 0,
     };
     let print = |report: &ApplyReport| {

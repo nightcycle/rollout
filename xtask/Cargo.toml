@@ -9,12 +9,11 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
-rollout-spec.workspace = true
-rollout-overlay.workspace = true
+rbx-web.workspace = true
+rollout-web.workspace = true
 rollout-resources.workspace = true
 rollout-engine.workspace = true
 serde_json.workspace = true
-sha2.workspace = true
 
 [lints]
 workspace = true

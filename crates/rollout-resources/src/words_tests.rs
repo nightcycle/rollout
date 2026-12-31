@@ -3,7 +3,7 @@
 //! Tests for what the document's words added to the definition format: properties of a form's
 //! document that are not written together, `caution`, a read-only enum value and `sent-with`.
 
-use rollout_lenient::Warnings;
+use rbx_web::lenient::Warnings;
 use serde_json::{Value, json};
 
 use crate::{

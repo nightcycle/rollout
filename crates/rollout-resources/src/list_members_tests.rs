@@ -3,7 +3,7 @@
 //! are, in a map keyed by their names. Every definition here is built inline, over real operations
 //! of the embedded spec.
 
-use rollout_spec::Spec;
+use rbx_web::spec::Spec;
 use serde_json::json;
 
 use super::*;

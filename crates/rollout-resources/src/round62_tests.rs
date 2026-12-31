@@ -3,7 +3,7 @@
 //! `docs/13`): what the asset kind says, what loading and the contract refuse, and what a write call carries.
 //! Nothing here has been run against Roblox.
 
-use rollout_spec::Spec;
+use rbx_web::spec::Spec;
 
 use super::*;
 

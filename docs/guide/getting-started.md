@@ -69,7 +69,7 @@ universe:read
 
 A kind whose scope the key lacks is skipped, with the reason, and the rest goes ahead. Applying changes also needs write scopes, for the kinds the project changes. For that test experience they were `developer-product:write`, `game-pass:write`, `universe-places:write`, `universe.place:write` and `universe:write`. Once you have a project, `rollout doctor` prints the exact lists for it, read and apply separately (step 4), so use it to check the key you made.
 
-**Only with `state: datastore`** (the default; see [State](state.md#where-it-is-kept)), the key also needs read and write on the experience's data stores: `universe-datastores.objects:read`, `:create`, `:update` and `:delete`, and `universe-datastores.versions:list`. With `state: local` it needs none of these.
+**Only with `state: datastore`** (the default; see [State](state.md#where-it-is-kept)), the key also needs read and write on the experience's data stores: `universe-datastores.objects:read`, `:create`, `:update` and `:delete`, `universe-datastores.versions:list` and `:read`, and `universe-datastores.control:create` for the first save, which makes the data store. With `state: local` it needs none of these.
 
 Make a folder for your project, if you did not in step 1, and put the key in a file called `.env` inside it:
 

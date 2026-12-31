@@ -1,9 +1,9 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-use rollout_client::{Client, Credentials, Secret};
+use rbx_web::client::{Client, Credentials, Secret};
+use rbx_web::http::testing::{FakeClock, RoutedTransport};
+use rbx_web::http::{RetryPolicy, Sender};
 use rollout_engine::doctor::STATE_STORE_ADVICE;
-use rollout_http::testing::{FakeClock, RoutedTransport};
-use rollout_http::{RetryPolicy, Sender};
 use rollout_state::{DataStoreBackend, DataStoreNames, FileStore, StoreError};
 
 use super::{ProjectStore, SaveFailure, explain_refusal};
@@ -68,9 +68,9 @@ mod limit {
     use std::sync::Arc;
     use std::time::Duration;
 
-    use rollout_client::{Client, Credentials, Secret};
-    use rollout_http::testing::{FakeClock, FakeTransport};
-    use rollout_http::{RetryPolicy, Sender};
+    use rbx_web::client::{Client, Credentials, Secret};
+    use rbx_web::http::testing::{FakeClock, FakeTransport};
+    use rbx_web::http::{RetryPolicy, Sender};
     use rollout_state::{
         DataStoreBackend, DataStoreNames, FileStore, LockRecord, SendLimit, State, StateStore,
         StoreError,
@@ -94,11 +94,12 @@ mod limit {
         let clock = FakeClock::new();
         clock.set_wall(1000);
         let client = Arc::new(Client::new(
-            Arc::new(rollout_spec::Spec::embedded().unwrap()),
+            Arc::new(rbx_web::spec::Spec::embedded().unwrap()),
             Sender::new(transport.clone(), clock, RetryPolicy::default()),
             Credentials {
                 api_key: Some(Secret::new("fake-key-for-the-project-store")),
                 cookie: None,
+                ..rollout_web::no_credentials()
             },
         ));
         (
@@ -179,7 +180,7 @@ const WRITE: &str =
 
 fn a_data_store() -> ProjectStore<RoutedTransport, FakeClock> {
     let client = std::sync::Arc::new(Client::new(
-        std::sync::Arc::new(rollout_spec::Spec::embedded().unwrap()),
+        std::sync::Arc::new(rbx_web::spec::Spec::embedded().unwrap()),
         Sender::new(
             RoutedTransport::new(),
             FakeClock::new(),
@@ -188,6 +189,7 @@ fn a_data_store() -> ProjectStore<RoutedTransport, FakeClock> {
         Credentials {
             api_key: Some(Secret::new("fake-store-key-never-real")),
             cookie: None,
+            ..rollout_web::no_credentials()
         },
     ));
     ProjectStore::DataStore(DataStoreBackend::new(

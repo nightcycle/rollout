@@ -4,8 +4,8 @@
 //! place is, in a map keyed by the place's ID. Every definition here is built inline, over real
 //! operations of the embedded spec.
 
-use rollout_lenient::Warnings;
-use rollout_spec::Spec;
+use rbx_web::lenient::Warnings;
+use rbx_web::spec::Spec;
 use serde_json::{Value, json};
 
 use super::*;
@@ -594,23 +594,23 @@ fn presence_follows_the_segment_too() {
     };
     assert_eq!(
         presence("123", assigned()),
-        Some(rollout_lenient::Presence::Present)
+        Some(rbx_web::lenient::Presence::Present)
     );
     assert_eq!(
         presence("789", assigned()),
-        Some(rollout_lenient::Presence::Missing)
+        Some(rbx_web::lenient::Presence::Missing)
     );
     assert_eq!(
         presence("123", json!({"placeScoringConfigurations": {"123": null}})),
-        Some(rollout_lenient::Presence::Null)
+        Some(rbx_web::lenient::Presence::Null)
     );
     assert_eq!(
         presence("123", json!({"placeScoringConfigurations": ["x"]})),
-        Some(rollout_lenient::Presence::WrongShape)
+        Some(rbx_web::lenient::Presence::WrongShape)
     );
     assert_eq!(
         presence("123", json!({})),
-        Some(rollout_lenient::Presence::Missing)
+        Some(rbx_web::lenient::Presence::Missing)
     );
 }
 

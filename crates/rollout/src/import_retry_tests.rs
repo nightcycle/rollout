@@ -96,7 +96,7 @@ impl Transport for DataStore {
     async fn send(&self, request: &HttpRequest) -> Result<HttpResponse, TransportError> {
         let mut entry = self.0.lock().unwrap();
         let body = match &request.body {
-            Some(rollout_http::Body::Json(value)) => value.clone(),
+            Some(rbx_web::http::Body::Json(value)) => value.clone(),
             _ => Value::Null,
         };
         let current = format!("e{}", entry.version);
@@ -209,7 +209,7 @@ fn context_over<T: Transport>(dir: &Dir, transport: T) -> crate::context::Contex
             &project,
             environment,
             &lookup,
-            rollout_client::Credentials::from_lookup(lookup),
+            rollout_web::credentials(lookup),
             transport,
             FakeClock::new(),
             &mut err,

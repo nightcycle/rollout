@@ -6,8 +6,8 @@ use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use rollout_http::testing::{FakeClock, RoutedTransport};
-use rollout_http::{Body, HttpRequest, Method};
+use rbx_web::http::testing::{FakeClock, RoutedTransport};
+use rbx_web::http::{Body, HttpRequest, Method};
 use rollout_state::{
     LockRecord, MemoryStore, Revision, StoreError, Versioned, acquire_lock, release_lock,
 };

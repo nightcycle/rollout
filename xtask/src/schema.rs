@@ -3,9 +3,9 @@
 
 use std::{collections::BTreeSet, fs, io, path::Path};
 
+use rbx_web::spec::Spec;
 use rollout_engine::doctor::{cookie_properties, cookie_writes};
 use rollout_resources::{CookieFacts, Definition, fragment_schemas, project_schema, render_schema};
-use rollout_spec::Spec;
 
 use crate::{TaskOutput, coverage, validation};
 

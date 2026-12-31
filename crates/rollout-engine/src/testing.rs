@@ -3,11 +3,11 @@
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
-use rollout_client::{Client, CookiePolicy, Credentials, Secret};
-use rollout_http::testing::{FakeClock, FakeTransport, RoutedTransport};
-use rollout_http::{HttpRequest, RetryPolicy, Sender};
+use rbx_web::client::{Client, CookiePolicy, Credentials, Secret};
+use rbx_web::http::testing::{FakeClock, FakeTransport, RoutedTransport};
+use rbx_web::http::{HttpRequest, RetryPolicy, Sender};
+use rbx_web::spec::Spec;
 use rollout_resources::{Definition, builtin};
-use rollout_spec::Spec;
 
 pub type TestClient = Client<FakeTransport, FakeClock>;
 pub type RoutedClient = Client<RoutedTransport, FakeClock>;
@@ -21,7 +21,7 @@ fn spec() -> Arc<Spec> {
         .clone()
 }
 
-fn test_client_with<T: rollout_http::Transport>(
+fn test_client_with<T: rbx_web::http::Transport>(
     transport: T,
     credentials: Credentials,
     policy: CookiePolicy,
@@ -43,10 +43,11 @@ fn both_credentials() -> Credentials {
     Credentials {
         api_key: Some(Secret::new(KEY)),
         cookie: Some(Secret::new(COOKIE)),
+        ..rollout_web::no_credentials()
     }
 }
 
-fn test_client<T: rollout_http::Transport>(transport: T) -> Client<T, FakeClock> {
+fn test_client<T: rbx_web::http::Transport>(transport: T) -> Client<T, FakeClock> {
     test_client_with(transport, both_credentials(), CookiePolicy::Allow)
 }
 
@@ -103,6 +104,7 @@ pub fn routed_client_without_cookie(
         let credentials = Credentials {
             api_key: Some(Secret::new(KEY)),
             cookie: None,
+            ..rollout_web::no_credentials()
         };
         test_client_with(transport.clone(), credentials, CookiePolicy::Allow)
     };
@@ -164,28 +166,23 @@ pub fn header<'a>(request: &'a HttpRequest, name: &str) -> Option<&'a str> {
         .map(|(_, v)| v.as_str())
 }
 
-/// The embedded spec with the built-in `localization-reads-cookie` patch's effect: the three
-/// reads it names accept the cookie too. (The engine cannot load the overlay crate; the binary's
-/// tests run the real patch.)
+/// The embedded spec with the built-in `localization-reads-cookie` patch and no other: the three
+/// reads it names accept the cookie too.
 fn spec_with_cookie_reads() -> Arc<Spec> {
-    let mut document: serde_json::Value =
-        serde_json::from_str(include_str!("../../../spec/openapi.json")).expect("spec JSON");
-    for path in [
-        "/v1/source-language/games/{gameId}",
-        "/v1/name-description/games/{gameId}",
-        "/v1/game-thumbnails/games/{gameId}/images",
-    ] {
-        let security = document["paths"][path]["get"]["security"]
-            .as_array_mut()
-            .expect("security list");
-        security.push(serde_json::json!({"roblox-legacy-cookie": []}));
-    }
-    Arc::new(Spec::from_value(document).expect("patched spec"))
+    let mut spec = Spec::embedded().expect("embedded spec");
+    let patches: Vec<_> = rollout_web::builtin()
+        .expect("built-in patches")
+        .into_iter()
+        .filter(|patch| patch.name == "localization-reads-cookie")
+        .collect();
+    assert_eq!(patches.len(), 1);
+    rollout_web::apply_to_spec(&mut spec, &patches).expect("the patch applies");
+    Arc::new(spec)
 }
 
 /// A client over `transport` with a key and a cookie, and `policy` for the cookie, over the spec
 /// with the localization reads open to the cookie.
-pub fn client_over<T: rollout_http::Transport>(
+pub fn client_over<T: rbx_web::http::Transport>(
     transport: T,
     policy: CookiePolicy,
 ) -> Client<T, FakeClock> {
@@ -241,23 +238,23 @@ impl KeyRefusingTransport {
     }
 }
 
-impl rollout_http::Transport for KeyRefusingTransport {
+impl rbx_web::http::Transport for KeyRefusingTransport {
     async fn send(
         &self,
         request: &HttpRequest,
-    ) -> Result<rollout_http::HttpResponse, rollout_http::TransportError> {
+    ) -> Result<rbx_web::http::HttpResponse, rbx_web::http::TransportError> {
         self.seen
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .push(request.clone());
-        let refuse = request.method == rollout_http::Method::Get
+        let refuse = request.method == rbx_web::http::Method::Get
             && header(request, "x-api-key").is_some()
             && self
                 .refused
                 .iter()
                 .any(|f| request.url.contains(f.as_str()));
         if refuse {
-            return Ok(rollout_http::HttpResponse {
+            return Ok(rbx_web::http::HttpResponse {
                 status: 403,
                 headers: vec![("content-type".to_owned(), "application/json".to_owned())],
                 body: br#"{"errors":[{"code":0,"message":"Insufficient scope"}]}"#.to_vec(),
@@ -269,7 +266,7 @@ impl rollout_http::Transport for KeyRefusingTransport {
 
 /// A plan as `rollout apply` makes it, over a store with no lock: what the plan saw of the lock is
 /// recorded as free, so `apply_plan` takes it. Tests that plan and then apply use this.
-pub async fn plan<T: rollout_http::Transport, C: rollout_http::Clock>(
+pub async fn plan<T: rbx_web::http::Transport, C: rbx_web::http::Clock>(
     client: &Client<T, C>,
     input: &crate::PlanInput<'_>,
 ) -> Result<crate::Plan, crate::EngineError> {
@@ -277,7 +274,7 @@ pub async fn plan<T: rollout_http::Transport, C: rollout_http::Clock>(
 }
 
 /// As [`plan`], with the environment sealed values are taken from.
-pub async fn plan_with<T: rollout_http::Transport, C: rollout_http::Clock>(
+pub async fn plan_with<T: rbx_web::http::Transport, C: rbx_web::http::Clock>(
     client: &Client<T, C>,
     input: &crate::PlanInput<'_>,
     sealing: &crate::Sealing<'_>,

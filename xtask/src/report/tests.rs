@@ -1,4 +1,4 @@
-use rollout_spec::{Change, Spec};
+use rbx_web::spec::{Change, Spec};
 
 use crate::contract::tests::{
     EXPERIENCE, PLACE_LIST, pinned, remove_operation, without_experience_name,
@@ -246,25 +246,25 @@ fn labels_body_order_and_marker_for_every_class() {
             old.clone(),
             "none",
             json!([]),
-            "no issue or pin update is needed",
+            "No operation changes were found; no issue is needed",
         ),
         (
             single(json!({"summary": "edited"})),
             "text-only",
             json!([]),
-            "without an issue",
+            "Only text-only edits were found; no issue is needed",
         ),
         (
             single(parameter(false)),
             "additive",
             json!(["spec-desync", "opportunity"]),
-            "a pull request moving the pin was opened",
+            "rollout gets them with a release of rbx-web",
         ),
         (
             without_experience_name(),
             "breaking",
             json!(["spec-desync", "breaking"]),
-            "The pin was not moved; a maintainer must review",
+            "breaks rollout until a maintainer has dealt with",
         ),
     ] {
         let report = present(&old, &new);
@@ -283,38 +283,6 @@ fn labels_body_order_and_marker_for_every_class() {
         assert!(class_offset < impact_offset);
         assert!(impact_offset < diff_offset);
         assert_eq!(body.lines().last().unwrap(), marker);
-    }
-}
-
-#[test]
-fn pull_request_policy_and_text_are_generated_by_xtask() {
-    let old = single(json!({}));
-    for (new, has_pr, has_issue) in [
-        (old.clone(), false, false),
-        (without_experience_name(), false, true),
-        (single(parameter(false)), true, true),
-        (single(json!({"summary": "edited"})), true, false),
-    ] {
-        let report = present(&old, &new);
-        let pr = &report["pull_request"];
-        assert_eq!(!pr.is_null(), has_pr);
-        if has_pr {
-            assert_eq!(pr["branch"], "spec/a1b2c3d");
-            assert_eq!(pr["title"], "Spec update: pin creator-docs a1b2c3d");
-            let body = pr["body"].as_str().unwrap();
-            assert!(body.contains(&format!("compare/{OLD}...{NEW}")));
-            assert!(body.contains(&format!("snapshot to `{NEW}`")));
-            assert_eq!(body.contains("Related issue: {{issue_url}}."), has_issue);
-            let rendered = body.replace(
-                "{{issue_url}}",
-                "https://github.com/example/rollout/issues/42",
-            );
-            assert_eq!(rendered.contains("/issues/42"), has_issue);
-            assert_eq!(
-                body.lines().last().unwrap(),
-                report["marker"].as_str().unwrap()
-            );
-        }
     }
 }
 
@@ -503,7 +471,7 @@ fn unused_removal_has_no_contract_impact_and_says_so_in_the_body() {
 fn removing_a_used_field_is_breaking_and_reports_the_same_contract_problem() {
     let new = without_experience_name();
     let report = present(&pinned(), &new);
-    let contract = contract::check(new, &rollout_overlay::builtin().unwrap()).unwrap();
+    let contract = contract::check(new, &rollout_web::builtin().unwrap()).unwrap();
     assert_eq!(report["class"], "breaking");
     assert_eq!(report["contract"], contract.problems_json());
     assert_eq!(report["contract"].as_array().unwrap().len(), 1);
@@ -571,7 +539,7 @@ fn failing_overlay_alone_is_breaking_even_when_no_definition_uses_its_target() {
 fn stale_builtin_overlays_are_listed_in_json_and_body() {
     let old = pinned();
     let mut new = old.clone();
-    rollout_overlay::apply_to_spec(&mut new, &rollout_overlay::builtin().unwrap()).unwrap();
+    rollout_web::apply_to_spec(&mut new, &rollout_web::builtin().unwrap()).unwrap();
     let report = present(&old, &new);
     assert_eq!(report["class"], "additive");
     assert_eq!(report["contract"], json!([]));
@@ -581,6 +549,7 @@ fn stale_builtin_overlays_are_listed_in_json_and_body() {
             "analytics-alert-create-required",
             "asset-create-required",
             "asset-scopes-are-alternatives",
+            "badge-reads-need-no-key",
             "conditional-rule-empty-is-dropped",
             "config-revision-skip-does-not-page",
             "event-create-required",
@@ -612,7 +581,7 @@ fn stale_builtin_overlays_are_listed_in_json_and_body() {
     assert!(body.contains("- public-reads: can be deleted"));
     assert!(body.contains("- repository-names-roblox-allows: can be deleted"));
     assert!(body.contains("- translation-quota-refresh-text: can be deleted"));
-    let overlays: Vec<_> = rollout_overlay::builtin()
+    let overlays: Vec<_> = rollout_web::builtin()
         .unwrap()
         .into_iter()
         .filter(|overlay| overlay.name != "localization-reads-cookie")
@@ -630,7 +599,7 @@ fn stale_builtin_overlays_are_listed_in_json_and_body() {
 fn truncation_retains_every_contract_used_operation_and_stale_overlay_entry() {
     let old = pinned();
     let mut new = without_experience_name();
-    rollout_overlay::apply_to_spec(&mut new, &rollout_overlay::builtin().unwrap()).unwrap();
+    rollout_web::apply_to_spec(&mut new, &rollout_web::builtin().unwrap()).unwrap();
     let mut paths = json!({});
     for index in 0..2_000 {
         paths[format!("/new-{index:04}")] =

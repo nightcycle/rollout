@@ -2,11 +2,11 @@
 
 use std::{collections::BTreeSet, path::Path};
 
-use rollout_overlay::{Origin, Overlay, apply_to_spec};
+use rbx_web::spec::Spec;
 use rollout_resources::{
     Definition, PropertyKind, builtin, builtin_with_patches, validate, validate_blocked_by,
 };
-use rollout_spec::Spec;
+use rollout_web::{Origin, Overlay, apply_to_spec};
 use serde_json::{Value, json};
 
 use crate::{TaskOutput, read_spec, validation};
@@ -94,8 +94,7 @@ pub(crate) fn check(mut spec: Spec, overlays: &[Overlay]) -> Result<Contract, St
         .iter()
         .flat_map(|overlay| {
             originals.iter().filter_map(|definition| {
-                overlay
-                    .resource_patch(&definition.kind)
+                rollout_web::resource_patch(overlay, &definition.kind)
                     .map(|patch| (definition.kind.as_str(), patch))
             })
         })
@@ -181,14 +180,14 @@ pub(crate) fn run(args: &[String]) -> Result<TaskOutput, String> {
         Some(path) => read_spec(path)?,
         None => Spec::embedded().map_err(|error| format!("Could not load pinned spec: {error}"))?,
     };
-    let mut overlays = rollout_overlay::builtin().map_err(|error| error.to_string())?;
+    let mut overlays = rollout_web::builtin().map_err(|error| error.to_string())?;
     if let Some(directory) = options.get("--patches") {
         // An explicitly supplied directory must be readable. load_dir also serves
         // optional project directories elsewhere and treats missing ones as empty.
         std::fs::read_dir(directory)
             .map_err(|error| format!("Could not read patches {directory:?}: {error}"))?;
         overlays.extend(
-            rollout_overlay::load_dir(Path::new(directory), Origin::Project)
+            rollout_web::load_dir(Path::new(directory), Origin::Project)
                 .map_err(|error| error.to_string())?,
         );
     }

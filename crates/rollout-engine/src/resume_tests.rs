@@ -14,8 +14,8 @@
 
 use std::path::Path;
 
-use rollout_http::testing::RoutedTransport;
-use rollout_http::{Body, HttpRequest, HttpResponse, Method, Transport, TransportError};
+use rbx_web::http::testing::RoutedTransport;
+use rbx_web::http::{Body, HttpRequest, HttpResponse, Method, Transport, TransportError};
 use rollout_state::{MemoryStore, State};
 use serde_json::{Map, Value, json};
 
@@ -187,7 +187,7 @@ fn sections(project: Value) -> Map<String, Value> {
 
 /// Apply `project` (the campaign's properties) to campaign 555, bound, through `client`.
 async fn apply_over<T: Transport>(
-    client: &rollout_client::Client<T, rollout_http::testing::FakeClock>,
+    client: &rbx_web::client::Client<T, rbx_web::http::testing::FakeClock>,
     project: Value,
     allow_spending: bool,
 ) -> ApplyReport {
@@ -196,7 +196,7 @@ async fn apply_over<T: Transport>(
 
 /// As `apply_over`, with the definitions the test gives.
 async fn apply_with_definitions<T: Transport>(
-    client: &rollout_client::Client<T, rollout_http::testing::FakeClock>,
+    client: &rbx_web::client::Client<T, rbx_web::http::testing::FakeClock>,
     definitions: &[rollout_resources::Definition],
     project: Value,
     allow_spending: bool,
@@ -277,7 +277,7 @@ async fn run_refusing(
             field,
             why,
         },
-        rollout_client::CookiePolicy::Allow,
+        rbx_web::client::CookiePolicy::Allow,
     );
     let report = apply_over(&client, project, true).await;
     report

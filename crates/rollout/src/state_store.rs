@@ -1,8 +1,8 @@
 //! The command layer's two possible stores. No dynamic dispatch is needed for
 //! StateStore's asynchronous methods.
 
+use rbx_web::http::{Clock, Transport};
 use rollout_engine::doctor::STATE_STORE_ADVICE;
-use rollout_http::{Clock, Transport};
 use rollout_state::{
     DataStoreBackend, FileStore, LockRecord, Revision, SendLimit, State, StateStore, StoreError,
     Versioned,

@@ -6,8 +6,8 @@
 //! the kind changed. Nothing here has been run against Roblox, so none of the three is checked,
 //! and none says Roblox leaves it out while it is unset.
 
-use rollout_lenient::Warnings;
-use rollout_spec::Spec;
+use rbx_web::lenient::Warnings;
+use rbx_web::spec::Spec;
 use serde_json::{Value, json};
 
 use super::*;
@@ -165,7 +165,7 @@ fn the_spec_gives_the_read_and_the_writes_the_fields_they_name() {
     );
     for id in [CREATE, UPDATE] {
         let transport = &spec.operation(id).unwrap().transports[0];
-        let found = rollout_spec::request_fields(&spec, transport);
+        let found = rbx_web::spec::request_fields(&spec, transport);
         assert!(found.contains_key("/request/published"), "{id}");
         assert!(
             found.contains_key("/request/creationContext/creator/experienceId"),
@@ -175,7 +175,7 @@ fn the_spec_gives_the_read_and_the_writes_the_fields_they_name() {
 
     // The fixture of these tests has the fields the read returns, and not the write-only ones.
     let transport = &spec.operation(READ).unwrap().transports[0];
-    let response = rollout_spec::response_fields(&spec, transport);
+    let response = rbx_web::spec::response_fields(&spec, transport);
     let top: std::collections::BTreeSet<String> = response
         .keys()
         .filter(|p| p.matches('/').count() == 1)

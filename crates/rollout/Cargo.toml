@@ -12,16 +12,13 @@ name = "rollout"
 path = "src/main.rs"
 
 [dependencies]
-rollout-spec.workspace = true
-rollout-http.workspace = true
-rollout-lenient.workspace = true
-rollout-client.workspace = true
-rollout-overlay.workspace = true
+rbx-web.workspace = true
+rbx-web-cli.workspace = true
+rollout-web.workspace = true
 rollout-engine.workspace = true
 rollout-resources.workspace = true
 rollout-state.workspace = true
 clap.workspace = true
-dotenvy.workspace = true
 serde_json.workspace = true
 serde_yaml_ng.workspace = true
 thiserror.workspace = true

@@ -7,8 +7,8 @@
 
 use std::path::{Path, PathBuf};
 
-use rollout_http::testing::{FakeClock, RoutedTransport};
-use rollout_http::{Body, HttpRequest, Method};
+use rbx_web::http::testing::{FakeClock, RoutedTransport};
+use rbx_web::http::{Body, HttpRequest, Method};
 use rollout_state::{FileStore, State, StateStore};
 use serde_json::{Value, json};
 

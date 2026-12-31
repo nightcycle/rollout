@@ -20,7 +20,7 @@ read:
     params: { universeId: $id }
     optional: true
   # No API key can read this: Roblox's document asks for a scope that Roblox does not offer to a
-  # key (overlays/localization-scope-not-offered.yml). It is read with the cookie.
+  # key (rbx-web's patch localization-scope-not-offered). It is read with the cookie.
   language:
     op: GET gameinternationalization/v1/source-language/games/{gameId}
     params: { gameId: $id }
@@ -30,7 +30,7 @@ read:
     params: { gameId: $id }
     optional: true
   # The automatic translation reports. Roblox's document lists both for an API key and for the cookie (scope
-  # universe.localization:read), but no key is offered that scope (overlays/localization-scope-not-offered.yml),
+  # universe.localization:read), but no key is offered that scope (rbx-web's patch localization-scope-not-offered),
   # so they are read with the cookie. Roblox answers 503 `Feature is disabled` when the feature is off. Either
   # way a failure makes only these values unknown. Nothing here is written.
   translationQuota:
@@ -380,7 +380,7 @@ properties:
     read: translationQuota:/monthlyQuota/capacity
     read-only: true
   # Read as text, not as a time: seen live on 2026-12-05 it came back as "0001-01-01T00:00:00" (no zone) where no refresh has
-  # happened, which is not RFC 3339 (overlays/translation-quota-refresh-text.yml).
+  # happened, which is not RFC 3339 (rbx-web's patch translation-quota-refresh-text).
   translationQuota.monthly.previousRefresh:
     type: string
     verified: probed

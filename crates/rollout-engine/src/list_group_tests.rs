@@ -3,8 +3,8 @@
 //! asks for. The definitions are written inline over the pinned spec's per-language thumbnail list;
 //! no built-in kind is used.
 
-use rollout_http::Method;
-use rollout_lenient::Warnings;
+use rbx_web::http::Method;
+use rbx_web::lenient::Warnings;
 use rollout_resources::{Definition, Observed, Sources, observe};
 use serde_json::{Value, json};
 

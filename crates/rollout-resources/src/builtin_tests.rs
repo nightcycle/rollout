@@ -1,6 +1,6 @@
 use std::collections::BTreeSet;
 
-use rollout_lenient::Warnings;
+use rbx_web::lenient::Warnings;
 use serde_json::{Value, json};
 
 use super::*;
@@ -1181,18 +1181,15 @@ fn every_writable_builtin_property_has_a_write() {
 
 #[test]
 fn builtin_writes_validate_and_use_exact_spec_field_spelling() {
-    let spec = rollout_spec::Spec::embedded().unwrap();
-    let mut document = spec.document().clone();
-    // The existing place-list overlay supplies the list's item ID for full validation.
-    // Use the checked-in patch instead of duplicating its schema in this test.
-    let overlay: Value =
-        serde_yaml_ng::from_str(include_str!("../../../overlays/place-list-items.yml")).unwrap();
-    for (op, patch) in overlay["operations"].as_object().unwrap() {
-        for transport in &spec.operation(op).unwrap().transports {
-            rollout_spec::merge_patch(document.pointer_mut(&transport.pointer).unwrap(), patch);
-        }
-    }
-    let spec = rollout_spec::Spec::from_value(document).unwrap();
+    let mut spec = rbx_web::spec::Spec::embedded().unwrap();
+    // The built-in place-list patch supplies the list's item ID for full validation.
+    let patches: Vec<_> = rbx_web::overlay::builtin()
+        .unwrap()
+        .into_iter()
+        .filter(|patch| patch.name == "place-list-items")
+        .collect();
+    assert_eq!(patches.len(), 1);
+    rbx_web::overlay::apply_to_spec(&mut spec, &patches).unwrap();
     for definition in builtin().unwrap() {
         assert_eq!(validate(&definition, &spec), [], "{}", definition.kind);
         for (name, target) in definition
@@ -1220,7 +1217,7 @@ fn builtin_writes_validate_and_use_exact_spec_field_spelling() {
                     definition.kind
                 );
             }
-            let responses = rollout_spec::response_fields(&spec, transport);
+            let responses = rbx_web::spec::response_fields(&spec, transport);
             // With `finished-in`, the ID is below a member of a map in the poll's answer, which the
             // flattened fields leave out: the contract check above reads it there.
             let in_member = target
@@ -1242,7 +1239,7 @@ fn builtin_writes_validate_and_use_exact_spec_field_spelling() {
             if matches!(target.body, BodyKind::Raw | BodyKind::None) {
                 continue;
             }
-            let fields = rollout_spec::request_fields(&spec, transport);
+            let fields = rbx_web::spec::request_fields(&spec, transport);
             // The spec writes a position in a list as `[]`.
             let spelled = |pointer: &str| -> String {
                 pointer

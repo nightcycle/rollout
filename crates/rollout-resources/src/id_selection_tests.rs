@@ -2,8 +2,8 @@
 //! array" in `docs/13`): where the definition may use it, how it is read, and the contract check,
 //! over real operations of the embedded spec.
 
-use rollout_lenient::Warnings;
-use rollout_spec::Spec;
+use rbx_web::lenient::Warnings;
+use rbx_web::spec::Spec;
 use serde_json::json;
 
 use super::*;

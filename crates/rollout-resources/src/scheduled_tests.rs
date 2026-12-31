@@ -2,8 +2,8 @@
 //! value that Roblox has queued is read from. What loading accepts, the contract check of the two
 //! pointers, and reading what is scheduled out of a response.
 
-use rollout_lenient::Warnings;
-use rollout_spec::Spec;
+use rbx_web::lenient::Warnings;
+use rbx_web::spec::Spec;
 use serde_json::{Value, json};
 
 use super::*;

@@ -3,8 +3,8 @@
 //!
 //! All of them are read-only. Nothing here has been run against Roblox, so none is checked.
 
-use rollout_lenient::Warnings;
-use rollout_spec::Spec;
+use rbx_web::lenient::Warnings;
+use rbx_web::spec::Spec;
 use serde_json::{Value, json};
 
 use super::*;

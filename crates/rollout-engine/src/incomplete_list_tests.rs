@@ -11,8 +11,8 @@
 
 use std::path::Path;
 
-use rollout_http::testing::RoutedTransport;
-use rollout_http::{HttpRequest, Method};
+use rbx_web::http::testing::RoutedTransport;
+use rbx_web::http::{HttpRequest, Method};
 use rollout_resources::Definition;
 use rollout_state::{MemoryStore, State};
 use serde_json::{Map, Value, json};
@@ -279,7 +279,7 @@ async fn a_group_that_is_not_an_object_fails_the_list_with_its_position() {
                 parent_id: Some("100"),
             },
             &Default::default(),
-            &mut rollout_lenient::Warnings::new(),
+            &mut rbx_web::lenient::Warnings::new(),
         )
         .await;
         match read {
@@ -427,7 +427,7 @@ async fn the_list_says_where_its_response_lacked_the_items() {
                     parent_id: Some("100"),
                 },
                 &ctx,
-                &mut rollout_lenient::Warnings::new(),
+                &mut rbx_web::lenient::Warnings::new(),
             )
             .await
             .unwrap()

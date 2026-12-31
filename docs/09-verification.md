@@ -2346,6 +2346,18 @@ So no key can make this read, and the cookie can. Until now rollout sent only th
 - **The director's fixes** are words only: the two strings in `doctor.rs`, one new test of a project with one environment (both lines), four test strings, six doc pages. doctor's `Result:` order, the index rule and import are untouched.
 - **Not run by the reading:** the binary and anything live; `s56_pairs` and `r43_p4`; refused projects across the git-state matrix; the variable case of finding 1 and the `{kind}.list` case of finding 4 (by reading only); the release workflow and a Rokit install.
 
+**0.11.1 released** (2026-12-08).
+- The version bump, `d130193`, changed only the ten workspace crates' versions in `Cargo.lock`, `Cargo.toml` and the changelog. The gate passed on a clean snapshot on a detached HEAD, with a build folder of its own (5,144 tests, at 06:14): round 78's 5,143 and the one test of the fifty-eighth reading's wording fixes (`99ad9be`).
+- No build of this release was run against Roblox: nothing in it makes or changes a request.
+- Pull request 25's CI passed on Linux, macOS and Windows (41, 37 and 52 minutes), and the pull request was merged at 07:08. `v0.11.1` was tagged on the merge, `4aad057`, whose tree is `d130193`'s.
+- The release workflow ran from 07:08 to 07:42: Verify (26 minutes), then five builds and a draft.
+- Every checksum in `SHA256SUMS` matched. The Windows binary printed `rollout 0.11.1` and the spec `15274606f1`.
+- **The released Windows binary's `doctor --offline`, on two scratch projects with no network:** staging's overrides holding `experience.visibility` gave exit 1, ``failed - 1 of 2 environments would be refused by `rollout plan`: staging`` with the overrides named, and nothing on standard error; an `overrides:` with nothing under it gave exit 0 and ``ok - 2 environments pass the checks `rollout plan` makes of the project's values``.
+- The notes were set from `CHANGELOG.md`, and the release was published as the latest at 07:43.
+- The schema URL that `rollout init` writes for 0.11.1 served the file (HTTP 200), identical to the tagged `schema/rollout.schema.json`.
+- **Rokit 1.0.0, in the second new user's project:** `rokit update nightcycle/rollout` changed `rokit.toml` from 0.11.0 to 0.11.1, `rokit install` installed it, and `rollout --version` printed `rollout 0.11.1`.
+- **The spec watcher ran during the release** (04:28): issue 23 and pull request 24, creator-docs `1527460` to `016eec0`; 99 operations removed (the `auth` web API and two others, none used by rollout), 33 changed, 8 added. Four that rollout uses changed in the document's words only: the two badge reads now also accept an API key with `badge:read`, and the secrets reads list their scope twice. The contract check passed in the watcher. **Not reviewed and not merged:** 0.11.1 ships the pin `1527460`, and the pull request waits for the owner's word.
+
 ## Tests
 
 ### Unit tests

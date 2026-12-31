@@ -2,7 +2,7 @@
 //! `omit-when-absent`, `against`, `compare`) and `then.nothing-to-publish`. What loading refuses, what the contract
 //! says, and how a refusal is recognised. Nothing here has been run against Roblox.
 
-use rollout_spec::Spec;
+use rbx_web::spec::Spec;
 use serde_json::json;
 
 use super::*;

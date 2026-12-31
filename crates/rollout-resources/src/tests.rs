@@ -1,7 +1,7 @@
 use std::collections::BTreeSet;
 
-use rollout_lenient::Warnings;
-use rollout_spec::Spec;
+use rbx_web::lenient::Warnings;
+use rbx_web::spec::Spec;
 use serde_json::{Value, json};
 
 use super::*;
@@ -688,7 +688,7 @@ fn observe_flags() {
     assert_eq!(w.len(), 1);
 }
 
-fn only_warning(w: &Warnings) -> rollout_lenient::Warning {
+fn only_warning(w: &Warnings) -> rbx_web::lenient::Warning {
     assert_eq!(w.len(), 1, "{:?}", w.iter().collect::<Vec<_>>());
     w.iter().next().cloned().unwrap()
 }

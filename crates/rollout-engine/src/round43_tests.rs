@@ -9,8 +9,8 @@
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use rollout_http::testing::{FakeClock, RoutedTransport};
-use rollout_http::{HttpRequest, Method};
+use rbx_web::http::testing::{FakeClock, RoutedTransport};
+use rbx_web::http::{HttpRequest, Method};
 use rollout_resources::Definition;
 use rollout_state::{MemoryStore, State};
 use serde_json::{Map, Value, json};
@@ -163,7 +163,7 @@ impl Env {
             .find(|r| r.method == method && r.url.contains(containing))
             .unwrap_or_else(|| panic!("no {method} {containing}: {:?}", self.writes()));
         match request.body {
-            Some(rollout_http::Body::Json(value)) => value,
+            Some(rbx_web::http::Body::Json(value)) => value,
             other => panic!("no JSON body: {other:?}"),
         }
     }

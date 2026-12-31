@@ -1,7 +1,7 @@
 //! Offline contract and planning tests for the config definition, not registered as a builtin.
 
-use rollout_lenient::Warnings;
-use rollout_spec::{ParamLocation, Spec};
+use rbx_web::lenient::Warnings;
+use rbx_web::spec::{ParamLocation, Spec};
 use serde_json::{Value, json};
 
 use super::*;

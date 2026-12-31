@@ -7,8 +7,8 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::time::Duration;
 
-use rollout_http::testing::{FakeClock, RoutedTransport};
-use rollout_http::{
+use rbx_web::http::testing::{FakeClock, RoutedTransport};
+use rbx_web::http::{
     Clock, HttpRequest, HttpResponse, Method, RetryPolicy, Sender, Transport, TransportError,
 };
 use rollout_state::{
@@ -72,7 +72,7 @@ impl Transport for SlowTransport {
 }
 
 struct Env {
-    client: rollout_client::Client<SlowTransport, FakeClock>,
+    client: rbx_web::client::Client<SlowTransport, FakeClock>,
     transport: SlowTransport,
     clock: FakeClock,
     dir: PathBuf,
@@ -89,13 +89,14 @@ impl Env {
             wall_after_write: Arc::default(),
             limit: Arc::default(),
         };
-        let spec = Arc::new(rollout_spec::Spec::embedded().unwrap());
-        let client = rollout_client::Client::new(
+        let spec = Arc::new(rbx_web::spec::Spec::embedded().unwrap());
+        let client = rbx_web::client::Client::new(
             spec,
             Sender::new(transport.clone(), clock.clone(), RetryPolicy::default()),
-            rollout_client::Credentials {
-                api_key: Some(rollout_client::Secret::new(KEY)),
-                cookie: Some(rollout_client::Secret::new(COOKIE)),
+            rbx_web::client::Credentials {
+                api_key: Some(rbx_web::client::Secret::new(KEY)),
+                cookie: Some(rbx_web::client::Secret::new(COOKIE)),
+                ..rollout_web::no_credentials()
             },
         );
         let env = Self {
@@ -600,17 +601,18 @@ fn bound_badges() -> State {
     state
 }
 
-fn client_over(env: &Env) -> rollout_client::Client<SlowTransport, FakeClock> {
-    rollout_client::Client::new(
-        Arc::new(rollout_spec::Spec::embedded().unwrap()),
+fn client_over(env: &Env) -> rbx_web::client::Client<SlowTransport, FakeClock> {
+    rbx_web::client::Client::new(
+        Arc::new(rbx_web::spec::Spec::embedded().unwrap()),
         Sender::new(
             env.transport.clone(),
             env.clock.clone(),
             RetryPolicy::default(),
         ),
-        rollout_client::Credentials {
-            api_key: Some(rollout_client::Secret::new(KEY)),
-            cookie: Some(rollout_client::Secret::new(COOKIE)),
+        rbx_web::client::Credentials {
+            api_key: Some(rbx_web::client::Secret::new(KEY)),
+            cookie: Some(rbx_web::client::Secret::new(COOKIE)),
+            ..rollout_web::no_credentials()
         },
     )
 }
@@ -626,7 +628,7 @@ fn options_of(owner: &'static str, now: u64) -> ApplyOptions<'static> {
 struct RunB<'a> {
     defs: &'a [Definition],
     project: &'a Value,
-    client: &'a rollout_client::Client<SlowTransport, FakeClock>,
+    client: &'a rbx_web::client::Client<SlowTransport, FakeClock>,
 }
 
 /// A memory store whose first renewal by run A is slow: the monotonic clock moves on by `mono_by`
@@ -771,7 +773,7 @@ struct RunA<'a> {
     env: &'a Env,
     defs: [Definition; 1],
     project: Value,
-    client: rollout_client::Client<SlowTransport, FakeClock>,
+    client: rbx_web::client::Client<SlowTransport, FakeClock>,
 }
 
 impl<'a> RunA<'a> {
@@ -1510,7 +1512,7 @@ async fn a_lease_that_ends_between_a_budget_cut_and_the_resume_stops_the_run_bef
     assert_eq!(writes.len(), 1, "{writes:?}");
     assert_eq!(
         writes[0].body,
-        Some(rollout_http::Body::Json(
+        Some(rbx_web::http::Body::Json(
             json!({"budget": {"amountMicros": "3000000"}})
         )),
         "{writes:?}"

@@ -2,11 +2,11 @@
 
 use std::{fs, ops::Range, path::Path};
 
+use rbx_web::spec::Spec;
 use rollout_engine::doctor::{
     AuthNeed, CookieWrite, OperationUse, cookie_properties, cookie_writes, operations_used,
 };
 use rollout_resources::{Definition, PropertyDef, PropertyKind, RemoveDef, Verified};
-use rollout_spec::Spec;
 
 use crate::{TaskOutput, contract, validation};
 
@@ -50,7 +50,7 @@ fn builtin_block() -> Result<String, String> {
 pub(super) fn builtin_inputs(task: &str) -> Result<(Vec<Definition>, Spec), String> {
     let mut spec =
         Spec::embedded().map_err(|error| format!("Could not load pinned spec: {error}"))?;
-    let overlays = rollout_overlay::builtin().map_err(|error| error.to_string())?;
+    let overlays = rollout_web::builtin().map_err(|error| error.to_string())?;
     // Share contract's resource-patch loading and validation, including future overlays.
     let contract = contract::check(spec.clone(), &overlays)?;
     if !contract.problems.is_empty() {
@@ -59,7 +59,7 @@ pub(super) fn builtin_inputs(task: &str) -> Result<(Vec<Definition>, Spec), Stri
             contract.problems.len()
         ));
     }
-    rollout_overlay::apply_to_spec(&mut spec, &overlays).map_err(|error| error.to_string())?;
+    rollout_web::apply_to_spec(&mut spec, &overlays).map_err(|error| error.to_string())?;
     Ok((contract.definitions, spec))
 }
 

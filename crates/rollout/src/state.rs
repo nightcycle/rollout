@@ -7,9 +7,9 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use clap::{Args, Subcommand};
+use rbx_web::http::{Clock, Transport};
 use rollout_engine::project::StateBackend;
 use rollout_engine::{Environment, Project, select_environment};
-use rollout_http::{Clock, Transport};
 use rollout_resources::Definition;
 use rollout_state::{
     BindError, MoveError, RollbackError, RollbackOptions, State, StateStore, StoreError,
@@ -1064,8 +1064,7 @@ async fn run_restore(
 /// project's patches. Empty when the definitions cannot be loaded: the check is then skipped.
 fn named_sections(dir: &Path) -> Vec<String> {
     let patches = dir.join("patches");
-    let Ok(loaded) = rollout_overlay::load_spec(patches.is_dir().then_some(patches.as_path()))
-    else {
+    let Ok(loaded) = rollout_web::load_spec(patches.is_dir().then_some(patches.as_path())) else {
         return Vec::new();
     };
     let Ok(definitions) = crate::context::definitions(&loaded.overlays) else {
@@ -1086,7 +1085,7 @@ fn named_sections(dir: &Path) -> Vec<String> {
 /// The definitions, with the project's patches. `None` when they cannot be loaded.
 fn project_definitions(dir: &Path) -> Option<Vec<Definition>> {
     let patches = dir.join("patches");
-    let loaded = rollout_overlay::load_spec(patches.is_dir().then_some(patches.as_path())).ok()?;
+    let loaded = rollout_web::load_spec(patches.is_dir().then_some(patches.as_path())).ok()?;
     crate::context::definitions(&loaded.overlays).ok()
 }
 

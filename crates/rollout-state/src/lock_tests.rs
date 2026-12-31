@@ -8,9 +8,9 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use rollout_client::{Client, Credentials, Secret};
-use rollout_http::testing::FakeClock;
-use rollout_http::{
+use rbx_web::client::{Client, Credentials, Secret};
+use rbx_web::http::testing::FakeClock;
+use rbx_web::http::{
     Body, HttpRequest, HttpResponse, Method, RetryPolicy, Sender, Transport, TransportError,
 };
 use serde_json::{Value, json};
@@ -335,10 +335,11 @@ fn entries_backend() -> (DataStoreBackend<Entries, FakeClock>, Entries) {
             max_retry_after: Duration::ZERO,
         },
     );
-    let spec = Arc::new(rollout_spec::Spec::embedded().unwrap());
+    let spec = Arc::new(rbx_web::spec::Spec::embedded().unwrap());
     let credentials = Credentials {
         api_key: Some(Secret::new("sk-rollout-fake-api-key-987654321")),
         cookie: None,
+        ..rollout_web::no_credentials()
     };
     let client = Arc::new(Client::new(spec, sender, credentials));
     (

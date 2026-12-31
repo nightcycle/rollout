@@ -3,8 +3,8 @@
 use std::path::{Path, PathBuf};
 
 use clap::Parser;
-use rollout_http::testing::{FakeClock, FakeTransport};
-use rollout_spec::Spec;
+use rbx_web::http::testing::{FakeClock, FakeTransport};
+use rbx_web::spec::Spec;
 use serde_json::{Value, json};
 
 use super::{SpecCommand, grouped_count};
@@ -94,7 +94,7 @@ fn expected_text(project_overlays: usize) -> String {
         .split('T')
         .next()
         .unwrap();
-    let builtin = rollout_overlay::builtin().unwrap().len();
+    let builtin = rollout_web::builtin().unwrap().len();
     format!(
         "Roblox OpenAPI document\n  commit:      {} ({date})\n  operations:  {} ({} before merging duplicates)\n  overlays:    {builtin} built-in, {project_overlays} project\n",
         commit.chars().take(12).collect::<String>(),
@@ -153,7 +153,7 @@ fn json_has_exact_keys_types_and_values_from_the_spec_and_pin() {
             "sha256": pin["sha256"],
             "operations": spec.len(),
             "rawOperations": spec.raw_operation_count(),
-            "overlays": {"builtin": rollout_overlay::builtin().unwrap().len(), "project": 1},
+            "overlays": {"builtin": rollout_web::builtin().unwrap().len(), "project": 1},
         })
     );
     for key in ["commit", "date", "sha256"] {

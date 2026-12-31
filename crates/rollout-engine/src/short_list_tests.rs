@@ -3,8 +3,8 @@
 
 use std::path::Path;
 
-use rollout_http::Method;
-use rollout_http::testing::RoutedTransport;
+use rbx_web::http::Method;
+use rbx_web::http::testing::RoutedTransport;
 use rollout_resources::{Definition, builtin_with_patches};
 use rollout_state::{MemoryStore, State};
 use serde_json::{Map, Value, json};

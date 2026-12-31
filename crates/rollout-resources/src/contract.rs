@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use rollout_spec::{Method, Spec, request_fields, response_fields};
+use rbx_web::spec::{Method, Spec, request_fields, response_fields};
 
 use crate::chunked::ChunkedDef;
 use crate::definition::{

@@ -2,8 +2,8 @@
 
 use std::path::{Path, PathBuf};
 
-use rollout_http::HttpRequest;
-use rollout_http::testing::{FakeClock, FakeTransport};
+use rbx_web::http::HttpRequest;
+use rbx_web::http::testing::{FakeClock, FakeTransport};
 use rollout_state::{FileStore, State, StateStore};
 use serde_json::{Value, json};
 
@@ -1193,7 +1193,7 @@ fn a_translator_to_add_is_planned_as_a_create_at_its_address_and_nothing_is_writ
     // One read of the list, and nothing that changes anything.
     let requests = result.requests();
     assert_eq!(requests.len(), 1, "{requests:?}");
-    assert_eq!(requests[0].method, rollout_http::Method::Get);
+    assert_eq!(requests[0].method, rbx_web::http::Method::Get);
     assert_eq!(requests[0].url, TRANSLATORS);
 }
 
@@ -1233,7 +1233,7 @@ Plan: 1 to create.
     assert!(
         requests
             .iter()
-            .all(|r| r.method == rollout_http::Method::Get)
+            .all(|r| r.method == rbx_web::http::Method::Get)
     );
 }
 
@@ -1817,7 +1817,7 @@ fn a_plan_of_localization_entries_prints_the_translations_and_what_roblox_keeps(
     assert!(
         requests
             .iter()
-            .all(|r| r.method == rollout_http::Method::Get)
+            .all(|r| r.method == rbx_web::http::Method::Get)
     );
     for line in [
         "~ localizationEntries.play\n",
@@ -1947,7 +1947,7 @@ fn the_plan_shows_an_assets_versions_newest_first_and_they_are_no_change() {
             .url
             .ends_with("/assets/v1/assets/123/versions?maxPageSize=50")
     );
-    assert_eq!(requests[0].method, rollout_http::Method::Get);
+    assert_eq!(requests[0].method, rbx_web::http::Method::Get);
 }
 
 #[test]
@@ -2088,7 +2088,7 @@ fn the_plan_shows_a_configs_revisions_newest_first_and_they_are_no_change() {
     assert!(
         requests
             .iter()
-            .all(|r| r.method == rollout_http::Method::Get)
+            .all(|r| r.method == rbx_web::http::Method::Get)
     );
 }
 

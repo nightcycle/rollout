@@ -7,9 +7,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
-use rollout_client::{AuthOverride, CallBody, CallOptions, Client, ClientError};
-use rollout_http::{Clock, Transport};
-use rollout_lenient::{Lookup, Presence, Reader, Warning, Warnings};
+use rbx_web::client::{AuthOverride, CallBody, CallOptions, Client, ClientError};
+use rbx_web::http::{Clock, Transport};
+use rbx_web::lenient::{Lookup, Presence, Reader, Warning, Warnings};
 use rollout_resources::{
     AbsenceDoubt, ContextValues, Definition, FreshValue, IdPart, ListDef, ParamContext,
     PropertyDef, ReadRef, SourceDef, Sources, context_sources, join_pieces, list_filters_resolve,

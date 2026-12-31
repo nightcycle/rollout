@@ -6,13 +6,13 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use rollout_client::{Client, CookiePolicy, Credentials};
+use rbx_web::client::{Client, CookiePolicy, Credentials};
+use rbx_web::http::{Clock, RetryPolicy, Sender, Transport};
 use rollout_engine::project::StateBackend;
 use rollout_engine::{
     AuthMode, DiskFiles, Environment, Head, Origins, Project, ResolvedProject, SectionInclude,
     git_head, select_environment_for_head,
 };
-use rollout_http::{Clock, RetryPolicy, Sender, Transport};
 use rollout_resources::Definition;
 use rollout_state::{DataStoreBackend, DataStoreNames, FileStore, State, StateStore};
 use serde_json::{Map, Value};
@@ -135,7 +135,7 @@ pub(crate) async fn build_context<T: Transport, C: Clock>(
     require_state_key(backend, &credentials)?;
 
     let patches = dir.join("patches");
-    let loaded = rollout_overlay::load_spec(patches.is_dir().then_some(patches.as_path()))
+    let loaded = rollout_web::load_spec(patches.is_dir().then_some(patches.as_path()))
         .map_err(|error| error.to_string())?;
     let definitions = definitions(&loaded.overlays)?;
     // The fragments are read before anything is asked of Roblox or of the state store: a project
@@ -270,7 +270,7 @@ pub(crate) fn resolve_fragments_lazily(
         return resolve_fragments(dir, project, &[], lookup);
     }
     let patches = dir.join("patches");
-    let loaded = rollout_overlay::load_spec(patches.is_dir().then_some(patches.as_path()))
+    let loaded = rollout_web::load_spec(patches.is_dir().then_some(patches.as_path()))
         .map_err(|error| error.to_string())?;
     let definitions = definitions(&loaded.overlays)?;
     resolve_fragments(dir, project, &definitions, lookup)
@@ -384,9 +384,7 @@ pub(crate) fn emptied_sections(project: &Project, environment: &Environment) -> 
 }
 
 /// The built-in definitions with every overlay's resource patches applied.
-pub(crate) fn definitions(
-    overlays: &[rollout_overlay::Overlay],
-) -> Result<Vec<Definition>, String> {
+pub(crate) fn definitions(overlays: &[rollout_web::Overlay]) -> Result<Vec<Definition>, String> {
     let kinds: Vec<String> = rollout_resources::builtin()
         .map_err(|error| error.to_string())?
         .into_iter()
@@ -395,7 +393,7 @@ pub(crate) fn definitions(
     let mut patches: Vec<(&str, &Value)> = Vec::new();
     for kind in &kinds {
         for overlay in overlays {
-            if let Some(patch) = overlay.resource_patch(kind) {
+            if let Some(patch) = rollout_web::resource_patch(overlay, kind) {
                 patches.push((kind.as_str(), patch));
             }
         }
@@ -518,10 +516,10 @@ pub(crate) fn state_client<T: Transport, C: Clock>(
     if backend == StateBackend::Local {
         return Ok(None);
     }
-    let credentials = Credentials::from_lookup(lookup);
+    let credentials = rollout_web::credentials(lookup);
     require_state_key(backend, &credentials)?;
     let patches = dir.join("patches");
-    let loaded = rollout_overlay::load_spec(patches.is_dir().then_some(patches.as_path()))
+    let loaded = rollout_web::load_spec(patches.is_dir().then_some(patches.as_path()))
         .map_err(|error| error.to_string())?;
     let mut client = Client::new(
         Arc::new(loaded.spec),

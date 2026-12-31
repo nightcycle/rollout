@@ -6,9 +6,9 @@ use serde_json::json;
 use super::*;
 use crate::plan::{Action, PlanInput, plan};
 use crate::testing::{client, definition, routed_client};
-use rollout_client::Client;
-use rollout_http::testing::{FakeClock, RoutedTransport};
-use rollout_http::{Method, Transport};
+use rbx_web::client::Client;
+use rbx_web::http::testing::{FakeClock, RoutedTransport};
+use rbx_web::http::{Method, Transport};
 
 const OPTIONS: ImportOptions = ImportOptions {
     download_files: true,
@@ -137,7 +137,7 @@ fn pass_body(name: &str, price: i64, icon: bool) -> Value {
 const CDN: &str = "https://c0.rbxcdn.com/asset-one";
 const THUMB: &str = "https://t0.rbxcdn.com/thumb-one";
 
-fn script_download(transport: &rollout_http::testing::FakeTransport, bytes: &[u8]) {
+fn script_download(transport: &rbx_web::http::testing::FakeTransport, bytes: &[u8]) {
     transport.push_json(200, json!({"location": CDN}));
     transport.push_response(200, vec![], bytes.to_vec());
 }
@@ -146,7 +146,7 @@ fn section<'a>(result: &'a ImportResult, key: &str) -> &'a Value {
     result.sections.get(key).unwrap()
 }
 
-fn requested(transport: &rollout_http::testing::FakeTransport) -> Vec<String> {
+fn requested(transport: &rbx_web::http::testing::FakeTransport) -> Vec<String> {
     transport.requests().iter().map(|r| r.url.clone()).collect()
 }
 
@@ -489,7 +489,7 @@ async fn a_kind_that_cannot_be_listed_does_not_stop_the_others() {
 
 // ---------------------------------------------------------------- files
 
-fn script_one_pass(transport: &rollout_http::testing::FakeTransport) {
+fn script_one_pass(transport: &rbx_web::http::testing::FakeTransport) {
     transport.push_json(200, pass_list(&[1]));
     transport.push_json(200, pass_body("VIP", 5, true));
 }

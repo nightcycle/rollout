@@ -7,11 +7,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::time::Duration;
 
-use rollout_client::{
+use rbx_web::client::{
     CallBody, CallOptions, CallOutcome, Client, ClientError, FormFile, content_type_for,
 };
-use rollout_http::{Clock, Transport};
-use rollout_lenient::{Presence, Reader, Warning, Warnings};
+use rbx_web::http::{Clock, Transport};
+use rbx_web::lenient::{Presence, Reader, Warning, Warnings};
 use rollout_resources::{
     ContextValues, Definition, Difference, Done, FreshValue, Observed, ParamContext, PropertyKind,
     ReadRef, RemoveDef, Sources, Through, WaitCall, WriteBody, WriteCall, carry_held_text, compare,

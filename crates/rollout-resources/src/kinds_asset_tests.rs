@@ -4,8 +4,8 @@
 //! them, so the definition has no `list`, no `label` and no `parent`. The list, label and
 //! suggested-label checks of the other kinds' tests do not apply here and are not faked.
 
-use rollout_lenient::Warnings;
-use rollout_spec::Spec;
+use rbx_web::lenient::Warnings;
+use rbx_web::spec::Spec;
 use serde_json::{Value, json};
 
 use super::*;

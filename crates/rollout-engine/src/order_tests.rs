@@ -9,8 +9,8 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
-use rollout_http::testing::RoutedTransport;
-use rollout_http::{Body, HttpRequest, Method};
+use rbx_web::http::testing::RoutedTransport;
+use rbx_web::http::{Body, HttpRequest, Method};
 use rollout_resources::Definition;
 use rollout_state::{
     FileBinding, LockRecord, MemoryStore, Revision, State, StateStore, StoreError, Versioned,
@@ -314,7 +314,7 @@ async fn list_where_drops_the_items_that_do_not_match_in_the_order_roblox_return
         experience_id: "100",
         parent_id: Some("100"),
     };
-    let mut warnings = rollout_lenient::Warnings::new();
+    let mut warnings = rbx_web::lenient::Warnings::new();
     let items = list_items(
         &env.client,
         &definition,

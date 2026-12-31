@@ -18,12 +18,12 @@ Releases are built for Windows (x64), macOS (Intel and Apple silicon) and Linux 
 
 ## How rollout differs from Mantle
 
-- **The API layer is data, not code.** rollout reads Roblox's published OpenAPI document at run time, so a new or changed endpoint does not need a new release.
+- **The API layer is data, not code.** rollout reads Roblox's published OpenAPI document at run time, so a new or changed endpoint does not need a new release. That layer is a library with a command line of its own, [rbx-web](https://github.com/nightcycle/rbx-web-cli).
 - **It is forgiving.** A renamed field or an unexpected value produces a warning, not a crash.
 - **Projects can patch it.** A project can ship its own fixes for an endpoint without waiting for an upstream release.
 - **State can live in Roblox.** It does by default: state is kept in a data store inside each environment's experience, with no S3 bucket. `state: datastore` says so outright, and `rollout init` writes it. It ran against Roblox on 2026-12-01: for one job at a time, and with two and three applies started at once, where its lock let exactly one through. A lock left as a dead run would leave it was refused, cleared with `state unlock --force`, and taken over once expired. No warning is printed. `state: local` keeps state in the project folder instead, and a project that has state there and leaves out `state` is stopped with instructions, not moved; `rollout state push` and `pull` copy snapshots between the two.
 - **It reads before it writes.** rollout only manages a property automatically when it can read the live value back.
-- **It watches the docs.** A scheduled job compares Roblox's API document with the copy rollout was built against and opens an issue when they differ.
+- **It watches the docs.** A scheduled job compares Roblox's API document with the copy rollout was built against and opens an issue when a difference breaks something rollout uses.
 
 ## Coverage
 
@@ -712,7 +712,7 @@ The [resource reference](docs/guide/reference.md) gives accepted values and exam
 
 ### Where these marks come from
 
-- Derived on 2026-11-30 from Roblox's [pinned OpenAPI document](spec/openapi.json), commit `47ec857d6a` (2026-11-25); re-checked on 2026-12-01 with the built-in overlays and [remaining-resource survey](docs/14-remaining-resources.md). Credentials come from the merged operation's transports.
+- Derived on 2026-11-30 from Roblox's [pinned OpenAPI document](https://github.com/nightcycle/rbx-web-cli/blob/main/crates/rbx-web/spec/openapi.json), commit `47ec857d6a` (2026-11-25); re-checked on 2026-12-01 with the built-in overlays and [remaining-resource survey](docs/14-remaining-resources.md). Credentials come from the merged operation's transports.
 - Live results are in [verification](docs/09-verification.md). These sections describe what Roblox's API allows, from its document; they are not a record of what was run. The first live writes, on 2026-12-01, contradicted them in places: where they did, the row says so.
 - Anonymous probes overrode cookie labels for badge reads, the experience media list, and experience icon, thumbnail and developer product thumbnail downloads. Some localization reads also succeeded anonymously. With an API key they are refused: Roblox's document asks for the scope `universe.localization:read`, and Roblox's own catalog of the scopes a key can be given has no such scope. rollout reads and writes localization with the cookie.
 - Many endpoints used here are marked BETA or EXPERIMENTAL by Roblox. Stability is listed per section.

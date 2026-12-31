@@ -14,8 +14,8 @@
 
 use std::path::Path;
 
-use rollout_http::testing::RoutedTransport;
-use rollout_http::{Body, HttpRequest, Method};
+use rbx_web::http::testing::RoutedTransport;
+use rbx_web::http::{Body, HttpRequest, Method};
 use rollout_resources::Definition;
 use rollout_state::{MemoryStore, State};
 use serde_json::{Map, Value, json};
@@ -29,7 +29,7 @@ use crate::reader::{ContextRead, ReadContext, list_items, list_read};
 use crate::seal::Sealing;
 use crate::testing::{RoutedClient, definition, routed_client};
 use crate::{EngineError, merge_into_sections_for};
-use rollout_lenient::Warnings;
+use rbx_web::lenient::Warnings;
 
 const TABLE: &str = "3f2c0a52-5b0f-4d6a-9c1e-7a5b8e2d4f10";
 const OTHER: &str = "9a8b7c6d-1111-2222-3333-444455556666";

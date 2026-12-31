@@ -7,7 +7,7 @@
 //! The definitions are the built-in custom signal with one change each, so what a test says is what
 //! the change does.
 
-use rollout_spec::Spec;
+use rbx_web::spec::Spec;
 use serde_json::json;
 
 use super::*;

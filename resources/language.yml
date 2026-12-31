@@ -12,7 +12,7 @@ example-label: es
 # Roblox also has entries of type Locale. rollout manages the ones of type Language and leaves
 # the others alone.
 # No API key can read these: Roblox's document asks for a scope that Roblox does not offer to a
-# key (overlays/localization-scope-not-offered.yml). They are read with the cookie.
+# key (rbx-web's patch localization-scope-not-offered). They are read with the cookie.
 list:
   op: GET gameinternationalization/v1/supported-languages/games/{gameId}
   params: { gameId: $experience.id }
@@ -37,9 +37,9 @@ read:
     optional: true
   # The languages Roblox allows automatic translation into from the source language, one list for every language.
   # Roblox's document lists it for an API key only (scope universe.localization:read), and with `gameId` the list
-  # is the experience's own. That scope is one no key is offered (overlays/localization-scope-not-offered.yml),
+  # is the experience's own. That scope is one no key is offered (rbx-web's patch localization-scope-not-offered),
   # and a call with a key answered 403 `Scope not authorized` on 2026-12-05. The same call with the cookie answered
-  # 200, so rollout reads it with the cookie (overlays/target-languages-read-cookie.yml). The call may still be
+  # 200, so rollout reads it with the cookie (rbx-web's patch target-languages-read-cookie). The call may still be
   # refused, whatever credential is used: then the value is unknown, with the reason. `targetLanguages` is not
   # sent, so the list is every allowed language.
   targets:

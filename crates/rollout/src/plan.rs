@@ -6,18 +6,18 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use clap::Args;
-use rollout_client::Credentials;
+use rbx_web::client::Credentials;
+use rbx_web::http::{Clock, Transport};
+use rbx_web::spec::Spec;
 use rollout_engine::{
     Action, EngineError, LockSeen, MoneyChange, OrderPlan, Origin, Plan, PlanInput, ResourcePlan,
     Sealing, SentWith,
 };
-use rollout_http::{Clock, Transport};
 use rollout_resources::{Definition, PropertyKind, RemoveDef, sealed_variable};
-use rollout_spec::Spec;
 use serde_json::{Value, json};
 
-use crate::api::print_warnings;
 use crate::context::{Loaded, load_context, no_environment_message};
+use rbx_web_cli::api::print_warnings;
 
 #[derive(Debug, Args)]
 pub struct PlanArgs {
@@ -355,12 +355,7 @@ fn operation_undocumented(spec: &Spec, op: &str) -> bool {
     let Some(operation) = spec.operation(op) else {
         return false;
     };
-    operation.transports.iter().any(|transport| {
-        spec.pointer(&transport.pointer)
-            .and_then(|value| value.get("x-rollout-source"))
-            .and_then(Value::as_str)
-            == Some("undocumented")
-    })
+    rollout_web::DIALECT.is_undocumented(spec, operation)
 }
 
 pub(crate) fn undocumented_properties(definitions: &[Definition], spec: &Spec) -> Undocumented {

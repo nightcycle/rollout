@@ -9,8 +9,8 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
-use rollout_http::testing::{FakeClock, RoutedTransport};
-use rollout_http::{Body, HttpRequest, Method};
+use rbx_web::http::testing::{FakeClock, RoutedTransport};
+use rbx_web::http::{Body, HttpRequest, Method};
 use rollout_resources::Definition;
 use rollout_state::{MemoryStore, State};
 use serde_json::{Map, Value, json};
@@ -379,7 +379,7 @@ fn rows(first: usize, n: usize) -> Vec<Value> {
 
 async fn read_list(env: &Env) -> crate::reader::ListRead {
     let defs = definitions();
-    let mut warnings = rollout_lenient::Warnings::new();
+    let mut warnings = rbx_web::lenient::Warnings::new();
     list_read(
         &env.client,
         &defs[0],

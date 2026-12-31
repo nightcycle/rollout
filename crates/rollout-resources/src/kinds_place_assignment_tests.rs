@@ -4,8 +4,8 @@
 //! property is read from the member of the map whose key is the place's ID, written by the first
 //! call, and taken away by the second.
 
-use rollout_lenient::Warnings;
-use rollout_spec::Spec;
+use rbx_web::lenient::Warnings;
+use rbx_web::spec::Spec;
 use serde_json::{Value, json};
 
 use super::*;

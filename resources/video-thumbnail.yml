@@ -4,7 +4,7 @@
 # Roblox's document has no call that attaches, changes or removes a video in this media list, so nothing is
 # written here: `rollout plan` reports the first videos and how many there are, and `rollout import` binds the
 # ones the plan shows (so `rollout outputs` lists them) without writing them to rollout.yml. The list is public
-# (`overlays/public-reads.yml`: no credential). It mixes images and videos, so only entries whose `assetType` is
+# (rbx-web's patch public-reads: no credential). It mixes images and videos, so only entries whose `assetType` is
 # `YouTubeVideo` are kept (`where`); the reader leaves out an image before it judges a row's ID, so an image
 # is not a row without one.
 #

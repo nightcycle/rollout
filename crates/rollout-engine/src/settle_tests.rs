@@ -13,8 +13,8 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
-use rollout_http::testing::{FakeClock, RoutedTransport};
-use rollout_http::{
+use rbx_web::http::testing::{FakeClock, RoutedTransport};
+use rbx_web::http::{
     HttpRequest, HttpResponse, Method, RetryPolicy, Sender, Transport, TransportError,
 };
 use rollout_resources::Definition;
@@ -474,13 +474,14 @@ impl Transport for PostTakes {
 fn timing_client<T: Transport>(
     transport: T,
     clock: FakeClock,
-) -> rollout_client::Client<T, FakeClock> {
-    rollout_client::Client::new(
-        Arc::new(rollout_spec::Spec::embedded().unwrap()),
+) -> rbx_web::client::Client<T, FakeClock> {
+    rbx_web::client::Client::new(
+        Arc::new(rbx_web::spec::Spec::embedded().unwrap()),
         Sender::new(transport, clock, RetryPolicy::default()),
-        rollout_client::Credentials {
-            api_key: Some(rollout_client::Secret::new(KEY)),
-            cookie: Some(rollout_client::Secret::new(COOKIE)),
+        rbx_web::client::Credentials {
+            api_key: Some(rbx_web::client::Secret::new(KEY)),
+            cookie: Some(rbx_web::client::Secret::new(COOKIE)),
+            ..rollout_web::no_credentials()
         },
     )
 }

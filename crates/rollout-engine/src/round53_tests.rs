@@ -9,7 +9,7 @@
 
 use std::time::Duration;
 
-use rollout_http::{Body, Method};
+use rbx_web::http::{Body, Method};
 use rollout_state::{MemoryStore, State};
 use serde_json::{Value, json};
 

@@ -8,8 +8,8 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use md5::{Digest, Md5};
-use rollout_http::testing::{FakeClock, RoutedTransport};
-use rollout_http::{Body, HttpRequest, Method, TransportError};
+use rbx_web::http::testing::{FakeClock, RoutedTransport};
+use rbx_web::http::{Body, HttpRequest, Method, TransportError};
 use rollout_resources::Definition;
 use rollout_state::{FileBinding, MemoryStore, State, StateStore};
 use serde_json::{Map, Value, json};
@@ -1772,7 +1772,7 @@ async fn a_failed_chunked_update_records_nothing_and_keeps_the_old_file_binding(
 #[test]
 fn the_five_calls_are_not_among_the_calls_doctor_lists_and_ask_for_the_base_scope_asset_projects_already_need()
  {
-    let spec = rollout_spec::Spec::embedded().unwrap();
+    let spec = rbx_web::spec::Spec::embedded().unwrap();
     let definitions = rollout_resources::builtin().unwrap();
     let asset = definitions.iter().find(|d| d.kind == "asset").unwrap();
     let chunked = asset.create.as_ref().unwrap().chunked.as_ref().unwrap();

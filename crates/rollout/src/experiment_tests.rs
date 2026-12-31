@@ -6,8 +6,8 @@
 
 use std::io::Cursor;
 
-use rollout_http::testing::{FakeClock, RoutedTransport};
-use rollout_http::{HttpRequest, Method};
+use rbx_web::http::testing::{FakeClock, RoutedTransport};
+use rbx_web::http::{HttpRequest, Method};
 use serde_json::{Value, json};
 
 use super::apply_tests::Project;

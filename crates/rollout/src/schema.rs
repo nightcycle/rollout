@@ -46,7 +46,7 @@ fn run_inner(args: &SchemaArgs, out: &mut dyn Write) -> Result<(), String> {
 /// The schema of the project in `dir`, as the text of the file.
 pub(crate) fn schema_text(dir: &std::path::Path) -> Result<String, String> {
     let patches = dir.join("patches");
-    let loaded = rollout_overlay::load_spec(patches.is_dir().then_some(patches.as_path()))
+    let loaded = rollout_web::load_spec(patches.is_dir().then_some(patches.as_path()))
         .map_err(|error| error.to_string())?;
     let definitions = crate::context::definitions(&loaded.overlays)?;
     let cookies = CookieFacts {

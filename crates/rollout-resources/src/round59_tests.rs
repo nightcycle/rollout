@@ -2,7 +2,7 @@
 //! loading when an update target is not written by the blocked property, or when its `remove` is a call, since
 //! `guard_write` judges entries and would see neither. Nothing here has been run against Roblox.
 
-use rollout_spec::Spec;
+use rbx_web::spec::Spec;
 
 use super::*;
 use crate::definition::blocked_writes_problems;

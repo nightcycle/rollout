@@ -5,7 +5,6 @@
 //! credentials come from a lookup function, and the transport and clock are
 //! generic.
 
-mod api;
 mod apply;
 mod check;
 mod context;
@@ -20,19 +19,18 @@ mod spec;
 mod state;
 mod state_store;
 mod thread;
-mod variables;
 
+pub use rbx_web::env::{DotEnv, process_variable};
+use rbx_web_cli::api;
 pub use thread::{BINARY_STACK_BYTES, run_on_thread};
-pub use variables::{DotEnv, process_variable};
 
 use std::io::{BufRead, Write};
 
 use clap::{CommandFactory, Parser, Subcommand};
-use rollout_client::Credentials;
-use rollout_http::{Clock, Transport};
+use rbx_web::http::{Clock, Transport};
 
 /// The pinned spec's metadata, read at compile time.
-const PIN: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../spec/pin.json"));
+const PIN: &str = rbx_web::PIN;
 
 #[derive(Debug, Parser)]
 #[command(
@@ -289,7 +287,7 @@ async fn run_command<T: Transport, C: Clock>(
             return Box::pin(apply::run(
                 args,
                 env,
-                Credentials::from_lookup(env),
+                rollout_web::credentials(env),
                 transport,
                 clock,
                 input,
@@ -307,7 +305,7 @@ async fn run_command<T: Transport, C: Clock>(
             return Box::pin(doctor::run(
                 args,
                 env,
-                Credentials::from_lookup(env),
+                rollout_web::credentials(env),
                 transport,
                 clock,
                 out,
@@ -319,7 +317,7 @@ async fn run_command<T: Transport, C: Clock>(
             return Box::pin(check::run(
                 args,
                 env,
-                Credentials::from_lookup(env),
+                rollout_web::credentials(env),
                 transport,
                 clock,
                 out,
@@ -331,7 +329,7 @@ async fn run_command<T: Transport, C: Clock>(
             return Box::pin(plan::run(
                 args,
                 env,
-                Credentials::from_lookup(env),
+                rollout_web::credentials(env),
                 transport,
                 clock,
                 out,
@@ -343,7 +341,7 @@ async fn run_command<T: Transport, C: Clock>(
             return Box::pin(import::run(
                 args,
                 env,
-                Credentials::from_lookup(env),
+                rollout_web::credentials(env),
                 transport,
                 clock,
                 now,
@@ -363,7 +361,7 @@ async fn run_command<T: Transport, C: Clock>(
         }
         other => other,
     };
-    let loaded = match rollout_overlay::load_spec(patches) {
+    let loaded = match rollout_web::load_spec(patches) {
         Ok(loaded) => loaded,
         Err(error) => {
             let _ = writeln!(err, "error: {error}");
@@ -379,7 +377,8 @@ async fn run_command<T: Transport, C: Clock>(
             Box::pin(api::run(
                 *args,
                 loaded,
-                Credentials::from_lookup(env),
+                &rollout_web::DIALECT,
+                rollout_web::credentials(env),
                 transport,
                 clock,
                 out,

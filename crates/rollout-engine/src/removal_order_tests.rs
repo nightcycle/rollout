@@ -17,9 +17,9 @@
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
-use rollout_client::{Client, CookiePolicy};
-use rollout_http::testing::{FakeClock, RoutedTransport};
-use rollout_http::{Body, HttpRequest, HttpResponse, Method, Transport, TransportError};
+use rbx_web::client::{Client, CookiePolicy};
+use rbx_web::http::testing::{FakeClock, RoutedTransport};
+use rbx_web::http::{Body, HttpRequest, HttpResponse, Method, Transport, TransportError};
 use rollout_resources::Definition;
 use rollout_state::{MemoryStore, State};
 use serde_json::{Map, Value, json};

@@ -1,8 +1,8 @@
 //! `omitted-when-unset` in its pointer form: the one field Roblox leaves out while a value is not
 //! set. Anything else that reaches nothing stays unknown.
 
-use rollout_lenient::Warnings;
-use rollout_spec::Spec;
+use rbx_web::lenient::Warnings;
+use rbx_web::spec::Spec;
 use serde_json::{Value, json};
 
 use super::*;

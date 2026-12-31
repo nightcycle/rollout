@@ -4,8 +4,8 @@
 //! The report is a kind that is only observed, read on request, whose list is addressed by the user that owns the
 //! experience. Nothing here has been run against Roblox.
 
-use rollout_lenient::{Warning, Warnings};
-use rollout_spec::Spec;
+use rbx_web::lenient::{Warning, Warnings};
+use rbx_web::spec::Spec;
 use serde_json::{Value, json};
 
 use super::*;
@@ -142,7 +142,8 @@ fn the_report_is_read_on_request_for_the_experience_and_writes_nothing() {
 
 #[test]
 fn the_enum_values_are_the_ones_the_spec_gives() {
-    let spec: Value = serde_json::from_str(include_str!("../../../spec/openapi.json")).unwrap();
+    let spec = rbx_web::spec::Spec::embedded().unwrap();
+    let spec = spec.document();
     let schemas = &spec["components"]["schemas"];
     let definition = quotas();
     for (property, schema) in [

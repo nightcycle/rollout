@@ -15,12 +15,12 @@
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
-use rollout_client::{Client, Credentials, Secret};
-use rollout_http::testing::{FakeClock, FakeTransport};
-use rollout_http::{
+use rbx_web::client::{Client, Credentials, Secret};
+use rbx_web::http::testing::{FakeClock, FakeTransport};
+use rbx_web::http::{
     Body, HttpRequest, HttpResponse, Method, RetryPolicy, Sender, Transport, TransportError,
 };
-use rollout_spec::Spec;
+use rbx_web::spec::Spec;
 use serde_json::{Value, json};
 
 use crate::{
@@ -49,6 +49,7 @@ fn retrying_backend() -> (DataStoreBackend<FakeTransport, FakeClock>, FakeTransp
         Credentials {
             api_key: Some(Secret::new(KEY)),
             cookie: None,
+            ..rollout_web::no_credentials()
         },
     ));
     (
@@ -363,6 +364,7 @@ async fn the_read_that_follows_a_conflict_is_held_to_the_lease_too() {
         Credentials {
             api_key: Some(Secret::new(KEY)),
             cookie: None,
+            ..rollout_web::no_credentials()
         },
     ));
     let backend = DataStoreBackend::new(client, UNIVERSE, DataStoreNames::default());

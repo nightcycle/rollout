@@ -4,7 +4,7 @@
 //! comparison ("the live map has every entry the project sets, at that value"), what a change sends,
 //! and what is left to say about the entries the project does not set.
 
-use rollout_spec::Spec;
+use rbx_web::spec::Spec;
 use serde_json::{Value, json};
 
 use super::*;

@@ -8,7 +8,7 @@
 
 use std::path::Path;
 
-use rollout_http::{Body, HttpRequest, Method};
+use rbx_web::http::{Body, HttpRequest, Method};
 use rollout_resources::Definition;
 use rollout_state::{MemoryStore, State};
 use serde_json::{Map, Value, json};
@@ -89,7 +89,7 @@ fn add() -> Definition {
 
 struct Env {
     client: RoutedClient,
-    transport: rollout_http::testing::RoutedTransport,
+    transport: rbx_web::http::testing::RoutedTransport,
 }
 
 impl Env {

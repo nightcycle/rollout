@@ -2,7 +2,7 @@
 //! Roblox's document says and not as the test thought of it: every property the schema lists is
 //! there, an enum takes its first value, and a map has one member.
 
-use rollout_spec::Spec;
+use rbx_web::spec::Spec;
 use serde_json::{Map, Value, json};
 
 /// The deepest schema the walk follows.

@@ -21,9 +21,9 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use rollout_client::{Client, Credentials, Secret};
-use rollout_http::testing::{FakeClock, RoutedTransport};
-use rollout_http::{
+use rbx_web::client::{Client, Credentials, Secret};
+use rbx_web::http::testing::{FakeClock, RoutedTransport};
+use rbx_web::http::{
     Clock, HttpRequest, HttpResponse, Method, RetryPolicy, Sender, Transport, TransportError,
 };
 use rollout_resources::Definition;
@@ -120,7 +120,7 @@ fn writes(transport: &RoutedTransport, address: &str) -> Vec<(String, Value)> {
         .filter(|r| r.method != Method::Get)
         .map(|r| {
             let body = match r.body {
-                Some(rollout_http::Body::Json(body)) => body,
+                Some(rbx_web::http::Body::Json(body)) => body,
                 other => panic!("expected a JSON body, found {other:?}"),
             };
             let name = format!(
@@ -497,11 +497,12 @@ async fn a_late_renewal_at_the_save_of_a_campaign_to_be_running_says_nothing_of_
         slow: Arc::new(Mutex::new(VecDeque::from([350]))),
     };
     let client = Client::new(
-        Arc::new(rollout_spec::Spec::embedded().unwrap()),
+        Arc::new(rbx_web::spec::Spec::embedded().unwrap()),
         Sender::new(transport, clock.clone(), RetryPolicy::default()),
         Credentials {
             api_key: Some(Secret::new(KEY)),
             cookie: Some(Secret::new(COOKIE)),
+            ..rollout_web::no_credentials()
         },
     );
     let store = WrongRenewal {
@@ -846,11 +847,12 @@ async fn with_a_slow_create(goes: RenewalGoes) -> Slow {
         slow: Arc::new(Mutex::new(VecDeque::from([350]))),
     };
     let client = Client::new(
-        Arc::new(rollout_spec::Spec::embedded().unwrap()),
+        Arc::new(rbx_web::spec::Spec::embedded().unwrap()),
         Sender::new(transport, clock.clone(), RetryPolicy::default()),
         Credentials {
             api_key: Some(Secret::new(KEY)),
             cookie: Some(Secret::new(COOKIE)),
+            ..rollout_web::no_credentials()
         },
     );
     let store = WrongRenewal {

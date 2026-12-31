@@ -1,7 +1,7 @@
 //! Tests for the three additions a config repository needs: items named by the project
 //! (`id: label`), a follow-up call (`then`, `$response`) and a fresh value in a write (`$read`).
 
-use rollout_spec::Spec;
+use rbx_web::spec::Spec;
 use serde_json::{Value, json};
 
 use super::*;

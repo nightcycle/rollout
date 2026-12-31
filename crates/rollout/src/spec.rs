@@ -4,8 +4,8 @@ use std::io::Write;
 use std::path::PathBuf;
 
 use clap::{Args, Subcommand};
-use rollout_overlay::Origin;
-use rollout_spec::Spec;
+use rbx_web::spec::Spec;
+use rollout_web::Origin;
 use serde_json::{Value, json};
 
 #[derive(Debug, Args)]
@@ -51,10 +51,10 @@ fn status(args: StatusArgs, out: &mut dyn Write) -> Result<(), String> {
         .split_once('T')
         .map_or(committed_at, |(date, _)| date);
     let sha256 = pin_string(&pin, "sha256")?;
-    let builtin = rollout_overlay::builtin()
+    let builtin = rollout_web::builtin()
         .map_err(|error| error.to_string())?
         .len();
-    let project = rollout_overlay::load_dir(&args.project.join("patches"), Origin::Project)
+    let project = rollout_web::load_dir(&args.project.join("patches"), Origin::Project)
         .map_err(|error| error.to_string())?
         .len();
 
